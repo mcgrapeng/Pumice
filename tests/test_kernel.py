@@ -1,0 +1,135 @@
+"""内核行为测试：往返、超时杀整组、空结果判失败、大结果走落盘。"""
+
+from __future__ import annotations
+
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from pumice.errors import ParseError
+from pumice.kernel.protocol import ParseRequest
+from pumice.kernel.runner import Kernel, KernelConfig
+
+SLOW_PLUGIN = '''
+import subprocess
+import sys
+import time
+
+from pumice.plugins.registry import PluginSpec, register
+
+
+def parse(data, options):
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    with open(options["pid_file"], "w", encoding="utf-8") as handle:
+        handle.write(str(child.pid))
+    time.sleep(120)
+    return []
+
+
+register(PluginSpec(name="slow", capabilities=frozenset({"slow"}), license_id="MIT", handler=parse))
+'''
+
+EMPTY_PLUGIN = '''
+from pumice.plugins.registry import PluginSpec, register
+
+
+def parse(data, options):
+    return []
+
+
+register(PluginSpec(name="empty", capabilities=frozenset({"empty"}), license_id="MIT", handler=parse))
+'''
+
+BIG_PLUGIN = '''
+from pumice.plugins.registry import PluginSpec, register
+from pumice.schema import TextBlock
+
+
+def parse(data, options):
+    print("plugin stdout noise")
+    return [TextBlock(page_number=0, text="x" * int(options.get("size", 1024)))]
+
+
+register(PluginSpec(name="big", capabilities=frozenset({"big"}), license_id="MIT", handler=parse))
+'''
+
+
+def test_kernel_roundtrip(tmp_path):
+    source = tmp_path / "a.txt"
+    source.write_text("第一行\n第二行\n", encoding="utf-8")
+
+    result = Kernel().parse("txt", source)
+
+    assert result.schema_version == "1.0.0"
+    assert [block.text for block in result.content] == ["第一行", "第二行"]
+    assert all(block.page_number == 0 for block in result.content)
+    assert all(block.char_basis == "utf16" for block in result.content)
+
+
+def test_kernel_timeout_kills_process_group(tmp_path, plugin_module):
+    plugin_module("slowplugin", SLOW_PLUGIN)
+    pid_file = tmp_path / "grandchild.pid"
+    source = tmp_path / "a.txt"
+    source.write_text("x", encoding="utf-8")
+
+    kernel = Kernel(KernelConfig(timeout_s=2.0, grace_s=1.0))
+    with pytest.raises(ParseError) as excinfo:
+        kernel.parse("slow", source, {"pid_file": str(pid_file)})
+
+    assert excinfo.value.code == "timeout"
+    grandchild = int(pid_file.read_text(encoding="utf-8").strip())
+    assert _wait_gone(grandchild), "插件自己 fork 的子孙进程必须随进程组一起被杀"
+
+
+def test_kernel_empty_result_is_failure(tmp_path, plugin_module):
+    plugin_module("emptyplugin", EMPTY_PLUGIN)
+    source = tmp_path / "a.txt"
+    source.write_text("x", encoding="utf-8")
+
+    with pytest.raises(ParseError) as excinfo:
+        Kernel().parse("empty", source)
+
+    assert excinfo.value.code == "empty"
+
+
+def test_kernel_large_result_goes_to_disk(tmp_path, plugin_module):
+    plugin_module("bigplugin", BIG_PLUGIN)
+    source = tmp_path / "a.txt"
+    source.write_text("x", encoding="utf-8")
+
+    kernel = Kernel(KernelConfig(result_inline_max_bytes=1024))
+    request = ParseRequest(
+        plugin="big",
+        file_path=str(source),
+        max_inline_bytes=1024,
+        options={"size": 100_000},
+    )
+
+    response, stdout = kernel.exchange(request)
+
+    assert response.result is None
+    assert response.result_path is not None
+    assert Path(response.result_path).stat().st_size > 100_000
+    assert len(stdout) < 2048, "大结果不得走管道"
+    Path(response.result_path).unlink(missing_ok=True)
+
+    result = kernel.parse("big", source, {"size": 100_000})
+    assert result.content[0].text == "x" * 100_000
+
+
+def _running(pid: int) -> bool:
+    state = subprocess.run(
+        ["ps", "-o", "state=", "-p", str(pid)], capture_output=True, text=True
+    ).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
+def _wait_gone(pid: int, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _running(pid):
+            return True
+        time.sleep(0.1)
+    return not _running(pid)
