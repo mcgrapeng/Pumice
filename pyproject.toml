@@ -11,13 +11,20 @@ license = "MIT"
 authors = [{ name = "Pumice" }]
 dependencies = [
     "fastapi>=0.115",
+    "starlette>=0.40",
     "uvicorn>=0.30",
     "pydantic>=2.9",
     "python-multipart>=0.0.9",
+    "PyJWT[crypto]>=2.13",
+    "prometheus-client>=0.20",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27"]
+otel = [
+    "opentelemetry-sdk>=1.27",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.27",
+]
 
 [project.scripts]
 pumice = "pumice.service.__main__:main"
