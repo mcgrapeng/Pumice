@@ -62,6 +62,8 @@ Pumice 私有化交付到客户环境（[../non-functional-requirements.md](../n
    | API Key | `X-Pumice-Api-Key: <key>` 静态头 | Pumice 管理面生成，按租户一 Key | 单租户小客户、内网批处理、CLI 调试 | 可 |
    | Bearer | `Authorization: Bearer <JWT>` | 客户 IdP / 网关签发，claim 映射租户 | 已有 IAM 的客户、网关统一鉴权 | 可（本地验签） |
 
+   - **JWT 校验强度**：`exp` 必填（缺 `exp` 的令牌永不过期，直接拒）；`iss` 与 `aud` 必验，且**配置了 JWKS 就必须配 `issuer` 与 `audience`——缺一个服务启动即失败**，不做「放行任意签发方」的运行时降级。时钟偏移容忍 30 秒（`leeway_seconds` 可配），过期单独用 `error.code = token_expired`，与「令牌无效」区分。
+
 2. **租户解析**：`tenant_id` 只能由服务端从凭证派生（Key 记录、或 JWT claim 到租户的映射配置）。**不接受客户端自报**——docling-serve 的 `X-Tenant-Id` 是内网单租户形态，不作信任依据。
 3. **授权粒度**：授权停在租户级 + 一个部署级管理员角色（管理端点用独立 admin key，参考 03 §1.3 MinerU 的 `--admin-api-key`）。租户内不做项目/团队二级 ACL，直到出现真实需求再开新 ADR。
 4. **隔离粒度结论**：`tenant_id` 是唯一硬隔离单元，贯穿 HTTP 请求上下文 → 队列消息体（worker 取任务必读 tenant）→ 持久化（文件、结果、任务、幂等键、配额行均带 tenant 列）→ 缓存键、对象存储路径、指标与日志标签。跨租户读一律返回 404（不泄漏存在性）。
@@ -93,7 +95,7 @@ Pumice 私有化交付到客户环境（[../non-functional-requirements.md](../n
 - 免认证端点清单（`/v1/health`、`/v1/version` 是否匿名可见）与 ADR-011 对齐。
 - 租户级配额默认值、429 错误码进 OpenAPI（NFR-CMP-2）。租户配额超限用 `error.code = tenant_quota_exceeded`，与 ADR-011 定的 `queue_saturated`（系统队列满，NFR-PERF-7）区分——两者 HTTP 状态码都是 429，但客户端处置动作相反。
 - 认证失败的审计事件（谁、哪把 Key、哪个 IP、何时被拒）进结构化日志字段，与 NFR-OBS-2 同批落地。
-- 时钟偏移容忍度：JWT `exp` 校验对客户 IdP 与 Pumice 的 NTP 偏差要给出明确秒数与错误码。
+- 时钟偏移容忍度已定（见「决策」第 1 条）：默认容忍 30 秒，`exp` 缺失即拒，过期错误码 `token_expired`。客户 IdP 的 NTP 偏差超过容忍度时，由客户调大 `leeway_seconds` 或修 IdP 时钟。
 - 多副本部署下 Key 与 JWKS 配置的分发方式（挂载文件热更新 vs 重启生效），首发二选一写进部署文档。
 - 跨租户 404 与「资源不存在」的响应体是否共用同一 `error.code`（防枚举语义下应共用），在 OpenAPI 评审时定稿。
 

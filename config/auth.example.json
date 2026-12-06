@@ -1,5 +1,5 @@
 {
-  "_comment": "示例配置。用法：PUMICE_AUTH_FILE=/path/to/auth.json。真实文件不要入库。",
+  "_comment": "示例配置。用法：PUMICE_AUTH_FILE=/path/to/auth.json。真实文件不要入库。配了 jwks 就必须配 issuer 与 audience，缺一个服务启动即失败。",
   "api_keys": {
     "replace-with-a-long-random-key": {
       "tenant_id": "tenant-a",
@@ -17,8 +17,8 @@
       "external-org-a": "tenant-a"
     },
     "algorithms": ["RS256"],
-    "audience": null,
-    "issuer": null,
+    "audience": "pumice",
+    "issuer": "https://idp.example.com/",
     "leeway_seconds": 30
   },
   "tenants": {

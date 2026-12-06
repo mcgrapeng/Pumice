@@ -42,8 +42,8 @@ class Authenticator:
         tenant_claim: str = "tenant_id",
         tenant_map: dict[str, str] | None = None,
         algorithms: tuple[str, ...] = DEFAULT_ALGORITHMS,
-        audience: str | None = None,
-        issuer: str | None = None,
+        audience: str | list[str] | None = None,
+        issuer: str | list[str] | None = None,
         leeway_seconds: int = DEFAULT_LEEWAY_SECONDS,
         quotas: dict[str, TenantQuota] | None = None,
     ) -> None:
@@ -56,6 +56,10 @@ class Authenticator:
         self.issuer = issuer
         self.leeway_seconds = leeway_seconds
         self.quotas = quotas or {}
+        if self.jwks and not (self.audience and self.issuer):
+            # 配了验签公钥却没配签发方/受众 = 任何签发方的令牌都放行。启动即失败，
+            # 不在请求路径上降级。
+            raise ValueError("配置了 jwks 就必须配置 issuer 与 audience")
 
     @classmethod
     def from_file(cls, path: Path) -> "Authenticator":
@@ -140,10 +144,14 @@ class Authenticator:
                 audience=self.audience,
                 issuer=self.issuer,
                 options={
-                    "verify_aud": self.audience is not None,
-                    "verify_iss": self.issuer is not None,
+                    # exp 必填：PyJWT 只在 exp 存在时才校验它，缺 exp 的令牌永不过期
+                    "require": ["exp"],
+                    "verify_aud": True,
+                    "verify_iss": True,
                 },
             )
+        except jwt.ExpiredSignatureError:
+            raise ApiError(401, "token_expired", "令牌已过期") from None
         except jwt.PyJWTError:
             raise ApiError(401, "invalid_credentials", "令牌校验失败") from None
 
