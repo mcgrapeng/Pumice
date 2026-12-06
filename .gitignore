@@ -223,3 +223,6 @@ __marimo__/
 .streamlit/secrets.toml
 .idea
 .claude
+
+# CodeGraph 本地索引（SQLite，可重建，不入库）
+.codegraph/
