@@ -21,7 +21,7 @@
 | [06-failure-modes](../research/06-failure-modes.md) | 失败模式与安全 | 001 / 002 / 010 |
 | [07-airgap-readiness](../research/07-airgap-readiness.md) | 气隙离线就绪度 | 008 / 009 |
 | [08-commercial-api-contracts](../research/08-commercial-api-contracts.md) | 商业云 API 契约 | 011 / 012 |
-| [09-existing-contract](../research/09-existing-contract.md) | 既有 synapse/loom 事实契约 | 003 |
+| [09-existing-contract](../research/09-existing-contract.md) | 既有系统的输出契约（反面参照与口径参照） | 003 |
 | [10-language-stack](../research/10-language-stack.md) | 实现语言与服务框架选型 | 004 |
 | [licenses](../research/licenses.md) | 许可证与权重准入 | 009 |
 
@@ -33,7 +33,7 @@
 |---|---|---|---|---|
 | ADR-001 | 解析内核的进程边界与隔离模型 | 提议 | 每个解析任务在独立子进程（独立进程组）内跑，cgroup 限额 + wall-clock 超时 + 内存/文件配额；引擎一律按不可信组件对待 | NFR-ISO-*, NFR-LIM-*, NFR-SEC-9/10, research/03, research/06 |
 | ADR-002 | 格式插件注册表与扩展契约 | 提议 | 显式注册表为主、Python `entry_points` 为辅的双轨；每个插件须声明能力、依赖与许可，插件间不互相 import | NFR-EXT-*, ADR-001, research/03, research/04 |
-| ADR-003 | 统一输出 schema 的定义与版本化策略 | 提议 | 自建 Pumice Core Schema 为唯一对外格式：核心 + 扩展命名空间 + 顶层 `schema_version` 必填（semver）；既有字段语义与坐标口径一个不改，字段删除须等消费清单确认；表格主形式 HTML。首发**并存兼容模式**（按既有形状输出，供未迁移下游「不改一行代码」接入），两条序列化路径的 sunset 条件待 09 §八 三问确认 | NFR-CMP-*, research/02, research/04, research/09 |
+| ADR-003 | 统一输出 schema 的定义与版本化策略 | 提议 | 自建 Pumice Core Schema 为唯一对外格式，**只有一种形状**：核心字段 + 扩展命名空间 + 顶层 `schema_version` 必填（semver）；不复刻任何既有字段形状、不提供兼容模式；字段面在 `1.0.0` 冻结后按 semver 演进；表格主形式 HTML，Markdown 派生视图默认开启 | NFR-CMP-*, research/02, research/04 |
 | ADR-004 | 实现语言与服务框架选型 | 提议 | 服务层 Python ≥3.11 + FastAPI + uvicorn，Pydantic v2 为唯一 schema 源；内核走每任务独立子进程的 stdio 单行 JSON 协议，大结果落盘回传路径（不进管道）；翻转条件仅「内核不再是 Python」或「服务层被实测为瓶颈」 | NFR-API-1/3, NFR-CMP-2, NFR-ISO-2/5, NFR-SEC-11, ADR-001, ADR-003, research/01, research/10 |
 | ADR-005 | 引擎适配层、降级链与熔断 | 提议 | 按**页**难度分层路由：文本层 → layout 模型 → OCR → VLM，逐级兜底；降级是逐页判定不是逐文件；熔断按引擎×格式维度 | NFR-AVL-*, ADR-002, research/01, research/05 |
 | ADR-006 | 异步任务模型与队列实现 | 提议 | 异步为主（202 + `Operation-Location` + 轮询），同步端点是薄封装且有硬超时；队列实现抽象化可插拔 | NFR-API-5/6, ADR-004, research/03, research/08 |

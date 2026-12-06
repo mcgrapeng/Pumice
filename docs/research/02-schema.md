@@ -192,11 +192,11 @@ rank-profile: elementwise(bm25(myChunks), chunk, float)
 
 Elasticsearch [mapping 总览](https://www.elastic.co/guide/en/elasticsearch/reference/current/mapping.html)：`text/keyword/dense_vector/semantic_text/object/nested` 等类型体系；**未见官方「RAG page citation」标准字段**（存疑：citation 字段是各家 RAG 框架自定义 `metadata.page`，不是 ES mapping 规范）。OpenSearch 向量/语义检索形态类似，本调研未抓到独立 citation 规范页。
 
-### 1.8 既有 file-parser-api 契约（Pumice 必须兼容面）
+### 1.8 既有 file-parser-api 契约（反面参照与口径参照）
 
-细节见 `09-existing-contract.md`；schema 侧关键事实：
+Pumice 不承接这份契约，只从它身上取两样东西：**哪些字段真被读**（当经验参考），以及**坐标与页码口径怎么定**（当口径参照）。细节见 `09-existing-contract.md`；schema 侧关键事实：
 
-| 字段 | 语义 | 下游引用 |
+| 字段 | 语义 | 历史引用计数（仅参考） |
 |---|---|---|
 | `ParsedFile { content, metadata }` | 统一出口 | — |
 | `page_number` | **0-based** 物理页 | 156 |
@@ -214,7 +214,7 @@ Elasticsearch [mapping 总览](https://www.elastic.co/guide/en/elasticsearch/ref
 | `extra` | 扩展字典（下游引用 149 次） | 最高频扩展面 |
 | **无 `schema_version`** | 既有契约最大缺陷 | — |
 
-`ParsedFileMetadata` 虽 `extra="allow"`，但 validator **主动丢弃 extras** 并 warning。**注意**：09 §一 实测 synapse 侧是**宽松 serde**（大量 `#[serde(default)]` + 自定义宽松反序列化器，默认接受未知字段），所以丢弃 extras 不是下游强制要求，而是 Pumice 自己定的收窄策略。Pumice 扩展面必须走**受控 extra 命名空间**，不能指望透传未知键。
+`ParsedFileMetadata` 虽 `extra="allow"`，但 validator **主动丢弃 extras** 并 warning。09 §一 实测既有 Rust 消费侧是**宽松 serde**（大量 `#[serde(default)]` + 自定义宽松反序列化器，默认接受未知字段），所以丢弃 extras 不是消费方强制要求，而是 Pumice 自己定的收窄策略。Pumice 扩展面必须走**受控 extra 命名空间**，不能指望透传未知键。
 
 ## 二、横向能力对照表
 
@@ -267,7 +267,7 @@ Elasticsearch [mapping 总览](https://www.elastic.co/guide/en/elasticsearch/ref
 | Docling → DocVortex/MinerU | `anchor/continues_prev`、Producer 元数据、严格 0..1 bbox 需换算；VISUAL 父子与 Docling label 不对齐 |
 | Docling → content_list | 0..1000 整数化损失；扁平化丢树 |
 | Unstructured/MinerU → Docling | 需补 prov.charspan（上游常没有）；extra 命名空间冲突 |
-| 任意 → file-parser-api | 必须压成 `content+metadata` 扁平契约；250 字段兼容面 |
+| 任意 → file-parser-api | 必须压成 `content+metadata` 扁平契约；250 个平铺字段 |
 
 **版本化可借鉴**：`CURRENT_VERSION` + `SCHEMA_VERSION_HISTORY` + `check_version_is_compatible`（major 锁死、minor 兼容窗口、兼容时 rewrite）。
 
@@ -284,7 +284,7 @@ Elasticsearch [mapping 总览](https://www.elastic.co/guide/en/elasticsearch/ref
 ### 4.3 选项 C：自建 Pumice core schema（推荐）
 
 理由：
-1. 对外必须兼容 `ParsedFile` 形状（synapse/loom 硬依赖坐标与页码语义，见 09）；
+1. 对外要有自己的形状，且坐标与页码口径必须一次定准——口径错了所有接入方都要跟着错（09 记录的既有契约正是因为口径混用才难拆解）；
 2. 需要补上 `schema_version`、`source_quality`、句级定位字段——Docling/Unstructured 都不齐；
 3. 引擎 IR（Docling / DocVortex / 原生 Office）作为**入站适配**，映射进 core，而不是泄漏出去；
 4. 扩展走 `extra` 受控命名空间（学 Docling `ns__field`，学 file-parser-api 丢弃策略但改成白名单透传）。
@@ -296,7 +296,7 @@ ParsedFile
   content: str
   schema_version: str          # 新增，semver
   metadata: ParsedFileMetadata
-    # —— 兼容面（沿用既有语义，不改）——
+    # —— 核心面（跨格式共有、消费方普遍需要）——
     page_number, page_label, content_origin, source_quality,
     heading_level, reading_order, x/y/width/height (0..1),
     char_* (UTF-16 半开 + 基底凭据), engine_warnings, truncated, extra
@@ -374,16 +374,16 @@ ParsedFile
 
 1. `schema_version` 必填；首版建议 `1.0.0`。
 2. minor：只增可选字段；major：改语义/删字段/改坐标或页码口径。
-3. 读方（synapse/loom）实现与 Docling 相同的兼容检查：major 必须等，doc minor ≤ 支持的 minor。
+3. 读方（接入方的 SDK / CLI）实现与 Docling 相同的兼容检查：major 必须等，doc minor ≤ 支持的 minor。
 4. 变更史强制记入 changelog（学 `SCHEMA_VERSION_HISTORY`）。
 5. 不兼容时**显式失败**（学 DocVortex），禁止静默降级解析。
-6. `extra` 未知键：warning + 丢弃，与既有 validator 行为一致。（synapse 侧实为宽松 serde，09 §一；丢弃是 Pumice 的收窄策略而非下游强制要求。）
+6. `extra` 未知键：warning + 丢弃。这是 Pumice 自己定的收窄策略（09 §一 实测既有 Rust 侧实为宽松 serde，丢弃并非消费方强制要求）。
 
 ### 5.3 不做什么
 
 - 不把 DoclingDocument / middle.json 直接暴露为公共 API 类型。
-- 不为「可能有用」的 200+ 字段建模——09 已证明下游只读 ~20 个。
-- 不在 Pumice 重复实现 chunking（归 synapse）；只保证 heading/表格边界/阅读顺序/质量信号可被 chunk 消费。
+- 不为「可能有用」的 200+ 字段建模——09 号调研显示既有消费方只读 ~20 个，平铺式字段面必然膨胀。
+- 不在 Pumice 重复实现 chunking（chunking 归接入方自己那一层）；只保证 heading/表格边界/阅读顺序/质量信号可被 chunk 消费。
 - 不发明第二套句级匹配口径；复用/对齐 `compact_with_index` 语义。
 
 ## 来源索引（一手）

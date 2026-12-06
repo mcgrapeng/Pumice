@@ -98,7 +98,7 @@ file-parser-api 的教训（NFR-AVL-5 注记）：引擎成功但零内容直接
 - 标定三组阈值：空结果率（06 §七 建议 >1% 连续窗口）、乱码率页级阈值、跨页连续性基线——全部依赖基准语料集，与 NFR §12 待补项联动。
 - Grafana dashboard JSON 与告警规则入仓，作为 CI 可检查的产物（NFR-OBS-6 的验收要断言「面板与告警规则中同等地位」，规则必须是文件而不是点击出来的配置）。
 - collector 部署形态（sidecar vs 独立 Deployment）随 ADR-004 与部署拓扑（03 §对 Pumice 的含义：三段式 API / 队列 / Worker）一起定。
-- 质量指标是否透传给下游 synapse / loom：09 的字段消费画像未覆盖此问题，需要与下游对齐后再定响应字段与指标的映射。
+- 质量指标是否进响应体：ADR-003 已定字段面在 `1.0.0` 冻结，响应体只放跨格式通用的质量信号，格式特有指标走观测端点（metrics）不进契约面——两者的分工随 ADR-003 的字段面一并落定。
 - 06 §七 列的其余最小指标（`xref_repair_count`、`stage_p95_seconds`、`worker_oom_restart_total` 等）按同一套 OTel → Prometheus 通道逐步补齐，不另起炉灶。
 
 ## 验收

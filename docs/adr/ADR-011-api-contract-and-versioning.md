@@ -80,12 +80,12 @@ Pumice 要对外暴露解析能力，必须先定：协议长什么样、版本�
 | C4 | 字符串状态枚举（running/succeeded/failed 至少三态） | 采纳 | 08 3/4；拒绝百度数字 1/2/3（08 结论要点 4：状态词表是客户 switch 的对象，选一套就别改） |
 | C5 | 失败详情与状态同处一个响应体 | 采纳 | 08 4/4；不靠 HTTP 状态码表达业务失败 |
 | C6 | 每元素 0..1 置信度 | 采纳（字段定义归 ADR-003） | 08 4/4；本 ADR 只锁「契约含置信度」，形状由 ADR-003 裁 |
-| C7 | page 为根、页码 1-based | **部分采纳** | 09 §二硬约束：`page_number` 0-based、`page_label` 1-based 字符串，下游 Rust 已硬编码，改了直接打断 synapse/loom——**保留双轨**（D5 裁决：对外两字段都给，文档标明语义）；满足人类可读 1-based 的部分由 `page_label` 承担 |
+| C7 | page 为根、页码 1-based | **部分采纳** | **保留双轨**（D5 裁决：对外两字段都给，文档标明语义）：`page_number` 0-based 供索引与程序消费，`page_label` 1-based 供人类可读引用。两者并存是跨格式通用惯例，接入方不必自己换算 |
 | C8 | 至少一套 0..1 归一化坐标 | 采纳 | 08 3/4；09 §二硬约束归一化 0.0~1.0，坐标口径细节归 ADR-003 |
 | C9 | 全局 `content` + span/textAnchor 回指 | 采纳 | 08 2/4（Azure/Google）；RAG 高亮刚需，08 §5.4 草案已含 |
 | C10 | 结构化错误体（code + message） | 采纳 | 08 4/4；code 用稳定字符串，不用百度纯数字（08 §5.6 非目标） |
 | C11 | 排障 ID | **必带（README 已定）** | 08 4/4；百度 `log_id` 是唯一被文档明确定位为排障句柄的字段（08 §四 11）；每个响应体与错误体带 `requestId`，并进结构化日志（NFR-OBS-2） |
-| C12 | JSON base64 / URL 引用，不用 multipart | 采纳为**目标形态**，但首发保留 multipart 兼容入口（见下方「既有 multipart 消费者的迁移路径」） | 08 4/4 无一家用 multipart；代价：500 MB 文件 base64 后请求体约 667 MB，网关 `client_max_body_size` 必须同步放宽，大文件走 URL 引用路径。**注意**：既有唯一消费者 synapse 用的是 multipart（09 §10.1/10.2 一手核验：`POST /text-extraction` + `multipart::Part::stream` + `Form::new().part("file", part)`），不能一刀切 |
+| C12 | JSON base64 / URL 引用，不用 multipart | 采纳为**目标形态**，multipart 并存为同等地位（见下方「两种请求编码并存」） | 08 4/4 无一家用 multipart；但 multipart 是文件上传的标准形态，接入方零成本，base64 则让请求体膨胀 33%（500 MB → 约 667 MB），网关 `client_max_body_size` 必须同步放宽，大文件走 URL 引用路径。两者并存，不是兼容层 |
 | C13 | 大小限制写进接口文档 | 采纳 | 08 4/4；NFR-LIM-* 默认值进 OpenAPI 参数描述，超限返回 413 + 明确错误码 |
 | C14 | 版本放 query `api-version` 或 path `/v1` | 采纳 path `/v1`（README 已定） | 08 4/4 只有这两种主流；path 形态对私有化客户更直观，且与既有 `/v1` 生态（docling-serve、MinerU）一致 |
 | C15 | Bearer 或静态 Key Header | 采纳，归 ADR-007 双模式 | 08 3/4；SigV4 不做（08 结论要点 8） |
@@ -93,14 +93,14 @@ Pumice 要对外暴露解析能力，必须先定：协议长什么样、版本�
 | C17 | 幂等键，同键同任务，参数冲突报错 | **必带（README 已定）** | 08 仅 AWS 正式做了（C17，1/4），但弱网重发是刚需；Header `Idempotency-Key`（1–64，`^[a-zA-Z0-9-_]+$`，对齐 AWS `ClientRequestToken` 规格）；作用域 = **租户 + 端点 + 键**（与 ADR-007 凭证→tenant 解析一致）；参数指纹不一致 → 409 |
 | C18 | 结果可分页或可外置 | 采纳（契约允许，实现归 ADR-012） | 08 2/4；默认内联 + 超限分页/外置，不做 Google 式「结果必写对象存储」（私有化客户内网未必有 S3，08 §5.1 差异化） |
 
-明确不做（非目标）：multipart/form-data（**首发作为 deprecated 兼容入口保留，见下**）、S3-only 输入、数字状态枚举、百度式 query `access_token`、AWS SigV4、Google `done: bool`、默认写对象存储取结果、首发 webhook/WebSocket。
+明确不做（非目标）：S3-only 输入、数字状态枚举、百度式 query `access_token`、AWS SigV4、Google `done: bool`、默认写对象存储取结果、首发 webhook/WebSocket。
 
-**既有 multipart 消费者的迁移路径与兼容期**（补 C12 与 09 §10.1/10.2 的冲突）：
+**两种请求编码并存，各有适用区间**（C12）：
 
-- 09 一手核验：现有唯一消费者 synapse 用 `multipart/form-data` 向 `POST /text-extraction` 提交文件，请求编码是既有事实契约的一部分。Pumice 首发直接只收 JSON 会打断这条链路，而 Pumice 的定位是「无缝接入」，不是「要求下游先改造」。
-- **决策**：`POST /v1/parse` 与 `POST /v1/jobs` **同时接受** `multipart/form-data` 与 `application/json` 两种请求编码。multipart 入口在 OpenAPI 里标 `deprecated: true`，响应体带 `Deprecation` 头与迁移指引；JSON 入口是目标形态。两者返回**完全相同**的响应 schema（ADR-003 的 Core Schema），不存在两条结果路径。
-- **兼容期终止条件**（满足任一即下线 multipart 入口）：① synapse 迁到 JSON 或 URL 引用形态并经 owner 确认；② 下一个大版本（`/v2`）发布。multipart 入口下线写进发布说明。
-- **代价**：首发多一个请求解码分支与一条契约测试用例；multipart 的 500 MB 上限与 base64 的 667 MB 请求体两个问题同时存在（ADR-012 已把大结果外置，但**请求方向**的大文件仍需 multipart 或 URL 引用）。不裁掉 multipart 的理由是：无它则 Pumice 首发无法被现有下游直接接入，「无缝接入」这条硬要求落空；裁掉的代价是下游必须先改造，与硬要求相悖。
+- `POST /v1/parse` 与 `POST /v1/jobs` **同时接受** `multipart/form-data` 与 `application/json` 两种请求编码。两者返回**完全相同**的响应 schema（ADR-003 的 Core Schema），不存在两条结果路径。
+- **multipart 不是兼容层，是文件上传的标准形态**：curl `-F`、requests `files=`、浏览器 `FormData`、Java/Go 的 multipart 客户端都原生支持，接入方不需要 base64 编码，也不承担 33% 的体积膨胀。JSON 入口面向超大文件（URL 引用）与程序化调用。
+- **按体积分档**：小文件走 multipart 直传；超过网关 `client_max_body_size` 的走 JSON + URL 引用（预签名直传对象存储）。ADR-012 已把大**结果**外置，请求方向的大文件按同一思路处理。
+- **代价**：首发多一个请求解码分支与两条契约测试用例；multipart 与 JSON 两个体积上限（500 MB / 667 MB base64）并存，靠上面的分档规避，不靠上限互相迁就。
 
 **两个 429 必须用 `error.code` 分开**（C10 与 ADR-007 的接口）：429 在 Pumice 里有两种完全不同的成因，客户端的处置动作相反，合并成一个码会让客户端无法自动决策。
 
@@ -114,21 +114,21 @@ Pumice 要对外暴露解析能力，必须先定：协议长什么样、版本�
 ### 四、gRPC：对外不提供，内部也暂不做
 
 - **对外**：不提供 gRPC 门面（README 已定）。外部生态 4/4 是 REST（08），没有客户在等 gRPC。
-- **内部（D1 裁决说明）**：synapse / loom 也不是刚需。09 一手核验：生产者 file-parser-api 是 REST/FastAPI，消费者 synapse/loom 是 Rust，双方耦合在 JSON 字段契约（`ParsedFileMetadata`，254 个 `pub` 字段 + `#[serde(default)]`）上，**全篇无 gRPC**；03 §7.1 亦记录「gRPC 上游都没有」。内部链路本来就是 HTTP/JSON，gRPC 不是既有事实的一部分。
+- **内部（D1 裁决说明）**：内部链路也没有 gRPC 刚需。03 §7.1 记录「gRPC 上游都没有」，08 记录外部生态 4/4 是 REST；09 一手核验的既有事实链路（file-parser-api → synapse/loom）是 HTTP + JSON 字段契约，也无 gRPC。Pumice 的内部链路按 REST/JSON 设计，gRPC 不在既有事实内。
 - **重启本决策的触发条件**（满足任一则新开 ADR 修订，不改本 ADR 结论列）：
   1. 基准测试证实传输耗时在调用 p99 中占比 > 10%（03 存疑 6：瓶颈在解析不在传输，未做过基准）；
-  2. synapse / loom owner 明确要求 gRPC 强类型契约，且 OpenAPI → Rust 代码生成无法满足；
-  3. 内部部署出现真实的 gRPC 服务网格（即 D1 所称「内部链路已是 gRPC」成为可核验事实——当前 09 无此证据）。
+  2. 有明确的强类型契约需求方书面提出 gRPC 要求，且 OpenAPI → 目标语言代码生成无法满足；
+  3. 内部部署出现真实的 gRPC 服务网格（即 D1 所称「内部链路已是 gRPC」成为可核验事实——当前无此证据）。
 
 ### 五、句级定位端点：不做
 
 `POST /v1/locate-sentence` 类端点**首发不提供**，理由：
 
 1. 外部生态无先例：08 四家均无句级定位；02 §结论10 与 §4.5 确认主流 schema 只有块级 `charspan`/`page_number`/bbox，file-parser-api 的 `/locate-sentence`（四失败语义 `not_found`/`ambiguous`/`no_text_layer`/`scan_truncated` + UTF-16 半开区间 + 基底凭据）是本仓一手设计，无上游可抄。
-2. 下游消费未确认：00-index 开放项 7 明确「ADR-011 若决定保留该端点，只能靠下游是否存在消费者来证价值」；09 §八的待确认清单里也没有消费方为该端点背书。
+2. 无消费方背书：00-index 开放项 7 记录「句级定位没有业界规范可抄」；本服务是全新服务，没有消费方自然更无从确认。
 3. 无消费者的端点是纯负债：四失败语义、`compact_with_index` 匹配口径、基底凭据校验的实现与回归测试全要维护，却没有任何调用方。
 
-保留的资产：句级定位的**设计原则**（UTF-16 半开区间、四失败语义不合并、基底凭据）进 ADR-003 的 schema 字段（`char_start`/`char_end`/`char_basis`/`char_basis_length`/`char_basis_sha256` 已在 02 §5.1 骨架里），端点层等触发条件满足再开——触发条件：synapse/loom owner 或明确的引用定位产品需求方书面确认消费，且给出失败语义的验收用例。
+保留的资产：句级定位的**设计原则**（UTF-16 半开区间、四失败语义不合并、基底凭据）进 ADR-003 的 schema 字段（`char_start`/`char_end`/`char_basis`/`char_basis_length`/`char_basis_sha256` 已在 02 §5.1 骨架里），端点层等触发条件满足再开——触发条件：明确的引用定位产品需求方书面确认消费，且给出失败语义的验收用例。
 
 ## 后果
 
