@@ -29,7 +29,7 @@ from pumice import __version__
 from pumice.api_models import HealthResponse, JobList, JobResponse, JobSummary
 from pumice.auth import Authenticator, Identity, load_authenticator
 from pumice.config import Settings
-from pumice.errors import ApiError, ParseError
+from pumice.errors import ApiError, ParseError, public_message
 from pumice.kernel.runner import Kernel, KernelConfig
 from pumice.observability import (
     auth_denied_total,
@@ -459,8 +459,9 @@ def create_app(
 
     @app.exception_handler(ParseError)
     async def _on_parse_error(request: Request, exc: ParseError) -> JSONResponse:
+        # 只给稳定错误码与固定文案，原始异常文本不进响应体
         return _error_response(
-            request, _STATUS_BY_CODE.get(exc.code, 500), exc.code, exc.message
+            request, _STATUS_BY_CODE.get(exc.code, 500), exc.code, public_message(exc.code)
         )
 
     @app.exception_handler(RequestValidationError)

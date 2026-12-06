@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +22,8 @@ from pumice.config import Settings
 from pumice.errors import ApiError
 from pumice.plugins.registry import capability_map, get as get_plugin, load_modules
 from pumice.quality import sniff_format
+
+logger = logging.getLogger("pumice.upload")
 
 _SNIFF_BYTES = 64
 
@@ -66,7 +69,9 @@ async def _from_json(request: Request, settings: Settings) -> Upload:
     try:
         payload = JsonParseRequest.model_validate(await request.json())
     except (ValueError, ValidationError) as exc:
-        raise ApiError(422, "invalid_request", f"请求体不合法：{exc}") from None
+        # pydantic 的错误文本会带上输入值（可能是文件内容），不回显给调用方
+        logger.warning("upload.invalid_request", extra={"error_detail": _fields(exc)})
+        raise ApiError(422, "invalid_request", "请求体不合法") from None
     try:
         data = base64.b64decode(payload.contentBase64, validate=True)
     except (binascii.Error, ValueError):
@@ -74,6 +79,16 @@ async def _from_json(request: Request, settings: Settings) -> Upload:
     if len(data) > settings.max_upload_bytes:
         raise ApiError(413, "too_large", f"上传内容超过 {settings.max_upload_bytes} 字节上限")
     return _build(payload.fileName, data, payload.plugin)
+
+
+def _fields(exc: Exception) -> str:
+    """只留字段位置与错误类型，不留输入值。"""
+    if isinstance(exc, ValidationError):
+        return "; ".join(
+            f"{'.'.join(str(part) for part in item['loc'])}: {item['type']}"
+            for item in exc.errors()
+        )
+    return f"{type(exc).__name__}: {exc}"[:200]
 
 
 def _build(file_name: str, data: bytes, plugin_hint: str | None) -> Upload:

@@ -13,9 +13,10 @@ import tempfile
 from pathlib import Path
 from typing import TextIO
 
-from pumice.errors import ParseError
+from pumice.errors import ParseError, public_message
 from pumice.kernel.protocol import ParseRequest, ParseResponse
 from pumice.plugins.registry import get, load_modules
+from pumice.quality import classify_error
 from pumice.schema import SCHEMA_VERSION, ParsedFile
 
 
@@ -53,14 +54,20 @@ def main() -> int:
         blocks = spec.handler(data, request.options)
         result = ParsedFile(schema_version=SCHEMA_VERSION, content=list(blocks))
     except ParseError as exc:
-        _log("worker.parse_error", code=exc.code, error=exc.message)
-        _respond(protocol, ParseResponse(ok=False, error_code=exc.code, error_message=exc.message))
-        return 0
-    except Exception as exc:  # 引擎是不可信组件，任何异常都收敛成协议内的错误
-        _log("worker.exception", error=repr(exc))
+        # 原始文本只进内核自己的日志通道；跨进程只传稳定错误码与固定文案
+        code = classify_error(exc)
+        _log("worker.parse_error", code=code, error=exc.message)
         _respond(
             protocol,
-            ParseResponse(ok=False, error_code="plugin_error", error_message=str(exc)),
+            ParseResponse(ok=False, error_code=code, error_message=public_message(code)),
+        )
+        return 0
+    except Exception as exc:  # 引擎是不可信组件，任何异常都收敛成协议内的错误
+        code = classify_error(exc)
+        _log("worker.exception", code=code, error=repr(exc))
+        _respond(
+            protocol,
+            ParseResponse(ok=False, error_code=code, error_message=public_message(code)),
         )
         return 0
 

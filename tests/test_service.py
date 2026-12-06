@@ -155,6 +155,29 @@ def test_empty_content_returns_422(client):
     assert response.json()["error"]["code"] == "empty"
 
 
+def test_engine_exception_text_never_reaches_client(client):
+    """引擎原始异常文本不进响应体：里面可能有内部路径或文档片段。"""
+    response = _post(client, "/v1/parse", data=b"\xff\xfe\x00broken")
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "corrupt"
+    assert response.json()["error"]["message"] == "文档已损坏，无法解析"
+    assert "UnicodeDecodeError" not in response.text
+
+
+def test_invalid_json_body_does_not_echo_input(client):
+    """校验错误不回显输入值——那可能是文件内容本身。"""
+    response = client.post(
+        "/v1/parse",
+        json={"fileName": "a.txt", "contentBase64": 12345},
+        headers={"X-Pumice-Api-Key": KEY_A},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_request"
+    assert "12345" not in response.text
+
+
 def test_json_body_matches_multipart(client):
     form = _post(client, "/v1/parse")
 

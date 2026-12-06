@@ -12,6 +12,26 @@ KERNEL_ERROR_CODES = frozenset(
 
 ALL_ERROR_CODES = DOCUMENT_ERROR_CODES | KERNEL_ERROR_CODES
 
+# 对外错误文案只按错误码给固定措辞。引擎的原始异常文本不进响应体也不进任务
+# 表——那里面可能带内部路径或文档片段（NFR-SEC-5 / NFR-SEC-8）。原始细节只留
+# 在服务端日志，调用方拿 requestId 去查。
+PUBLIC_MESSAGES: dict[str, str] = {
+    "encrypted": "文档已加密，无法解析",
+    "corrupt": "文档已损坏，无法解析",
+    "unsupported": "不支持的文件类型",
+    "empty": "解析成功但内容为空",
+    "timeout": "解析超时，任务已被终止",
+    "spawn_failed": "无法启动解析进程",
+    "plugin_error": "解析引擎内部错误",
+    "too_large": "文档超出解析上限",
+    "internal": "服务内部错误",
+}
+
+
+def public_message(code: str) -> str:
+    """按错误码取固定文案。未登记的码回落到通用文案。"""
+    return PUBLIC_MESSAGES.get(code, "文档解析失败")
+
 
 class ParseError(Exception):
     """带稳定错误码的失败。错误码是对外契约的一部分，不随措辞变化。"""

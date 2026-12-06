@@ -96,6 +96,7 @@ class JsonFormatter(logging.Formatter):
             "duration",
             "status",
             "error_code",
+            "error_detail",
         ):
             value = getattr(record, key, None)
             if value is not None:

@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
-from pumice.errors import ParseError
+from pumice.errors import ParseError, public_message
 from pumice.kernel.runner import Kernel
 from pumice.observability import (
     parse_degraded_ratio,
@@ -41,6 +41,9 @@ from pumice.storage import ObjectStore
 logger = logging.getLogger("pumice.worker")
 
 RESULT_RETENTION_S = 86400
+
+# 原始异常文本只进服务端日志，且截断——里面可能带文档片段
+DETAIL_MAX = 500
 
 
 class Worker:
@@ -110,10 +113,11 @@ class Worker:
         try:
             result = self.kernel.parse(task.plugin, task.input_path)
         except ParseError as exc:
-            self._fail(task, classify_error(exc), exc.message, started)
+            # 内核已把引擎异常收敛成稳定错误码，这里直接沿用
+            self._fail(task, exc.code, f"{type(exc).__name__}: {exc}", started)
             return
         except Exception as exc:  # 引擎是不可信组件，异常收敛成协议内错误
-            self._fail(task, classify_error(exc), str(exc), started)
+            self._fail(task, classify_error(exc), f"{type(exc).__name__}: {exc}", started)
             return
 
         duration = time.monotonic() - started
@@ -134,7 +138,8 @@ class Worker:
         self._record_metrics(task, result, report, duration)
         self._persist(task, result, warnings)
 
-    def _fail(self, task: Task, code: str, message: str, started: float) -> None:
+    def _fail(self, task: Task, code: str, detail: str, started: float) -> None:
+        """对外只给稳定错误码与固定文案；`detail` 只进服务端日志。"""
         duration = time.monotonic() - started
         parse_error_total.labels(format=task.format, error_class=code).inc()
         tasks_total.labels(status="failed").inc()
@@ -154,10 +159,11 @@ class Worker:
                 "format": task.format,
                 "engine": task.plugin,
                 "error_code": code,
+                "error_detail": detail[:DETAIL_MAX],
                 "duration": round(duration, 3),
             },
         )
-        self.queue.fail(task.task_id, code, message)
+        self.queue.fail(task.task_id, code, public_message(code))
         self._cleanup(task)
 
     def _persist(self, task: Task, result: ParsedFile, warnings: list[str]) -> None:
