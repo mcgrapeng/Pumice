@@ -1,0 +1,382 @@
+"""任务表与队列接口（ADR-006）。
+
+任务状态的权威存储是 DB 表：轮询、幂等查重、排障都读它。`TaskQueue` 是可插拔的
+队列面，语义面收窄到五个动词（enqueue / lease / heartbeat / complete|fail / depth）。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+STATUS_NOT_STARTED = "notStarted"
+STATUS_RUNNING = "running"
+STATUS_SUCCEEDED = "succeeded"
+STATUS_FAILED = "failed"
+STATUS_CANCELED = "canceled"
+
+STATUSES = (
+    STATUS_NOT_STARTED,
+    STATUS_RUNNING,
+    STATUS_SUCCEEDED,
+    STATUS_FAILED,
+    STATUS_CANCELED,
+)
+TERMINAL_STATUSES = frozenset({STATUS_SUCCEEDED, STATUS_FAILED, STATUS_CANCELED})
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS tasks (
+    task_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    endpoint TEXT NOT NULL,
+    status TEXT NOT NULL,
+    plugin TEXT NOT NULL,
+    format TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    input_path TEXT NOT NULL,
+    input_bytes INTEGER NOT NULL,
+    param_fingerprint TEXT NOT NULL,
+    idempotency_key TEXT,
+    result_inline TEXT,
+    result_ref TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    warnings TEXT NOT NULL DEFAULT '[]',
+    lease_owner TEXT,
+    lease_expires_at REAL,
+    created_at REAL NOT NULL,
+    started_at REAL,
+    finished_at REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_idempotency
+    ON tasks (tenant_id, endpoint, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_tasks_tenant_created
+    ON tasks (tenant_id, created_at, task_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks (status);
+"""
+
+_COLUMNS = (
+    "task_id, tenant_id, request_id, endpoint, status, plugin, format, file_name, "
+    "input_path, input_bytes, param_fingerprint, idempotency_key, result_inline, "
+    "result_ref, error_code, error_message, warnings, lease_owner, lease_expires_at, "
+    "created_at, started_at, finished_at"
+)
+
+
+class DuplicateTask(Exception):
+    """幂等键已被占用。`existing` 是已存在的任务行。"""
+
+    def __init__(self, existing: "Task") -> None:
+        super().__init__(existing.task_id)
+        self.existing = existing
+
+
+@dataclass
+class Task:
+    task_id: str
+    tenant_id: str
+    request_id: str
+    endpoint: str
+    status: str
+    plugin: str
+    format: str
+    file_name: str
+    input_path: str
+    input_bytes: int
+    param_fingerprint: str
+    idempotency_key: str | None = None
+    result_inline: str | None = None
+    result_ref: dict[str, Any] | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    warnings: list[str] = field(default_factory=list)
+    lease_owner: str | None = None
+    lease_expires_at: float | None = None
+    created_at: float = 0.0
+    started_at: float | None = None
+    finished_at: float | None = None
+
+    @property
+    def terminal(self) -> bool:
+        return self.status in TERMINAL_STATUSES
+
+
+class TaskQueue(Protocol):
+    """队列面。读方法命中的是同一张权威任务表。"""
+
+    def enqueue(self, task: Task) -> Task: ...
+
+    def lease(self, worker_id: str, batch: int = 1) -> list[Task]: ...
+
+    def heartbeat(self, task_id: str) -> None: ...
+
+    def complete(
+        self,
+        task_id: str,
+        *,
+        result_inline: str | None,
+        result_ref: dict[str, Any] | None,
+        warnings: list[str],
+    ) -> None: ...
+
+    def fail(self, task_id: str, code: str, message: str) -> None: ...
+
+    def depth(self) -> int: ...
+
+    def get(self, task_id: str) -> Task | None: ...
+
+    def find_idempotent(
+        self, tenant_id: str, endpoint: str, idempotency_key: str
+    ) -> Task | None: ...
+
+    def list_tasks(
+        self, tenant_id: str, cursor: str | None, limit: int
+    ) -> tuple[list[Task], str | None]: ...
+
+    def cancel(self, task_id: str) -> bool: ...
+
+    def count_active(self, tenant_id: str) -> tuple[int, int]:
+        # 返回 (执行中, 排队中) 两个计数，用于租户配额判定
+        ...
+
+
+class DbTaskQueue:
+    """SQLite 实现。零外部依赖，任务状态跨进程共享。"""
+
+    def __init__(self, db_path: Path, lease_s: float = 60.0) -> None:
+        self.db_path = Path(db_path)
+        self.lease_s = lease_s
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as conn:
+            conn.executescript(_SCHEMA)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=30.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=30000")
+        return conn
+
+    def enqueue(self, task: Task) -> Task:
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    f"INSERT INTO tasks ({_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    _row_values(task),
+                )
+        except sqlite3.IntegrityError:
+            existing = self.find_idempotent(
+                task.tenant_id, task.endpoint, task.idempotency_key or ""
+            )
+            if existing is None:
+                raise
+            raise DuplicateTask(existing) from None
+        return task
+
+    def lease(self, worker_id: str, batch: int = 1) -> list[Task]:
+        now = time.time()
+        expires_at = now + self.lease_s
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = conn.execute(
+                    "SELECT task_id FROM tasks WHERE status = ? OR "
+                    "(status = ? AND lease_expires_at IS NOT NULL AND lease_expires_at < ?) "
+                    "ORDER BY created_at LIMIT ?",
+                    (STATUS_NOT_STARTED, STATUS_RUNNING, now, batch),
+                ).fetchall()
+                leased: list[Task] = []
+                for row in rows:
+                    conn.execute(
+                        "UPDATE tasks SET status = ?, lease_owner = ?, lease_expires_at = ?, "
+                        "started_at = COALESCE(started_at, ?) WHERE task_id = ?",
+                        (STATUS_RUNNING, worker_id, expires_at, now, row["task_id"]),
+                    )
+                    task = self.get(row["task_id"])
+                    if task is not None:
+                        leased.append(task)
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return leased
+
+    def heartbeat(self, task_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE tasks SET lease_expires_at = ? WHERE task_id = ? AND status = ?",
+                (time.time() + self.lease_s, task_id, STATUS_RUNNING),
+            )
+
+    def complete(
+        self,
+        task_id: str,
+        *,
+        result_inline: str | None,
+        result_ref: dict[str, Any] | None,
+        warnings: list[str],
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE tasks SET status = ?, result_inline = ?, result_ref = ?, "
+                "warnings = ?, finished_at = ?, lease_owner = NULL, lease_expires_at = NULL "
+                "WHERE task_id = ? AND status = ?",
+                (
+                    STATUS_SUCCEEDED,
+                    result_inline,
+                    json.dumps(result_ref, ensure_ascii=False) if result_ref else None,
+                    json.dumps(warnings, ensure_ascii=False),
+                    time.time(),
+                    task_id,
+                    STATUS_RUNNING,
+                ),
+            )
+
+    def fail(self, task_id: str, code: str, message: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE tasks SET status = ?, error_code = ?, error_message = ?, "
+                "finished_at = ?, lease_owner = NULL, lease_expires_at = NULL "
+                "WHERE task_id = ? AND status = ?",
+                (STATUS_FAILED, code, message, time.time(), task_id, STATUS_RUNNING),
+            )
+
+    def depth(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM tasks WHERE status IN (?, ?)",
+                (STATUS_NOT_STARTED, STATUS_RUNNING),
+            ).fetchone()
+        return int(row["n"])
+
+    def get(self, task_id: str) -> Task | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                f"SELECT {_COLUMNS} FROM tasks WHERE task_id = ?", (task_id,)
+            ).fetchone()
+        return _to_task(row) if row else None
+
+    def find_idempotent(
+        self, tenant_id: str, endpoint: str, idempotency_key: str
+    ) -> Task | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                f"SELECT {_COLUMNS} FROM tasks WHERE tenant_id = ? AND endpoint = ? "
+                "AND idempotency_key = ?",
+                (tenant_id, endpoint, idempotency_key),
+            ).fetchone()
+        return _to_task(row) if row else None
+
+    def list_tasks(
+        self, tenant_id: str, cursor: str | None, limit: int
+    ) -> tuple[list[Task], str | None]:
+        limit = max(1, min(limit, 200))
+        params: list[Any] = [tenant_id]
+        where = "tenant_id = ?"
+        if cursor:
+            anchor = self.get(cursor)
+            if anchor is None:
+                return [], None
+            where += " AND (created_at > ? OR (created_at = ? AND task_id > ?))"
+            params += [anchor.created_at, anchor.created_at, anchor.task_id]
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT {_COLUMNS} FROM tasks WHERE {where} "
+                "ORDER BY created_at, task_id LIMIT ?",
+                (*params, limit + 1),
+            ).fetchall()
+        tasks = [_to_task(row) for row in rows[:limit]]
+        next_cursor = tasks[-1].task_id if len(rows) > limit and tasks else None
+        return tasks, next_cursor
+
+    def cancel(self, task_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE tasks SET status = ?, finished_at = ?, lease_owner = NULL, "
+                "lease_expires_at = NULL WHERE task_id = ? AND status IN (?, ?)",
+                (
+                    STATUS_CANCELED,
+                    time.time(),
+                    task_id,
+                    STATUS_NOT_STARTED,
+                    STATUS_RUNNING,
+                ),
+            )
+        return cur.rowcount > 0
+
+    def count_active(self, tenant_id: str) -> tuple[int, int]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT "
+                "SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) AS running, "
+                "SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) AS queued "
+                "FROM tasks WHERE tenant_id = ? AND status IN (?, ?)",
+                (
+                    STATUS_RUNNING,
+                    STATUS_NOT_STARTED,
+                    tenant_id,
+                    STATUS_RUNNING,
+                    STATUS_NOT_STARTED,
+                ),
+            ).fetchone()
+        return int(row["running"] or 0), int(row["queued"] or 0)
+
+
+def _row_values(task: Task) -> tuple[Any, ...]:
+    return (
+        task.task_id,
+        task.tenant_id,
+        task.request_id,
+        task.endpoint,
+        task.status,
+        task.plugin,
+        task.format,
+        task.file_name,
+        task.input_path,
+        task.input_bytes,
+        task.param_fingerprint,
+        task.idempotency_key,
+        task.result_inline,
+        json.dumps(task.result_ref, ensure_ascii=False) if task.result_ref else None,
+        task.error_code,
+        task.error_message,
+        json.dumps(task.warnings, ensure_ascii=False),
+        task.lease_owner,
+        task.lease_expires_at,
+        task.created_at,
+        task.started_at,
+        task.finished_at,
+    )
+
+
+def _to_task(row: sqlite3.Row) -> Task:
+    return Task(
+        task_id=row["task_id"],
+        tenant_id=row["tenant_id"],
+        request_id=row["request_id"],
+        endpoint=row["endpoint"],
+        status=row["status"],
+        plugin=row["plugin"],
+        format=row["format"],
+        file_name=row["file_name"],
+        input_path=row["input_path"],
+        input_bytes=int(row["input_bytes"]),
+        param_fingerprint=row["param_fingerprint"],
+        idempotency_key=row["idempotency_key"],
+        result_inline=row["result_inline"],
+        result_ref=json.loads(row["result_ref"]) if row["result_ref"] else None,
+        error_code=row["error_code"],
+        error_message=row["error_message"],
+        warnings=json.loads(row["warnings"] or "[]"),
+        lease_owner=row["lease_owner"],
+        lease_expires_at=row["lease_expires_at"],
+        created_at=float(row["created_at"]),
+        started_at=row["started_at"],
+        finished_at=row["finished_at"],
+    )

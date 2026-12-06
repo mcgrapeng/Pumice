@@ -1,26 +1,62 @@
-"""FastAPI 接入层（M0：单个同步解析端点）。
+"""FastAPI 接入层（M1）。
 
-M0 只做一条最短通路：上传 → 内核 → Core Schema。异步队列、认证、结果持久化
-分别属 M1 的 ADR-006 / ADR-007 / ADR-012。
+同步端点是异步路径的薄封装：两条入口共用一条入队-认领-执行路径与同一份
+结果 schema（ADR-006 决策 2 / ADR-011 §二）。所有响应体都带 requestId（C11）。
+
+租户只由服务端从凭证派生；跨租户访问一律 404，不泄露任务是否存在
+（ADR-007）。
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 import re
-import shutil
-import tempfile
+import threading
+import time
+import uuid
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
-from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi import APIRouter, FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from pumice import __version__
-from pumice.errors import ParseError
+from pumice.api_models import HealthResponse, JobList, JobResponse, JobSummary
+from pumice.auth import Authenticator, Identity, load_authenticator
+from pumice.config import Settings
+from pumice.errors import ApiError, ParseError
 from pumice.kernel.runner import Kernel, KernelConfig
-from pumice.plugins.registry import capability_map, load_modules
-from pumice.schema import ParsedFile
+from pumice.observability import (
+    auth_denied_total,
+    metrics_payload,
+    task_queue_depth,
+    tasks_total,
+)
+from pumice.queue import (
+    STATUS_CANCELED,
+    STATUS_FAILED,
+    STATUS_NOT_STARTED,
+    STATUS_SUCCEEDED,
+    DbTaskQueue,
+    DuplicateTask,
+    Task,
+)
+from pumice.schema import SCHEMA_VERSION
+from pumice.service.uploads import Upload, read_upload
+from pumice.storage import ObjectStore, build_store, result_key
+from pumice.worker import Worker
 
-MAX_UPLOAD_BYTES = 64 * 1024 * 1024
+router = APIRouter()
+
+IDEMPOTENCY_KEY = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+POLL_INTERVAL_S = 0.05
+RETRY_AFTER_S = "1"
 
 _STATUS_BY_CODE = {
     "encrypted": 422,
@@ -34,44 +70,437 @@ _STATUS_BY_CODE = {
     "internal": 500,
 }
 
-_UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 
-app = FastAPI(title="Pumice", version=__version__)
-kernel = Kernel(KernelConfig())
+@dataclass
+class Runtime:
+    settings: Settings
+    auth: Authenticator
+    queue: DbTaskQueue
+    store: ObjectStore
+    kernel: Kernel
+    worker: Worker
 
 
-@app.exception_handler(ParseError)
-async def _on_parse_error(request: Request, exc: ParseError) -> JSONResponse:
-    return JSONResponse(
-        status_code=_STATUS_BY_CODE.get(exc.code, 500),
-        content={"error": {"code": exc.code, "message": exc.message}},
+# --- 端点 ---------------------------------------------------------------
+
+
+@router.post("/v1/parse", response_model=JobResponse)
+async def parse_sync(request: Request) -> Response:
+    """同步解析。等待窗内没做完就转异步，不返 504（ADR-011 §二）。"""
+    runtime = _runtime(request)
+    identity = await _authenticate(request, runtime)
+    upload = await read_upload(request, runtime.settings)
+    task = _submit(
+        runtime,
+        identity,
+        upload,
+        endpoint="/v1/parse",
+        request_id=request.state.request_id,
+        idempotency_key=_idempotency_key(request),
+    )
+    if not task.terminal:
+        waited = await _await_terminal(runtime, task.task_id, runtime.settings.sync_wait_s)
+        if waited is None:
+            return _accepted(task)
+        task = waited
+    if task.status == STATUS_FAILED:
+        raise _task_error(task)
+    if task.status == STATUS_CANCELED:
+        raise ApiError(409, "job_canceled", "任务已取消")
+    if task.result_ref:
+        # 结果超内联阈值，同步路径同样转异步（ADR-011 §二 ②）
+        return _accepted(task)
+    return JSONResponse(status_code=200, content=_job_body(task))
+
+
+@router.post("/v1/jobs", response_model=JobResponse)
+async def create_job(request: Request) -> Response:
+    """异步提交。202 + Operation-Location + body jobId（C2）。"""
+    runtime = _runtime(request)
+    identity = await _authenticate(request, runtime)
+    upload = await read_upload(request, runtime.settings)
+    task = _submit(
+        runtime,
+        identity,
+        upload,
+        endpoint="/v1/jobs",
+        request_id=request.state.request_id,
+        idempotency_key=_idempotency_key(request),
+    )
+    return _accepted(task)
+
+
+@router.get("/v1/jobs", response_model=JobList)
+async def list_jobs(request: Request, cursor: str | None = None, limit: int = 20) -> JobList:
+    runtime = _runtime(request)
+    identity = await _authenticate(request, runtime)
+    tasks, next_cursor = runtime.queue.list_tasks(identity.tenant_id, cursor, limit)
+    return JobList(
+        items=[
+            JobSummary(
+                jobId=task.task_id,
+                status=task.status,
+                createdAt=_iso(task.created_at),
+                finishedAt=_iso(task.finished_at) if task.finished_at else None,
+            )
+            for task in tasks
+        ],
+        nextCursor=next_cursor,
     )
 
 
-@app.post("/v1/parse", response_model=ParsedFile)
-def parse(file: UploadFile = File(...), plugin: str | None = Form(None)) -> ParsedFile:
-    try:
-        load_modules()
-    except ImportError as exc:
-        raise ParseError("internal", f"插件模块加载失败：{exc}") from exc
+@router.get("/v1/jobs/{job_id}", response_model=JobResponse)
+async def get_job(job_id: str, request: Request) -> JobResponse:
+    """轮询。进行中也恒 200，业务成败只看 body（C3/C5）。"""
+    runtime = _runtime(request)
+    identity = await _authenticate(request, runtime)
+    task = _owned_task(runtime, identity, job_id)
+    return JobResponse.model_validate(_job_body(task))
 
-    name = _safe_name(file.filename)
-    suffix = Path(name).suffix.lower()
-    selected = plugin or capability_map().get(suffix.lstrip("."))
-    if not selected:
-        raise ParseError("unsupported", f"不支持的文件类型 {suffix or name!r}")
 
-    tmpdir = tempfile.mkdtemp(prefix="pumice-upload-")
+@router.delete("/v1/jobs/{job_id}", response_model=JobResponse)
+async def cancel_job(job_id: str, request: Request) -> JobResponse:
+    runtime = _runtime(request)
+    identity = await _authenticate(request, runtime)
+    task = _owned_task(runtime, identity, job_id)
+    runtime.queue.cancel(task.task_id)
+    refreshed = runtime.queue.get(task.task_id) or task
+    return JobResponse.model_validate(_job_body(refreshed))
+
+
+@router.get("/v1/jobs/{job_id}/result", response_model=JobResponse)
+async def get_result(job_id: str, request: Request) -> JobResponse:
+    """取回结果。超内联阈值的结果在对象存储里，这里代理取回，不暴露存储端点。"""
+    runtime = _runtime(request)
+    identity = await _authenticate(request, runtime)
+    task = _owned_task(runtime, identity, job_id)
+    if task.status != STATUS_SUCCEEDED:
+        raise ApiError(409, "result_not_ready", "任务尚未成功完成")
+    body = _job_body(task)
+    if task.result_ref:
+        key = result_key(task.tenant_id, task.task_id)
+        try:
+            payload = runtime.store.get(key)
+        except (FileNotFoundError, KeyError):
+            raise ApiError(410, "result_expired", "结果已过保留期并被回收") from None
+        body["result"] = json.loads(payload)
+    return JobResponse.model_validate(body)
+
+
+@router.get("/v1/health", response_model=HealthResponse)
+async def health(request: Request) -> HealthResponse:
+    runtime = _runtime(request)
+    depth = runtime.queue.depth()
+    task_queue_depth.set(depth)
+    return HealthResponse(status="ok", version=__version__, queueDepth=depth)
+
+
+@router.get("/v1/version")
+async def version() -> dict[str, str]:
+    return {"version": __version__, "schemaVersion": SCHEMA_VERSION}
+
+
+@router.get("/metrics", include_in_schema=False)
+async def metrics() -> Response:
+    payload, content_type = metrics_payload()
+    return Response(content=payload, headers={"Content-Type": content_type})
+
+
+# --- 内部实现 -----------------------------------------------------------
+
+
+def _runtime(request: Request) -> Runtime:
+    return request.app.state.runtime
+
+
+async def _authenticate(request: Request, runtime: Runtime) -> Identity:
     try:
-        path = Path(tmpdir) / name
-        size = path.write_bytes(file.file.read(MAX_UPLOAD_BYTES + 1))
-        if size > MAX_UPLOAD_BYTES:
-            raise ParseError("too_large", f"上传内容超过 {MAX_UPLOAD_BYTES} 字节上限")
-        return kernel.parse(selected, path)
-    finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
+        return runtime.auth.authenticate(
+            request.headers.get("X-Pumice-Api-Key"),
+            request.headers.get("Authorization"),
+        )
+    except ApiError as exc:
+        auth_denied_total.labels(reason=exc.code).inc()
+        raise
+
+
+def _idempotency_key(request: Request) -> str | None:
+    raw = (request.headers.get("Idempotency-Key") or "").strip()
+    if not raw:
+        return None
+    if not IDEMPOTENCY_KEY.match(raw):
+        raise ApiError(
+            400,
+            "invalid_idempotency_key",
+            "Idempotency-Key 必须是 1–64 位的 [a-zA-Z0-9-_]",
+        )
+    return raw
+
+
+def _submit(
+    runtime: Runtime,
+    identity: Identity,
+    upload: Upload,
+    *,
+    endpoint: str,
+    request_id: str,
+    idempotency_key: str | None,
+) -> Task:
+    settings = runtime.settings
+    if runtime.queue.depth() >= settings.queue_max_depth:
+        raise ApiError(429, "queue_saturated", "队列已满，请退避后重试")
+    quota = runtime.auth.quota(identity.tenant_id)
+    running, queued = runtime.queue.count_active(identity.tenant_id)
+    if queued >= quota.max_queued_tasks or running >= quota.max_concurrent_tasks:
+        raise ApiError(429, "tenant_quota_exceeded", "租户配额已用尽，请降低提交速率")
+
+    fingerprint = f"{hashlib.sha256(upload.data).hexdigest()}:{upload.plugin}"
+    if idempotency_key:
+        existing = runtime.queue.find_idempotent(
+            identity.tenant_id, endpoint, idempotency_key
+        )
+        if existing is not None:
+            if existing.param_fingerprint != fingerprint:
+                raise ApiError(
+                    409,
+                    "idempotency_conflict",
+                    "同一幂等键对应的参数与既有任务不一致",
+                )
+            return existing
+
+    task_id = uuid.uuid4().hex
+    task = Task(
+        task_id=task_id,
+        tenant_id=identity.tenant_id,
+        request_id=request_id,
+        endpoint=endpoint,
+        status=STATUS_NOT_STARTED,
+        plugin=upload.plugin,
+        format=upload.format,
+        file_name=upload.file_name,
+        input_path="",
+        input_bytes=len(upload.data),
+        param_fingerprint=fingerprint,
+        idempotency_key=idempotency_key,
+        created_at=time.time(),
+    )
+    task_dir = settings.work_dir / quote(identity.tenant_id, safe="") / task_id
+    task_dir.mkdir(parents=True, exist_ok=True)
+    path = task_dir / _safe_name(upload.file_name)
+    path.write_bytes(upload.data)
+    task.input_path = str(path)
+    try:
+        runtime.queue.enqueue(task)
+    except DuplicateTask as dup:
+        if dup.existing.param_fingerprint != fingerprint:
+            raise ApiError(
+                409,
+                "idempotency_conflict",
+                "同一幂等键对应的参数与既有任务不一致",
+            ) from None
+        return dup.existing
+    tasks_total.labels(status="enqueued").inc()
+    task_queue_depth.set(runtime.queue.depth())
+    return task
+
+
+def _owned_task(runtime: Runtime, identity: Identity, job_id: str) -> Task:
+    task = runtime.queue.get(job_id)
+    if task is None or task.tenant_id != identity.tenant_id:
+        raise ApiError(404, "job_not_found", "任务不存在")
+    return task
+
+
+async def _await_terminal(
+    runtime: Runtime, task_id: str, timeout_s: float
+) -> Task | None:
+    deadline = time.monotonic() + timeout_s
+    while True:
+        task = runtime.queue.get(task_id)
+        if task is None:
+            return None
+        if task.terminal:
+            return task
+        if time.monotonic() >= deadline:
+            return None
+        await asyncio.sleep(POLL_INTERVAL_S)
+
+
+def _job_body(task: Task) -> dict[str, object]:
+    result: object = None
+    if task.status == STATUS_SUCCEEDED:
+        if task.result_inline:
+            result = json.loads(task.result_inline)
+        elif task.result_ref:
+            result = task.result_ref
+    error: object = None
+    if task.status == STATUS_FAILED:
+        error = {
+            "code": task.error_code or "internal",
+            "message": task.error_message or "",
+            "requestId": task.request_id,
+        }
+    return {
+        "jobId": task.task_id,
+        "status": task.status,
+        "requestId": task.request_id,
+        "createdAt": _iso(task.created_at),
+        "finishedAt": _iso(task.finished_at) if task.finished_at else None,
+        "result": result,
+        "error": error,
+        "warnings": task.warnings,
+    }
+
+
+def _accepted(task: Task) -> JSONResponse:
+    return JSONResponse(
+        status_code=202,
+        content=_job_body(task),
+        headers={
+            "Operation-Location": f"/v1/jobs/{task.task_id}",
+            "Retry-After": RETRY_AFTER_S,
+        },
+    )
+
+
+def _task_error(task: Task) -> ApiError:
+    code = task.error_code or "internal"
+    return ApiError(
+        _STATUS_BY_CODE.get(code, 500),
+        code,
+        task.error_message or "解析失败",
+    )
+
+
+def _error_response(
+    request: Request, status_code: int, code: str, message: str
+) -> JSONResponse:
+    """错误体形状固定：`error.code` + `error.message` + `error.requestId`（ADR-011 C10）。"""
+    request_id = getattr(request.state, "request_id", "")
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "error": {"code": code, "message": message, "requestId": request_id}
+        },
+    )
 
 
 def _safe_name(raw: str | None) -> str:
-    name = _UNSAFE_NAME.sub("_", Path(raw or "upload").name)
+    name = UNSAFE_NAME.sub("_", Path(raw or "upload").name)
     return name or "upload"
+
+
+def _iso(timestamp: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(timestamp))
+
+
+# --- 应用装配 -----------------------------------------------------------
+
+
+def create_app(
+    settings: Settings | None = None,
+    authenticator: Authenticator | None = None,
+) -> FastAPI:
+    settings = settings or Settings.from_env()
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    authenticator = authenticator or load_authenticator(settings.auth_file)
+    queue = DbTaskQueue(settings.db_path, lease_s=settings.lease_s)
+    store = build_store(
+        settings.store_backend,
+        settings.object_dir,
+        bucket=settings.s3_bucket,
+        endpoint=settings.s3_endpoint,
+        region=settings.s3_region,
+        access_key_id=settings.s3_access_key_id,
+        secret_access_key=settings.s3_secret_access_key,
+    )
+    kernel = Kernel(
+        KernelConfig(result_inline_max_bytes=settings.result_inline_max_bytes)
+    )
+    worker = Worker(
+        queue,
+        kernel,
+        store,
+        inline_max_bytes=settings.result_inline_max_bytes,
+        garble_ceiling=settings.garble_ratio_ceiling,
+        concurrency=settings.worker_concurrency,
+    )
+    runtime = Runtime(
+        settings=settings,
+        auth=authenticator,
+        queue=queue,
+        store=store,
+        kernel=kernel,
+        worker=worker,
+    )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        thread: threading.Thread | None = None
+        if settings.embedded_worker:
+            thread = threading.Thread(
+                target=worker.run_forever, name="pumice-worker", daemon=True
+            )
+            thread.start()
+        try:
+            yield
+        finally:
+            worker.stop()
+            if thread is not None:
+                thread.join(timeout=5)
+
+    app = FastAPI(title="Pumice", version=__version__, lifespan=lifespan)
+    app.state.runtime = runtime
+    app.include_router(router)
+
+    @app.exception_handler(ApiError)
+    async def _on_api_error(request: Request, exc: ApiError) -> JSONResponse:
+        return _error_response(request, exc.status_code, exc.code, exc.message)
+
+    @app.exception_handler(ParseError)
+    async def _on_parse_error(request: Request, exc: ParseError) -> JSONResponse:
+        return _error_response(
+            request, _STATUS_BY_CODE.get(exc.code, 500), exc.code, exc.message
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _on_invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+        return _error_response(request, 422, "invalid_request", "请求参数不合法")
+
+    @app.middleware("http")
+    async def _request_id(request: Request, call_next):
+        request.state.request_id = uuid.uuid4().hex
+        response = await call_next(request)
+        response.headers["X-Request-Id"] = request.state.request_id
+        return await _with_request_id(response, request.state.request_id)
+
+    return app
+
+
+async def _with_request_id(response: Response, request_id: str) -> Response:
+    """给每个 JSON 响应体补上 requestId（C11）。已带的不覆盖。"""
+    media = response.headers.get("content-type", "").split(";")[0].strip()
+    if media != "application/json":
+        return response
+    body = b"".join([chunk async for chunk in response.body_iterator])
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        payload = None
+    headers = {
+        key: value
+        for key, value in response.headers.items()
+        if key.lower() not in ("content-length", "content-type")
+    }
+    if isinstance(payload, dict):
+        payload.setdefault("requestId", request_id)
+        return JSONResponse(status_code=response.status_code, content=payload, headers=headers)
+    return Response(
+        content=body,
+        status_code=response.status_code,
+        headers=headers,
+        media_type="application/json",
+    )
+
+
+app = create_app()

@@ -1,0 +1,30 @@
+{
+  "_comment": "示例配置。用法：PUMICE_AUTH_FILE=/path/to/auth.json。真实文件不要入库。",
+  "api_keys": {
+    "replace-with-a-long-random-key": {
+      "tenant_id": "tenant-a",
+      "label": "team-a-ci"
+    }
+  },
+  "jwks": {
+    "key-2026-01": {
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nREPLACE\n-----END PUBLIC KEY-----\n"
+    }
+  },
+  "jwt": {
+    "tenant_claim": "tenant_id",
+    "tenant_map": {
+      "external-org-a": "tenant-a"
+    },
+    "algorithms": ["RS256"],
+    "audience": null,
+    "issuer": null,
+    "leeway_seconds": 30
+  },
+  "tenants": {
+    "tenant-a": {
+      "max_concurrent_tasks": 4,
+      "max_queued_tasks": 100
+    }
+  }
+}

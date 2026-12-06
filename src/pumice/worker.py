@@ -1,0 +1,236 @@
+"""Worker：认领任务 → 调内核 → 回写终态（ADR-006）。
+
+认领用 DB 租约原语，任务状态跨进程共享。出口四件套的判定结果同时喂给
+指标，判定逻辑与指标口径只有一份实现（ADR-010 决策 4）。
+
+出口四件套的处置（NFR-AVL-7）：
+- 空内容 → 判失败，错误码 `empty`（NFR-AVL-5）
+- 乱码率超限 / 被截断 / 耗时超预算 → 判降级，带 warning 交还调用方
+
+降级不等于失败：内容仍有价值，但客户端必须能看出它不可全信。
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.parse import quote
+
+from pumice.errors import ParseError
+from pumice.kernel.runner import Kernel
+from pumice.observability import (
+    parse_degraded_ratio,
+    parse_duration_seconds,
+    parse_empty_ratio,
+    parse_error_total,
+    task_wait_seconds,
+    tasks_total,
+    text_cjk_garble_ratio,
+    truncated_total,
+)
+from pumice.quality import DEFAULT_TIME_BUDGET_S, QualityReport, check_result, classify_error
+from pumice.queue import Task, TaskQueue
+from pumice.schema import ParsedFile
+from pumice.storage import ObjectStore
+
+logger = logging.getLogger("pumice.worker")
+
+RESULT_RETENTION_S = 86400
+
+
+class Worker:
+    def __init__(
+        self,
+        queue: TaskQueue,
+        kernel: Kernel,
+        store: ObjectStore,
+        *,
+        worker_id: str | None = None,
+        poll_interval_s: float = 0.2,
+        inline_max_bytes: int = 1 << 20,
+        garble_ceiling: float = 0.02,
+        time_budget_s: float = DEFAULT_TIME_BUDGET_S,
+        concurrency: int = 2,
+    ) -> None:
+        self.queue = queue
+        self.kernel = kernel
+        self.store = store
+        self.worker_id = worker_id or f"worker-{uuid.uuid4().hex[:8]}"
+        self.poll_interval_s = poll_interval_s
+        self.inline_max_bytes = inline_max_bytes
+        self.garble_ceiling = garble_ceiling
+        self.time_budget_s = time_budget_s
+        self.concurrency = max(1, concurrency)
+        self._total = 0
+        self._empty = 0
+        self._degraded = 0
+        self._lock = threading.Lock()
+        self._stop = False
+
+    def run_once(self) -> int:
+        """认领一批任务并执行完，返回本次处理条数。"""
+        leased = self.queue.lease(self.worker_id, self.concurrency)
+        if not leased:
+            return 0
+        if len(leased) == 1:
+            self._execute(leased[0])
+        else:
+            with ThreadPoolExecutor(max_workers=len(leased)) as pool:
+                list(pool.map(self._execute, leased))
+        return len(leased)
+
+    def run_forever(self) -> None:
+        logger.info("worker.started", extra={"worker_id": self.worker_id})
+        while not self._stop:
+            try:
+                done = self.run_once()
+            except Exception:  # worker 循环不能因单次异常退出
+                logger.exception("worker.loop_error")
+                done = 0
+            if not done:
+                time.sleep(self.poll_interval_s)
+        logger.info("worker.stopped", extra={"worker_id": self.worker_id})
+
+    def stop(self) -> None:
+        self._stop = True
+
+    def _execute(self, task: Task) -> None:
+        if not task.tenant_id:
+            # 队列消息缺租户即拒（ADR-007 验收 3）
+            logger.error("worker.missing_tenant", extra={"task_id": task.task_id})
+            self.queue.fail(task.task_id, "internal", "任务缺少租户归属，拒绝执行")
+            return
+
+        started = time.monotonic()
+        try:
+            result = self.kernel.parse(task.plugin, task.input_path)
+        except ParseError as exc:
+            self._fail(task, classify_error(exc), exc.message, started)
+            return
+        except Exception as exc:  # 引擎是不可信组件，异常收敛成协议内错误
+            self._fail(task, classify_error(exc), str(exc), started)
+            return
+
+        duration = time.monotonic() - started
+        report = check_result(result, duration, self.time_budget_s, self.garble_ceiling)
+        if "empty_content" in report.violations:
+            self._fail(task, "empty", "解析成功但内容为空", started)
+            return
+
+        warnings = list(result.diagnostics.warnings)
+        if not report.ok:
+            warnings.extend(report.violations)
+            result.diagnostics.degraded = True
+            result.diagnostics.degraded_reason = ",".join(report.violations)
+        result.diagnostics.warnings = warnings
+        if result.diagnostics.truncated and not result.diagnostics.truncate_reasons:
+            result.diagnostics.truncate_reasons = ["unknown"]
+
+        self._record_metrics(task, result, report, duration)
+        self._persist(task, result, warnings)
+
+    def _fail(self, task: Task, code: str, message: str, started: float) -> None:
+        duration = time.monotonic() - started
+        parse_error_total.labels(format=task.format, error_class=code).inc()
+        tasks_total.labels(status="failed").inc()
+        parse_duration_seconds.labels(
+            format=task.format, engine=task.plugin, degraded="false"
+        ).observe(duration)
+        with self._lock:
+            self._total += 1
+            if code == "empty":
+                self._empty += 1
+            self._publish_ratios(task)
+        logger.warning(
+            "parse.failed",
+            extra={
+                "task_id": task.task_id,
+                "tenant_id": task.tenant_id,
+                "format": task.format,
+                "engine": task.plugin,
+                "error_code": code,
+                "duration": round(duration, 3),
+            },
+        )
+        self.queue.fail(task.task_id, code, message)
+        self._cleanup(task)
+
+    def _persist(self, task: Task, result: ParsedFile, warnings: list[str]) -> None:
+        payload = result.model_dump_json().encode("utf-8")
+        result_inline: str | None = None
+        result_ref: dict[str, object] | None = None
+        if len(payload) > self.inline_max_bytes:
+            key = f"results/{quote(task.tenant_id, safe='')}/{task.task_id}.json"
+            self.store.put(key, payload)
+            result_ref = {
+                "location": f"/v1/jobs/{task.task_id}/result",
+                "bytes": len(payload),
+                "expiresAt": _iso(time.time() + RESULT_RETENTION_S),
+            }
+        else:
+            result_inline = payload.decode("utf-8")
+
+        self.queue.complete(
+            task.task_id,
+            result_inline=result_inline,
+            result_ref=result_ref,
+            warnings=warnings,
+        )
+        tasks_total.labels(status="succeeded").inc()
+        logger.info(
+            "parse.succeeded",
+            extra={
+                "task_id": task.task_id,
+                "tenant_id": task.tenant_id,
+                "format": task.format,
+                "engine": task.plugin,
+                "warnings": warnings,
+                "request_id": task.request_id,
+            },
+        )
+        self._cleanup(task)
+
+    def _record_metrics(
+        self, task: Task, result: ParsedFile, report: QualityReport, duration: float
+    ) -> None:
+        degraded = "true" if result.diagnostics.degraded else "false"
+        parse_duration_seconds.labels(
+            format=task.format, engine=task.plugin, degraded=degraded
+        ).observe(duration)
+        text_cjk_garble_ratio.labels(
+            format=task.format, engine=task.plugin, page_class="document"
+        ).set(report.garble_ratio)
+        if result.diagnostics.truncated:
+            truncated_total.labels(
+                format=task.format,
+                limit_id=result.diagnostics.truncate_reasons[0],
+            ).inc()
+        with self._lock:
+            self._total += 1
+            if result.diagnostics.degraded:
+                self._degraded += 1
+            self._publish_ratios(task)
+        if task.started_at and task.created_at:
+            task_wait_seconds.observe(max(0.0, task.started_at - task.created_at))
+
+    def _publish_ratios(self, task: Task) -> None:
+        parse_empty_ratio.labels(format=task.format, engine=task.plugin).set(
+            self._empty / self._total
+        )
+        parse_degraded_ratio.labels(
+            format=task.format,
+            engine=task.plugin,
+            reason="any",
+        ).set(self._degraded / self._total)
+
+    def _cleanup(self, task: Task) -> None:
+        shutil.rmtree(Path(task.input_path).parent, ignore_errors=True)
+
+
+def _iso(timestamp: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(timestamp))

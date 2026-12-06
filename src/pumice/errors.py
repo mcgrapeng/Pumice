@@ -22,3 +22,16 @@ class ParseError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+class ApiError(Exception):
+    """接入层错误：带 HTTP 状态码与稳定错误码。
+
+    认证、鉴权、限流、幂等冲突走这里；文档与内核问题走 `ParseError`。
+    """
+
+    def __init__(self, status_code: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message

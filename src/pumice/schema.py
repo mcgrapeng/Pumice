@@ -8,7 +8,7 @@ Markdown 只作派生视图。
 from __future__ import annotations
 
 import re
-from typing import Annotated, Literal, Union
+from typing import Annotated, Any, Literal, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -78,11 +78,31 @@ ContentBlock = Annotated[
 ]
 
 
+class Diagnostics(BaseModel):
+    """降级 / 截断 / 告警 / 空结果的统一出口（ADR-003、NFR-CMP-5）。
+
+    这些信息不再散落成平铺字段——消费方读一处即可。
+    """
+
+    degraded: bool = False
+    degraded_from: str | None = None
+    degraded_to: str | None = None
+    degraded_reason: str | None = None
+    truncated: bool = False
+    truncate_reasons: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    empty: bool = False
+
+
 class ParsedFile(BaseModel):
     """一次解析的完整结果。"""
 
     schema_version: str = Field(description="Core Schema 版本，semver，必填")
     content: list[ContentBlock]
+    diagnostics: Diagnostics = Field(default_factory=Diagnostics)
+    extra: dict[str, Any] = Field(
+        default_factory=dict, description="受控扩展命名空间，白名单前缀 pumice__/engine__"
+    )
 
     @field_validator("schema_version")
     @classmethod

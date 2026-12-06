@@ -1,0 +1,96 @@
+"""请求体解码：multipart 与 application/json 两种一等形态（ADR-011 C12）。
+
+两者并存不是兼容层：multipart 面向文件直传，JSON 面向程序化调用。
+URL 引用输入未实现——那会引入 SSRF 面，预签名 URL 的生命周期归 ADR-012 的
+待决项。
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+from dataclasses import dataclass
+from pathlib import Path
+
+from fastapi import Request
+from pydantic import ValidationError
+from starlette.datastructures import UploadFile
+
+from pumice.api_models import JsonParseRequest
+from pumice.config import Settings
+from pumice.errors import ApiError
+from pumice.plugins.registry import capability_map, get as get_plugin, load_modules
+from pumice.quality import sniff_format
+
+_SNIFF_BYTES = 64
+
+
+@dataclass(frozen=True)
+class Upload:
+    file_name: str
+    data: bytes
+    plugin: str
+    format: str
+
+
+async def read_upload(request: Request, settings: Settings) -> Upload:
+    content_type = request.headers.get("content-type", "")
+    if content_type.startswith("multipart/form-data"):
+        return await _from_multipart(request, settings)
+    if content_type.startswith("application/json"):
+        return await _from_json(request, settings)
+    raise ApiError(
+        415,
+        "unsupported_media_type",
+        "请求体必须是 multipart/form-data 或 application/json",
+    )
+
+
+async def _from_multipart(request: Request, settings: Settings) -> Upload:
+    form = await request.form()
+    upload = form.get("file")
+    if not isinstance(upload, UploadFile):
+        raise ApiError(422, "missing_file", "multipart 请求缺少 file 字段")
+    size = getattr(upload, "size", None)
+    if size is not None and size > settings.max_upload_bytes:
+        raise ApiError(413, "too_large", f"上传内容超过 {settings.max_upload_bytes} 字节上限")
+    data = await upload.read()
+    plugin_hint = str(form.get("plugin") or "").strip() or None
+    return _build(upload.filename or "upload", data, plugin_hint)
+
+
+async def _from_json(request: Request, settings: Settings) -> Upload:
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > settings.max_upload_bytes * 2:
+        raise ApiError(413, "too_large", f"上传内容超过 {settings.max_upload_bytes} 字节上限")
+    try:
+        payload = JsonParseRequest.model_validate(await request.json())
+    except (ValueError, ValidationError) as exc:
+        raise ApiError(422, "invalid_request", f"请求体不合法：{exc}") from None
+    try:
+        data = base64.b64decode(payload.contentBase64, validate=True)
+    except (binascii.Error, ValueError):
+        raise ApiError(422, "invalid_request", "contentBase64 不是合法的 base64") from None
+    if len(data) > settings.max_upload_bytes:
+        raise ApiError(413, "too_large", f"上传内容超过 {settings.max_upload_bytes} 字节上限")
+    return _build(payload.fileName, data, payload.plugin)
+
+
+def _build(file_name: str, data: bytes, plugin_hint: str | None) -> Upload:
+    load_modules()
+    suffix = Path(file_name).suffix.lower()
+    if plugin_hint:
+        get_plugin(plugin_hint)  # 未注册的插件 → 415 unsupported
+        return Upload(
+            file_name=file_name,
+            data=data,
+            plugin=plugin_hint,
+            format=suffix.lstrip(".") or "unknown",
+        )
+    fmt = sniff_format(file_name, data[:_SNIFF_BYTES])
+    if not fmt:
+        raise ApiError(415, "unsupported", f"不支持的文件类型 {suffix or file_name!r}")
+    plugin = capability_map().get(fmt.lstrip("."))
+    if not plugin:
+        raise ApiError(415, "unsupported", f"没有插件能处理 {fmt}")
+    return Upload(file_name=file_name, data=data, plugin=plugin, format=fmt.lstrip("."))
