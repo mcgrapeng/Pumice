@@ -112,6 +112,7 @@ register(
         license_id="BSD-3-Clause",
         dependencies=("pypdf",),
         handler=parse_pdf_text,
+        egress=(),
         install_hint="pip install pypdf",
     )
 )
@@ -123,6 +124,8 @@ register(
         license_id="GPL-2.0-only",
         requires_external=("pdftotext",),
         handler=parse_pdftotext,
+        egress=(),
+        exception=True,
         install_hint="安装 poppler-utils（提供 pdftotext）",
     )
 )

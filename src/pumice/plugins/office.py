@@ -146,6 +146,7 @@ def _register(name: str, formats: frozenset[str], dependency: str, handler: Any)
             license_id="MIT",
             dependencies=(dependency,),
             handler=handler,
+            egress=(),
             install_hint=f"pip install {dependency}",
         )
     )

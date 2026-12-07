@@ -57,6 +57,8 @@ register(
         converter=convert_to_pdf,
         output_format="pdf",
         requires_external=("soffice",),
+        egress=(),
+        exception=True,
         install_hint="安装 LibreOffice（提供 soffice）",
     )
 )

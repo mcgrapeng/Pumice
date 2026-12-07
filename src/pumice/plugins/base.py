@@ -47,6 +47,9 @@ class PluginSpec:
 
     `formats` 是这个插件能处理的格式 id；转换器用 `output_format` 声明它
     产出的格式，路由据此把后续档位切到新文档上。
+
+    `egress` 是运行期外呼面，None 表示没声明——加载点会拒收（NFR-SEC-12）。
+    `exception` 标记这是非白名单组件，只能走例外通道（ADR-009）。
     """
 
     name: str
@@ -58,7 +61,8 @@ class PluginSpec:
     dependencies: tuple[str, ...] = ()
     requires_external: tuple[str, ...] = ()
     requires_gpu: bool = False
-    egress: tuple[str, ...] = ()
+    egress: tuple[str, ...] | None = None
+    exception: bool = False
     encrypted: bool = False
     resource_limits: Mapping[str, int] = field(default_factory=dict)
     install_hint: str = ""

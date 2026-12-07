@@ -44,5 +44,6 @@ register(
         formats=frozenset({"txt"}),
         license_id="MIT",
         handler=parse_txt,
+        egress=(),
     )
 )

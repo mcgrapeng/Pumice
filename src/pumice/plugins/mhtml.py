@@ -105,5 +105,6 @@ register(
         formats=frozenset({"mhtml"}),
         license_id="MIT",
         handler=parse_mhtml,
+        egress=(),
     )
 )

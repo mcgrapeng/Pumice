@@ -11,6 +11,7 @@ import zipfile
 
 import pytest
 
+from pumice.admission import load_whitelist
 from pumice.plugins.base import FormatSpec
 from pumice.plugins.formats import (
     FORMATS,
@@ -18,7 +19,12 @@ from pumice.plugins.formats import (
     detect_format,
     format_for_extension,
 )
-from pumice.plugins.registry import PLUGINS, load_modules
+from pumice.plugins.registry import CANDIDATES, PLUGINS, load_modules
+
+# 默认栈直接受理的格式；其余格式靠 LibreOffice 渲染，属例外组件
+NATIVE_FORMATS = ("pdf", "docx", "pptx", "xlsx", "txt", "mhtml")
+LEGACY_FORMATS = ("doc", "rtf", "odt", "ods", "odp", "epub")
+IMAGE_FORMATS = ("png", "jpg", "gif", "bmp", "tiff", "webp")
 
 
 def _zip(entries: dict[str, str]) -> bytes:
@@ -73,27 +79,59 @@ def test_matrix_cell_is_detected(format_id, file_name, payload):
     assert detect_format(file_name, payload) == format_id
 
 
+def _chain(spec: FormatSpec) -> list[tuple[str | None, tuple[str, ...], str]]:
+    """展开降级链：每档给 (转换器, 插件, 转换后的目标格式)。"""
+    target = spec.format_id
+    chain: list[tuple[str | None, tuple[str, ...], str]] = []
+    for tier in spec.tiers:
+        if tier.converter:
+            converter = CANDIDATES.get(tier.converter)
+            assert converter is not None, f"转换器 {tier.converter} 连登记都没有"
+            target = converter.output_format or spec.format_id
+        chain.append((tier.converter, tier.plugins, target))
+    return chain
+
+
 @pytest.mark.parametrize(
     ("format_id", "file_name", "payload"),
     CELLS,
     ids=[cell[0] for cell in CELLS],
 )
 def test_matrix_cell_has_registered_chain(format_id, file_name, payload):
-    """每一格的降级链都指向已注册的插件，且插件认这个格式。"""
+    """每一格的降级链都指向可用引擎：默认栈里的，或登记在白名单里的例外组件。"""
     spec: FormatSpec = FORMAT_BY_ID[format_id]
     assert spec.tiers, f"{format_id} 没有降级链"
-    target = spec.format_id
-    for tier in spec.tiers:
-        if tier.converter:
-            converter = PLUGINS.get(tier.converter)
-            assert converter is not None, f"{format_id} 的转换器 {tier.converter} 未注册"
-            assert converter.converter is not None
-            target = converter.output_format or spec.format_id
-        assert tier.plugins, f"{format_id} 有空档位"
-        for name in tier.plugins:
+    exceptions = frozenset(load_whitelist().exception)
+    for converter, plugins, target in _chain(spec):
+        if converter:
+            assert converter in PLUGINS or converter in exceptions, (
+                f"{format_id} 的转换器 {converter} 既没进默认栈也没登记为例外组件"
+            )
+        assert plugins, f"{format_id} 有空档位"
+        for name in plugins:
             plugin = PLUGINS.get(name)
-            assert plugin is not None, f"{format_id} 的插件 {name} 未注册"
+            if plugin is None:
+                assert name in exceptions, f"{format_id} 的插件 {name} 既没进默认栈也没登记"
+                continue
             assert target in plugin.formats, f"{name} 不支持 {target}"
+
+
+def test_native_formats_have_a_default_stack_engine():
+    """默认栈受理的格式：首档就有可用引擎，不必点名例外组件。"""
+    for format_id in (*NATIVE_FORMATS, *IMAGE_FORMATS):
+        first = FORMAT_BY_ID[format_id].tiers[0]
+        assert not first.converter, f"{format_id} 首档不该依赖转换器"
+        assert any(name in PLUGINS for name in first.plugins), f"{format_id} 首档没有可用引擎"
+
+
+def test_legacy_formats_depend_on_exception_bundle():
+    """旧格式靠 LibreOffice 渲染——那是例外组件，默认栈里不点名就受理不了。"""
+    exceptions = frozenset(load_whitelist().exception)
+    for format_id in LEGACY_FORMATS:
+        converters = {tier.converter for tier in FORMAT_BY_ID[format_id].tiers if tier.converter}
+        assert converters & exceptions, f"{format_id} 的转换器不是例外组件"
+        for converter in converters:
+            assert converter not in PLUGINS, f"{converter} 不该在默认栈里"
 
 
 def test_every_declared_extension_maps_to_its_format():

@@ -28,7 +28,7 @@ def parse(data, ctx):
     return []
 
 
-register(PluginSpec(name="slow", formats=frozenset({"txt"}), license_id="MIT", handler=parse))
+register(PluginSpec(name="slow", formats=frozenset({"txt"}), license_id="MIT", handler=parse, egress=()))
 '''
 
 EMPTY_PLUGIN = '''
@@ -39,7 +39,7 @@ def parse(data, ctx):
     return []
 
 
-register(PluginSpec(name="empty", formats=frozenset({"txt"}), license_id="MIT", handler=parse))
+register(PluginSpec(name="empty", formats=frozenset({"txt"}), license_id="MIT", handler=parse, egress=()))
 '''
 
 BIG_PLUGIN = '''
@@ -55,7 +55,7 @@ def parse(data, ctx):
     return [PageResult(page_number=0, blocks=(block,), engine_id="big")]
 
 
-register(PluginSpec(name="big", formats=frozenset({"txt"}), license_id="MIT", handler=parse))
+register(PluginSpec(name="big", formats=frozenset({"txt"}), license_id="MIT", handler=parse, egress=()))
 '''
 
 

@@ -5,19 +5,26 @@
 
 依赖在**调用前**检查：缺依赖的插件不进能力池，并给出安装指引，不让请求撞上
 ImportError（ADR-002 加载前检查）。
+
+许可与外呼面在**加载时**检查：不合白名单、没声明外呼面的插件不进能力池，
+一个插件被拒不影响其余插件照常加载（ADR-009）。
 """
 
 from __future__ import annotations
 
 import importlib
 import importlib.util
+import logging
 import os
 import shutil
 from pathlib import Path
 
+from pumice.admission import AdmissionError, admit_plugin, load_whitelist
 from pumice.errors import ParseError
 from pumice.plugins.base import PluginSpec
 from pumice.plugins.formats import FORMAT_BY_ID
+
+logger = logging.getLogger("pumice.registry")
 
 BUILTIN_MODULES = (
     "pumice.plugins.txt",
@@ -32,6 +39,12 @@ ENV_PLUGIN_MODULES = "PUMICE_PLUGIN_MODULES"
 
 PLUGINS: dict[str, PluginSpec] = {}
 
+# 已登记但还没过准入门禁的插件
+CANDIDATES: dict[str, PluginSpec] = {}
+
+# 被准入门禁拒掉的插件：原因记在这里，服务照常起
+REJECTED: dict[str, str] = {}
+
 # PATH 之外的常见私有化部署位置
 _BIN_DIRS = ("~/bin", "/usr/local/bin", "/opt/homebrew/bin", "/opt/local/bin")
 
@@ -39,14 +52,20 @@ _AVAILABILITY: dict[str, bool] = {}
 
 
 def register(spec: PluginSpec) -> PluginSpec:
-    if spec.name in PLUGINS:
-        raise ValueError(f"插件 {spec.name!r} 重复注册")
+    """登记插件。许可与外呼面的准入门禁在 `load_modules` 里统一过。"""
     if not spec.license_id:
         raise ValueError(f"插件 {spec.name!r} 必须声明 license_id")
     if spec.handler is None and spec.converter is None:
         raise ValueError(f"插件 {spec.name!r} 必须给出 handler 或 converter")
-    PLUGINS[spec.name] = spec
+    existing = CANDIDATES.get(spec.name)
+    if existing is not None and _identity(existing) != _identity(spec):
+        raise ValueError(f"插件 {spec.name!r} 重复注册")
+    CANDIDATES[spec.name] = spec
     return spec
+
+
+def _identity(spec: PluginSpec) -> tuple[str, frozenset[str], str]:
+    return (spec.license_id, spec.formats, spec.version)
 
 
 def get(name: str) -> PluginSpec:
@@ -57,9 +76,30 @@ def get(name: str) -> PluginSpec:
 
 
 def load_modules() -> None:
-    """导入内置模块与环境变量指定的模块。可重复调用。"""
+    """导入内置模块与环境变量指定的模块，再过准入门禁。可重复调用。
+
+    被拒的插件记进 REJECTED——不合规插件不能拖垮整个服务的引擎池。
+    """
     for module in (*BUILTIN_MODULES, *_env_modules()):
         importlib.import_module(module)
+    _apply_admission()
+
+
+def _apply_admission() -> None:
+    """准入检查：过门的进能力池，不过门的记原因。"""
+    whitelist = load_whitelist()
+    PLUGINS.clear()
+    REJECTED.clear()
+    for name, spec in CANDIDATES.items():
+        try:
+            admit_plugin(spec, whitelist)
+        except AdmissionError as exc:
+            REJECTED[name] = str(exc)
+            logger.warning(
+                "registry.plugin_rejected", extra={"plugin": name, "reason": str(exc)}
+            )
+        else:
+            PLUGINS[name] = spec
 
 
 def _env_modules() -> tuple[str, ...]:

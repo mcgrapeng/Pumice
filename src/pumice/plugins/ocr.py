@@ -122,6 +122,7 @@ register(
         license_id="Apache-2.0",
         requires_external=("tesseract",),
         handler=parse_ocr,
+        egress=(),
         install_hint="安装 tesseract-ocr 与 chi_sim 语言包",
     )
 )

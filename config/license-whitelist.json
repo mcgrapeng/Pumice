@@ -1,0 +1,73 @@
+{
+  "_comment": [
+    "ADR-009 组件准入白名单：默认栈的 SPDX 事实源。",
+    "default_licenses：允许出现在默认栈里的许可 id；AGPL-3.0、GPL 系与 OpenRAIL 系一律不在内。",
+    "components：pip 依赖与本服务自身逐项的 license_id，SBOM 比对的事实源（licenses §五）。",
+    "system_binaries：镜像内的系统二进制清单（ADR-008 细则 4），逐条注明许可与来源。",
+    "exception：例外通道。非白名单组件不进默认镜像，客户点名才装，许可义务自负。"
+  ],
+  "default_licenses": [
+    "MIT",
+    "MIT-0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Apache-2.0",
+    "ISC",
+    "PSF-2.0",
+    "Python-2.0",
+    "Zlib",
+    "Unicode-3.0",
+    "OFL-1.1"
+  ],
+  "components": {
+    "annotated-doc": "MIT",
+    "annotated-types": "MIT",
+    "pip": "MIT",
+    "pumice": "MIT",
+    "typing-inspection": "MIT",
+    "anyio": "MIT",
+    "cffi": "MIT",
+    "click": "BSD-3-Clause",
+    "cryptography": "Apache-2.0 OR BSD-3-Clause",
+    "fastapi": "MIT",
+    "h11": "MIT",
+    "idna": "BSD-3-Clause",
+    "prometheus-client": "Apache-2.0 AND BSD-2-Clause",
+    "pydantic": "MIT",
+    "pydantic-core": "MIT",
+    "PyJWT": "MIT",
+    "pycparser": "BSD-3-Clause",
+    "python-multipart": "Apache-2.0",
+    "sniffio": "MIT OR Apache-2.0",
+    "starlette": "BSD-3-Clause",
+    "typing-extensions": "PSF-2.0",
+    "uvicorn": "BSD-3-Clause"
+  },
+  "system_binaries": {
+    "tesseract": {
+      "license_id": "Apache-2.0",
+      "package": "tesseract-ocr",
+      "note": "OCR 引擎，默认栈内"
+    },
+    "tessdata": {
+      "license_id": "Apache-2.0",
+      "package": "tesseract-ocr-chi-sim,tesseract-ocr-eng",
+      "note": "语言包，写死 TESSDATA_PREFIX"
+    },
+    "fonts-noto-cjk": {
+      "license_id": "OFL-1.1",
+      "package": "fonts-noto-cjk",
+      "note": "CJK 字体，装完 fc-cache -fv"
+    }
+  },
+  "exception": {
+    "soffice-pdf": {
+      "license_id": "MPL-2.0",
+      "note": "LibreOffice；licenses §八 未核 LICENSE 原文，客户自备许可义务，仅子进程隔离使用"
+    },
+    "pdftotext": {
+      "license_id": "GPL-2.0-only",
+      "note": "poppler-utils；GPL 系不进默认栈，客户点名才装，仅子进程隔离使用"
+    }
+  }
+}
