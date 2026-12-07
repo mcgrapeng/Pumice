@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from pumice.errors import DOCUMENT_ERROR_CODES, ParseError
 from pumice.schema import ParsedFile, TextBlock
@@ -20,22 +19,6 @@ GARBLE_MARKERS = ("(cid:",)
 REPLACEMENT_CHAR = "�"
 
 DEFAULT_TIME_BUDGET_S = 120.0
-
-_ZIP_SUFFIXES = frozenset(
-    {".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".epub"}
-)
-_TEXT_SUFFIXES = frozenset({".txt", ".md", ".markdown", ".text", ".log", ".csv"})
-
-_MAGIC_FORMATS = (
-    (b"%PDF-", ".pdf"),
-    (b"\x89PNG\r\n\x1a\n", ".png"),
-    (b"\xff\xd8\xff", ".jpg"),
-    (b"GIF87a", ".gif"),
-    (b"GIF89a", ".gif"),
-    (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ".doc"),
-    (b"{\\rtf", ".rtf"),
-    (b"PK\x03\x04", ".zip"),
-)
 
 _ERROR_MARKERS = (
     ("encrypted", ("encrypted", "password", "decrypt", "locked", "密码", "加密")),
@@ -109,21 +92,3 @@ def classify_error(exc: Exception) -> str:
         if any(marker in message for marker in markers):
             return code
     return "corrupt"
-
-
-def sniff_format(file_name: str, head: bytes) -> str:
-    """按魔数校验上传内容，不信任扩展名与 Content-Type（NFR-SEC-3）。
-
-    返回识别出的后缀（含点）；识别不出返回空串。
-    """
-    suffix = Path(file_name).suffix.lower()
-    if suffix in _ZIP_SUFFIXES:
-        return suffix if head.startswith(b"PK\x03\x04") else ""
-    if suffix == ".pdf":
-        return suffix if head.startswith(b"%PDF-") else ""
-    if suffix in _TEXT_SUFFIXES:
-        return suffix
-    for magic, fmt in _MAGIC_FORMATS:
-        if head.startswith(magic):
-            return fmt
-    return ""

@@ -19,8 +19,10 @@ DEFAULT_MAX_INLINE_BYTES = 1 << 20
 class ParseRequest:
     plugin: str
     file_path: str
+    format: str = ""
     max_inline_bytes: int = DEFAULT_MAX_INLINE_BYTES
     options: dict[str, Any] = field(default_factory=dict)
+    skip_engines: tuple[str, ...] = ()
 
     def to_line(self) -> str:
         return json.dumps(
@@ -28,8 +30,10 @@ class ParseRequest:
                 "op": "parse",
                 "plugin": self.plugin,
                 "file_path": self.file_path,
+                "format": self.format,
                 "max_inline_bytes": self.max_inline_bytes,
                 "options": self.options,
+                "skip_engines": list(self.skip_engines),
             },
             ensure_ascii=False,
             separators=(",", ":"),
@@ -41,10 +45,12 @@ class ParseRequest:
         return cls(
             plugin=payload["plugin"],
             file_path=payload["file_path"],
+            format=payload.get("format") or "",
             max_inline_bytes=int(
                 payload.get("max_inline_bytes", DEFAULT_MAX_INLINE_BYTES)
             ),
             options=payload.get("options") or {},
+            skip_engines=tuple(payload.get("skip_engines") or ()),
         )
 
 
@@ -55,6 +61,7 @@ class ParseResponse:
     result_path: str | None = None
     error_code: str | None = None
     error_message: str | None = None
+    engine_events: list[dict[str, str]] = field(default_factory=list)
 
     def to_line(self) -> str:
         payload: dict[str, Any] = {"ok": self.ok}
@@ -66,6 +73,8 @@ class ParseResponse:
             payload["error_code"] = self.error_code
         if self.error_message is not None:
             payload["error_message"] = self.error_message
+        if self.engine_events:
+            payload["engine_events"] = self.engine_events
         return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
     @classmethod
@@ -78,4 +87,5 @@ class ParseResponse:
             result_path=payload.get("result_path"),
             error_code=payload.get("error_code"),
             error_message=payload.get("error_message"),
+            engine_events=list(payload.get("engine_events") or ()),
         )

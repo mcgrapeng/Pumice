@@ -20,12 +20,15 @@ from starlette.datastructures import UploadFile
 from pumice.api_models import JsonParseRequest
 from pumice.config import Settings
 from pumice.errors import ApiError
-from pumice.plugins.registry import capability_map, get as get_plugin, load_modules
-from pumice.quality import sniff_format
+from pumice.plugins.formats import detect_format
+from pumice.plugins.registry import (
+    available,
+    format_available,
+    get as get_plugin,
+    load_modules,
+)
 
 logger = logging.getLogger("pumice.upload")
-
-_SNIFF_BYTES = 64
 
 
 @dataclass(frozen=True)
@@ -92,20 +95,24 @@ def _fields(exc: Exception) -> str:
 
 
 def _build(file_name: str, data: bytes, plugin_hint: str | None) -> Upload:
+    """定格式、定引擎链。
+
+    `plugin` 是链锁定：指定了就只走那一个引擎；不指定走整条降级链，由路由
+    按页选档（ADR-005）。
+    """
     load_modules()
-    suffix = Path(file_name).suffix.lower()
-    if plugin_hint:
-        get_plugin(plugin_hint)  # 未注册的插件 → 415 unsupported
-        return Upload(
-            file_name=file_name,
-            data=data,
-            plugin=plugin_hint,
-            format=suffix.lstrip(".") or "unknown",
+    format_id = detect_format(file_name, data)
+    if not format_id:
+        raise ApiError(
+            415, "unsupported", f"不支持的文件类型 {Path(file_name).suffix or file_name!r}"
         )
-    fmt = sniff_format(file_name, data[:_SNIFF_BYTES])
-    if not fmt:
-        raise ApiError(415, "unsupported", f"不支持的文件类型 {suffix or file_name!r}")
-    plugin = capability_map().get(fmt.lstrip("."))
-    if not plugin:
-        raise ApiError(415, "unsupported", f"没有插件能处理 {fmt}")
-    return Upload(file_name=file_name, data=data, plugin=plugin, format=fmt.lstrip("."))
+    if plugin_hint:
+        plugin = get_plugin(plugin_hint)  # 未注册的插件 → 415 unsupported
+        if format_id not in plugin.formats:
+            raise ApiError(415, "unsupported", f"插件 {plugin_hint!r} 不支持 {format_id}")
+        if not available(plugin):
+            raise ApiError(415, "unsupported", f"插件 {plugin_hint!r} 的依赖尚未就绪")
+        return Upload(file_name=file_name, data=data, plugin=plugin_hint, format=format_id)
+    if not format_available(format_id):
+        raise ApiError(415, "unsupported", f"没有可用引擎处理 {format_id}")
+    return Upload(file_name=file_name, data=data, plugin="", format=format_id)

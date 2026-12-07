@@ -226,3 +226,6 @@ __marimo__/
 
 # CodeGraph 本地索引（SQLite，可重建，不入库）
 .codegraph/
+
+# Serena 本地索引（可重建，不入库）
+.serena/

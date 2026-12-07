@@ -1,0 +1,94 @@
+"""插件契约（ADR-002 / ADR-005）。
+
+插件 = 一个格式族的一档能力：吃字节、吐逐页内容块。逐页产出是「降级按页
+判定」的前提——同一文件的不同页可以由不同插件产出（ADR-005 决策 2）。
+
+插件之间不互相 import，只能经注册表发现彼此（ADR-002 决策）。插件名同时
+就是 ADR-005 说的 engine_id。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable, Mapping
+
+from pumice.schema import ContentBlock
+
+
+@dataclass(frozen=True)
+class EngineContext:
+    """一次插件调用的输入。
+
+    `pages` 是本次要处理的页（0 基）；None 表示全部页——页数未知时用它。
+    `format` 是当前文档的格式 id，转换器会改变它。
+    """
+
+    format: str
+    options: Mapping[str, Any] = field(default_factory=dict)
+    pages: tuple[int, ...] | None = None
+
+
+@dataclass(frozen=True)
+class PageResult:
+    """一页的产出。`blocks` 为空表示这页没拿到内容，需要升档。"""
+
+    page_number: int
+    blocks: tuple[ContentBlock, ...] = ()
+    engine_id: str = ""
+
+
+Handler = Callable[[bytes, EngineContext], list[PageResult]]
+Converter = Callable[[bytes, EngineContext], bytes]
+
+
+@dataclass(frozen=True)
+class PluginSpec:
+    """插件元数据（ADR-002 契约）。
+
+    `formats` 是这个插件能处理的格式 id；转换器用 `output_format` 声明它
+    产出的格式，路由据此把后续档位切到新文档上。
+    """
+
+    name: str
+    formats: frozenset[str]
+    license_id: str
+    handler: Handler | None = None
+    converter: Converter | None = None
+    version: str = "1"
+    dependencies: tuple[str, ...] = ()
+    requires_external: tuple[str, ...] = ()
+    requires_gpu: bool = False
+    egress: tuple[str, ...] = ()
+    encrypted: bool = False
+    resource_limits: Mapping[str, int] = field(default_factory=dict)
+    install_hint: str = ""
+    output_format: str = ""
+
+
+@dataclass(frozen=True)
+class Tier:
+    """一档能力。
+
+    同档内的插件是同一能力的多个实现，按序试；跨档才升档（ADR-005）。
+    `converter` 是进入本档前要跑的转换器（如 LibreOffice 渲染）。
+    """
+
+    plugins: tuple[str, ...]
+    converter: str | None = None
+
+
+@dataclass(frozen=True)
+class FormatSpec:
+    """一个格式的降级链：档位从高保真到低保真依次尝试（ADR-002 引擎解耦）。
+
+    `magic` 是内容校验用的魔数前缀（任一命中即可）；空表示该格式是文本类，
+    不做内容校验。压缩容器格式（OOXML / ODF / EPUB）用 `verify` 校验容器
+    结构——它们共用 ZIP 外壳，只有内部结构能区分。
+    """
+
+    format_id: str
+    extensions: tuple[str, ...]
+    mime_types: tuple[str, ...]
+    tiers: tuple[Tier, ...]
+    magic: tuple[bytes, ...] = ()
+    verify: Callable[[bytes], bool] | None = None

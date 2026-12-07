@@ -15,9 +15,9 @@ from typing import TextIO
 
 from pumice.errors import ParseError, public_message
 from pumice.kernel.protocol import ParseRequest, ParseResponse
-from pumice.plugins.registry import get, load_modules
+from pumice.plugins.registry import load_modules
 from pumice.quality import classify_error
-from pumice.schema import SCHEMA_VERSION, ParsedFile
+from pumice.router import route
 
 
 def _log(event: str, **fields: object) -> None:
@@ -49,10 +49,15 @@ def main() -> int:
 
     try:
         load_modules()
-        spec = get(request.plugin)
         data = Path(request.file_path).read_bytes()
-        blocks = spec.handler(data, request.options)
-        result = ParsedFile(schema_version=SCHEMA_VERSION, content=list(blocks))
+        outcome = route(
+            data,
+            request.format,
+            request.plugin,
+            request.options,
+            request.skip_engines,
+        )
+        result = outcome.result
     except ParseError as exc:
         # 原始文本只进内核自己的日志通道；跨进程只传稳定错误码与固定文案
         code = classify_error(exc)
@@ -71,13 +76,33 @@ def main() -> int:
         )
         return 0
 
+    if outcome.error is not None:
+        code = classify_error(outcome.error)
+        _log("worker.parse_error", code=code, error=outcome.error.message)
+        _respond(
+            protocol,
+            ParseResponse(
+                ok=False,
+                error_code=code,
+                error_message=public_message(code),
+                engine_events=outcome.events,
+            ),
+        )
+        return 0
+
     payload = result.model_dump_json()
     if len(payload.encode("utf-8")) > request.max_inline_bytes:
         path = _write_result_file(payload)
         _log("worker.result_externalized", path=path, bytes=len(payload))
-        _respond(protocol, ParseResponse(ok=True, result_path=path))
+        _respond(
+            protocol,
+            ParseResponse(ok=True, result_path=path, engine_events=outcome.events),
+        )
     else:
-        _respond(protocol, ParseResponse(ok=True, result=result))
+        _respond(
+            protocol,
+            ParseResponse(ok=True, result=result, engine_events=outcome.events),
+        )
     return 0
 
 

@@ -21,9 +21,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
+from pumice.circuit import CLOSED, HALF_OPEN, OPEN, CircuitBreaker
 from pumice.errors import ParseError, public_message
 from pumice.kernel.runner import Kernel
 from pumice.observability import (
+    engine_circuit_state,
     parse_degraded_ratio,
     parse_duration_seconds,
     parse_empty_ratio,
@@ -42,6 +44,9 @@ logger = logging.getLogger("pumice.worker")
 
 RESULT_RETENTION_S = 86400
 
+# 熔断状态映射到指标值：0=closed 1=half_open 2=open
+_CIRCUIT_STATE_VALUE = {CLOSED: 0.0, HALF_OPEN: 1.0, OPEN: 2.0}
+
 # 原始异常文本只进服务端日志，且截断——里面可能带文档片段
 DETAIL_MAX = 500
 
@@ -59,6 +64,7 @@ class Worker:
         garble_ceiling: float = 0.02,
         time_budget_s: float = DEFAULT_TIME_BUDGET_S,
         concurrency: int = 2,
+        breaker: CircuitBreaker | None = None,
     ) -> None:
         self.queue = queue
         self.kernel = kernel
@@ -69,6 +75,7 @@ class Worker:
         self.garble_ceiling = garble_ceiling
         self.time_budget_s = time_budget_s
         self.concurrency = max(1, concurrency)
+        self.breaker = breaker or CircuitBreaker()
         self._total = 0
         self._empty = 0
         self._degraded = 0
@@ -110,16 +117,21 @@ class Worker:
             return
 
         started = time.monotonic()
+        skip = self.breaker.skip_list(task.format)
         try:
-            result = self.kernel.parse(task.plugin, task.input_path)
+            result, events = self.kernel.parse(
+                task.format, task.plugin, task.input_path, skip_engines=skip
+            )
         except ParseError as exc:
             # 内核已把引擎异常收敛成稳定错误码，这里直接沿用
+            self._feed_breaker(task, getattr(exc, "engine_events", []))
             self._fail(task, exc.code, f"{type(exc).__name__}: {exc}", started)
             return
         except Exception as exc:  # 引擎是不可信组件，异常收敛成协议内错误
             self._fail(task, classify_error(exc), f"{type(exc).__name__}: {exc}", started)
             return
 
+        self._feed_breaker(task, events)
         duration = time.monotonic() - started
         report = check_result(result, duration, self.time_budget_s, self.garble_ceiling)
         if "empty_content" in report.violations:
@@ -138,26 +150,38 @@ class Worker:
         self._record_metrics(task, result, report, duration)
         self._persist(task, result, warnings)
 
+    def _feed_breaker(self, task: Task, events: list[dict[str, str]]) -> None:
+        """把内核回报的逐引擎成败喂进熔断器（熔断维度 = 引擎 × 格式）。"""
+        for event in events:
+            plugin = event.get("plugin", "")
+            if not plugin:
+                continue
+            self.breaker.record(plugin, task.format, event.get("outcome", ""))
+            engine_circuit_state.labels(engine=plugin, format=task.format).set(
+                _CIRCUIT_STATE_VALUE[self.breaker.state(plugin, task.format)]
+            )
+
     def _fail(self, task: Task, code: str, detail: str, started: float) -> None:
         """对外只给稳定错误码与固定文案；`detail` 只进服务端日志。"""
         duration = time.monotonic() - started
+        engine = task.plugin or "auto"
         parse_error_total.labels(format=task.format, error_class=code).inc()
         tasks_total.labels(status="failed").inc()
         parse_duration_seconds.labels(
-            format=task.format, engine=task.plugin, degraded="false"
+            format=task.format, engine=engine, degraded="false"
         ).observe(duration)
         with self._lock:
             self._total += 1
             if code == "empty":
                 self._empty += 1
-            self._publish_ratios(task)
+            self._publish_ratios(task, engine)
         logger.warning(
             "parse.failed",
             extra={
                 "task_id": task.task_id,
                 "tenant_id": task.tenant_id,
                 "format": task.format,
-                "engine": task.plugin,
+                "engine": engine,
                 "error_code": code,
                 "error_detail": detail[:DETAIL_MAX],
                 "duration": round(duration, 3),
@@ -194,7 +218,7 @@ class Worker:
                 "task_id": task.task_id,
                 "tenant_id": task.tenant_id,
                 "format": task.format,
-                "engine": task.plugin,
+                "engine": _engine_label(task, result),
                 "warnings": warnings,
                 "request_id": task.request_id,
             },
@@ -205,11 +229,12 @@ class Worker:
         self, task: Task, result: ParsedFile, report: QualityReport, duration: float
     ) -> None:
         degraded = "true" if result.diagnostics.degraded else "false"
+        engine = _engine_label(task, result)
         parse_duration_seconds.labels(
-            format=task.format, engine=task.plugin, degraded=degraded
+            format=task.format, engine=engine, degraded=degraded
         ).observe(duration)
         text_cjk_garble_ratio.labels(
-            format=task.format, engine=task.plugin, page_class="document"
+            format=task.format, engine=engine, page_class="document"
         ).set(report.garble_ratio)
         if result.diagnostics.truncated:
             truncated_total.labels(
@@ -220,22 +245,30 @@ class Worker:
             self._total += 1
             if result.diagnostics.degraded:
                 self._degraded += 1
-            self._publish_ratios(task)
+            self._publish_ratios(task, engine)
         if task.started_at and task.created_at:
             task_wait_seconds.observe(max(0.0, task.started_at - task.created_at))
 
-    def _publish_ratios(self, task: Task) -> None:
-        parse_empty_ratio.labels(format=task.format, engine=task.plugin).set(
+    def _publish_ratios(self, task: Task, engine: str) -> None:
+        parse_empty_ratio.labels(format=task.format, engine=engine).set(
             self._empty / self._total
         )
         parse_degraded_ratio.labels(
             format=task.format,
-            engine=task.plugin,
+            engine=engine,
             reason="any",
         ).set(self._degraded / self._total)
 
     def _cleanup(self, task: Task) -> None:
         shutil.rmtree(Path(task.input_path).parent, ignore_errors=True)
+
+
+def _engine_label(task: Task, result: ParsedFile) -> str:
+    """指标里的引擎维度：路由后的主引擎，客户端指定引擎优先。"""
+    primary = result.extra.get("engine__primary") if result.extra else ""
+    if isinstance(primary, str) and primary:
+        return primary
+    return task.plugin or "auto"
 
 
 def _iso(timestamp: float) -> str:

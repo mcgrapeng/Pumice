@@ -20,39 +20,42 @@ import time
 from pumice.plugins.registry import PluginSpec, register
 
 
-def parse(data, options):
+def parse(data, ctx):
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-    with open(options["pid_file"], "w", encoding="utf-8") as handle:
+    with open(ctx.options["pid_file"], "w", encoding="utf-8") as handle:
         handle.write(str(child.pid))
     time.sleep(120)
     return []
 
 
-register(PluginSpec(name="slow", capabilities=frozenset({"slow"}), license_id="MIT", handler=parse))
+register(PluginSpec(name="slow", formats=frozenset({"txt"}), license_id="MIT", handler=parse))
 '''
 
 EMPTY_PLUGIN = '''
 from pumice.plugins.registry import PluginSpec, register
 
 
-def parse(data, options):
+def parse(data, ctx):
     return []
 
 
-register(PluginSpec(name="empty", capabilities=frozenset({"empty"}), license_id="MIT", handler=parse))
+register(PluginSpec(name="empty", formats=frozenset({"txt"}), license_id="MIT", handler=parse))
 '''
 
 BIG_PLUGIN = '''
+from pumice.plugins.base import PageResult
 from pumice.plugins.registry import PluginSpec, register
 from pumice.schema import TextBlock
 
 
-def parse(data, options):
+def parse(data, ctx):
     print("plugin stdout noise")
-    return [TextBlock(page_number=0, text="x" * int(options.get("size", 1024)))]
+    text = "x" * int(ctx.options.get("size", 1024))
+    block = TextBlock(page_number=0, text=text)
+    return [PageResult(page_number=0, blocks=(block,), engine_id="big")]
 
 
-register(PluginSpec(name="big", capabilities=frozenset({"big"}), license_id="MIT", handler=parse))
+register(PluginSpec(name="big", formats=frozenset({"txt"}), license_id="MIT", handler=parse))
 '''
 
 
@@ -60,12 +63,13 @@ def test_kernel_roundtrip(tmp_path):
     source = tmp_path / "a.txt"
     source.write_text("第一行\n第二行\n", encoding="utf-8")
 
-    result = Kernel().parse("txt", source)
+    result, events = Kernel().parse("txt", "", source)
 
     assert result.schema_version == "1.0.0"
     assert [block.text for block in result.content] == ["第一行", "第二行"]
     assert all(block.page_number == 0 for block in result.content)
     assert all(block.char_basis == "utf16" for block in result.content)
+    assert ("plain-text", "ok") in {(e["plugin"], e["outcome"]) for e in events}
 
 
 def test_kernel_timeout_kills_process_group(tmp_path, plugin_module):
@@ -76,7 +80,7 @@ def test_kernel_timeout_kills_process_group(tmp_path, plugin_module):
 
     kernel = Kernel(KernelConfig(timeout_s=2.0, grace_s=1.0))
     with pytest.raises(ParseError) as excinfo:
-        kernel.parse("slow", source, {"pid_file": str(pid_file)})
+        kernel.parse("txt", "slow", source, {"pid_file": str(pid_file)})
 
     assert excinfo.value.code == "timeout"
     grandchild = int(pid_file.read_text(encoding="utf-8").strip())
@@ -89,7 +93,7 @@ def test_kernel_empty_result_is_failure(tmp_path, plugin_module):
     source.write_text("x", encoding="utf-8")
 
     with pytest.raises(ParseError) as excinfo:
-        Kernel().parse("empty", source)
+        Kernel().parse("txt", "empty", source)
 
     assert excinfo.value.code == "empty"
 
@@ -103,6 +107,7 @@ def test_kernel_large_result_goes_to_disk(tmp_path, plugin_module):
     request = ParseRequest(
         plugin="big",
         file_path=str(source),
+        format="txt",
         max_inline_bytes=1024,
         options={"size": 100_000},
     )
@@ -115,8 +120,18 @@ def test_kernel_large_result_goes_to_disk(tmp_path, plugin_module):
     assert len(stdout) < 2048, "大结果不得走管道"
     Path(response.result_path).unlink(missing_ok=True)
 
-    result = kernel.parse("big", source, {"size": 100_000})
+    result, _ = kernel.parse("txt", "big", source, {"size": 100_000})
     assert result.content[0].text == "x" * 100_000
+
+
+def test_kernel_unsupported_format_is_rejected(tmp_path):
+    source = tmp_path / "a.bin"
+    source.write_bytes(b"\x00\x01")
+
+    with pytest.raises(ParseError) as excinfo:
+        Kernel().parse("nope", "", source)
+
+    assert excinfo.value.code == "unsupported"
 
 
 def _running(pid: int) -> bool:

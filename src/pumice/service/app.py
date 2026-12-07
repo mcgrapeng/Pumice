@@ -254,7 +254,10 @@ def _submit(
     if queued >= quota.max_queued_tasks or running >= quota.max_concurrent_tasks:
         raise ApiError(429, "tenant_quota_exceeded", "租户配额已用尽，请降低提交速率")
 
-    fingerprint = f"{hashlib.sha256(upload.data).hexdigest()}:{upload.plugin}"
+    # 格式进指纹：同样字节的 txt 与 md 不是同一个任务
+    fingerprint = (
+        f"{hashlib.sha256(upload.data).hexdigest()}:{upload.format}:{upload.plugin}"
+    )
     if idempotency_key:
         existing = runtime.queue.find_idempotent(
             identity.tenant_id, endpoint, idempotency_key

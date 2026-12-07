@@ -37,21 +37,27 @@ class Kernel:
 
     def parse(
         self,
+        format_id: str,
         plugin: str,
         file_path: str | Path,
         options: dict[str, object] | None = None,
-    ) -> ParsedFile:
+        skip_engines: tuple[str, ...] = (),
+    ) -> tuple[ParsedFile, list[dict[str, str]]]:
+        """跑一次解析。返回结果与各引擎的成败事件（宿主据此喂熔断）。"""
         request = ParseRequest(
             plugin=plugin,
             file_path=str(file_path),
+            format=format_id,
             max_inline_bytes=self.config.result_inline_max_bytes,
             options=options or {},
+            skip_engines=skip_engines,
         )
         response, _ = self.exchange(request)
         if not response.ok:
-            raise ParseError(
+            raise _fail(
                 response.error_code or "internal",
                 response.error_message or "内核未给出失败原因",
+                response.engine_events,
             )
 
         result = response.result
@@ -62,12 +68,12 @@ class Kernel:
             finally:
                 path.unlink(missing_ok=True)
         if result is None:
-            raise ParseError("internal", "内核响应既无结果也无路径")
+            raise _fail("internal", "内核响应既无结果也无路径", response.engine_events)
 
         # 不信任引擎的"成功"：零内容一律判失败（NFR-AVL-5）
         if not result.content:
-            raise ParseError("empty", "解析成功但内容为空")
-        return result
+            raise _fail("empty", "解析成功但内容为空", response.engine_events)
+        return result, response.engine_events
 
     def exchange(self, request: ParseRequest) -> tuple[ParseResponse, str]:
         """跑一次请求，返回解析后的响应与原始 stdout（后者用于校验协议通道未被污染）。"""
@@ -121,6 +127,15 @@ class Kernel:
             proc.wait(timeout=self.config.grace_s)
         except subprocess.TimeoutExpired:
             logger.error("内核进程组 SIGKILL 后仍未退出，pid=%s", proc.pid)
+
+
+def _fail(
+    code: str, message: str, events: list[dict[str, str]]
+) -> ParseError:
+    """失败也要把引擎事件带出去——宿主靠它喂熔断。"""
+    error = ParseError(code, message)
+    error.engine_events = list(events)  # type: ignore[attr-defined]
+    return error
 
 
 def _package_root() -> str:

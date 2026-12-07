@@ -67,6 +67,11 @@ task_wait_seconds = Histogram(
     "入队到开始执行的等待时长（秒）",
     buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60),
 )
+engine_circuit_state = Gauge(
+    "engine_circuit_state",
+    "引擎熔断状态：0=closed 1=half_open 2=open",
+    ["engine", "format"],
+)
 tasks_total = Counter("tasks_total", "任务终态计数", ["status"])
 auth_denied_total = Counter(
     "auth_denied_total", "认证失败计数", ["reason"]
