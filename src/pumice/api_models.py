@@ -71,6 +71,12 @@ class JsonParseRequest(BaseModel):
     contentBase64: str
 
 
+class ErrorResponse(BaseModel):
+    """错误响应体。接入层所有错误都包成这一份形状（C10/C11）。"""
+
+    error: ErrorInfo
+
+
 class HealthResponse(BaseModel):
     status: str
     version: str

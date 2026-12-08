@@ -21,8 +21,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
+from typing import Any
+
 from fastapi import APIRouter, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
+from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 
 from pumice import __version__
@@ -57,6 +60,21 @@ IDEMPOTENCY_KEY = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 POLL_INTERVAL_S = 0.05
 RETRY_AFTER_S = "1"
+
+# OpenAPI 里逐个声明的错误状态。文档自身的问题、认证、配额与运行期故障都在内，
+# 客户按 status + error.code 分支，不靠猜。
+_DECLARED_ERROR_STATUSES = (
+    "400",
+    "401",
+    "404",
+    "409",
+    "413",
+    "415",
+    "422",
+    "429",
+    "500",
+    "504",
+)
 
 _STATUS_BY_CODE = {
     "encrypted": 422,
@@ -455,6 +473,7 @@ def create_app(
     app = FastAPI(title="Pumice", version=__version__, lifespan=lifespan)
     app.state.runtime = runtime
     app.include_router(router)
+    _describe_contract(app)
 
     @app.exception_handler(ApiError)
     async def _on_api_error(request: Request, exc: ApiError) -> JSONResponse:
@@ -479,6 +498,70 @@ def create_app(
         return await _with_request_id(response, request.state.request_id)
 
     return app
+
+
+def _describe_contract(app: FastAPI) -> None:
+    """把 ADR-011 裁的契约面写进 OpenAPI。
+
+    认证方案、幂等键、202 的 `Operation-Location`/`Retry-After` 与错误体形状都在
+    这里声明，冻结基线才能比对这些字段——不写进 schema 的契约等于没有契约。
+    """
+    app.openapi = lambda: _contract_schema(app)  # type: ignore[method-assign]
+
+
+def _contract_schema(app: FastAPI) -> dict[str, Any]:
+    if app.openapi_schema is None:
+        schema = get_openapi(title=app.title, version=app.version, routes=app.routes)
+        schema["components"].setdefault("securitySchemes", {}).update(
+            {
+                "ApiKey": {"type": "apiKey", "in": "header", "name": "X-Pumice-Api-Key"},
+                "Bearer": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"},
+            }
+        )
+        schema["security"] = [{"ApiKey": []}, {"Bearer": []}]
+        # ErrorInfo 已在 components 里登记，pydantic 自带的 $defs 会重复一份
+        schema["components"]["schemas"]["ErrorResponse"] = {
+            "title": "ErrorResponse",
+            "type": "object",
+            "required": ["error"],
+            "properties": {"error": {"$ref": "#/components/schemas/ErrorInfo"}},
+        }
+        _declare_responses(schema)
+        app.openapi_schema = schema
+    return app.openapi_schema
+
+
+def _declare_responses(schema: dict[str, Any]) -> None:
+    """给每个端点补上统一错误体；提交端点另补 202 头与幂等键。"""
+    error = {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}}
+    for path, operations in schema["paths"].items():
+        for method, operation in operations.items():
+            if method not in ("get", "post", "delete"):
+                continue
+            for status in _DECLARED_ERROR_STATUSES:
+                operation["responses"].setdefault(status, error)
+            if method == "post" and path in ("/v1/parse", "/v1/jobs"):
+                operation["responses"].setdefault(
+                    "202",
+                    {
+                        "description": "任务尚未终态，须按 Operation-Location 轮询",
+                        "headers": {
+                            "Operation-Location": {"schema": {"type": "string"}},
+                            "Retry-After": {"schema": {"type": "string"}},
+                        },
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/JobResponse"}}
+                        },
+                    },
+                )
+                operation.setdefault("parameters", []).append(
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": False,
+                        "schema": {"type": "string", "pattern": IDEMPOTENCY_KEY.pattern},
+                    }
+                )
 
 
 async def _with_request_id(response: Response, request_id: str) -> Response:

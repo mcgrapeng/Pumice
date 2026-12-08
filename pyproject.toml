@@ -29,6 +29,7 @@ otel = [
 [project.scripts]
 pumice = "pumice.service.__main__:main"
 pumice-sbom = "pumice.sbom:main"
+pumice-contract = "pumice.contract:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

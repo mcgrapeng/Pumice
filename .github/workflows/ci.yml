@@ -16,6 +16,8 @@ jobs:
       - run: pip install -e ".[dev]" ruff
       - run: ruff check src tests scripts
       - run: pytest -q
+      # ADR-011 决策 1：破坏性契约改动必须显式放行，major 直接让门禁变红
+      - run: pumice-contract check
 
   # ADR-009 细则 4：SBOM 与白名单比对 + CVE 扫描进 CI 门禁。
   # SBOM 只覆盖运行期依赖——dev extras 不进交付镜像，也不进白名单。
