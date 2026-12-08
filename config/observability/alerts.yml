@@ -1,0 +1,120 @@
+# Pumice 告警规则（ADR-010、NFR-OBS-6/7）。
+#
+# 解析质量指标与错误率同等地位：空结果率、乱码率、跨页连续性、降级率各有自己的
+# 规则，不埋在日志里（NFR-OBS-6）。
+#
+# 告警体可被程序消费（NFR-OBS-7）：每条规则的 annotations 带 metric 与 threshold
+# 两个机器可读字段，值班系统直接取这两个字段，不解析 summary 文本。
+#
+# 阈值是初始值。ADR-010「需要后续处理」写明三组阈值要靠基准语料集标定，语料集在
+# NFR §12 待补清单里；标定后改这里，测试会跟着断言数值可解析。
+
+groups:
+  - name: pumice-quality
+    interval: 30s
+    rules:
+      - alert: PumiceEmptyResultRatio
+        expr: max by (format, engine) (parse_empty_ratio) > 0.01
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          metric: parse_empty_ratio
+          threshold: "0.01"
+          summary: 空结果率超过 1%
+          description: >-
+            终态成功但零内容的任务占比超过 1%（连续 10 分钟）。这类失败在错误率里
+            是 0 错误，下游拿到空上下文却以为解析成功。
+
+      - alert: PumiceGarbleRatio
+        expr: max by (format, engine, page_class) (text_cjk_garble_ratio) > 0.02
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          metric: text_cjk_garble_ratio
+          threshold: "0.02"
+          summary: 乱码率超过 2%
+          description: >-
+            (cid: 标记与 U+FFFD 占输出字符数的比例超过 2%，与出口断言
+            garble_ceiling 同源。典型成因是 PDF 缺 ToUnicode CMap。
+
+      - alert: PumiceContinuityBreakSurge
+        expr: sum by (break_type, format) (increase(page_continuity_break_total[15m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          metric: page_continuity_break_total
+          threshold: "0"
+          summary: 出现跨页连续性断裂
+          description: >-
+            表格被跨页切断或段落被截断。计数器目前已声明但尚无生产点写入（NFR-OBS-9
+            的检测器与注入语料待补），规则先按 ADR-010 落位，检测器接上后即生效。
+
+      - alert: PumiceDegradedRatioHigh
+        expr: max by (format, engine, reason) (parse_degraded_ratio) > 0.05
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          metric: parse_degraded_ratio
+          threshold: "0.05"
+          summary: 降级占比超过 5%
+          description: >-
+            主引擎失败后回退到备用路径的占比超过 5%。降级本身是设计内行为，持续偏高
+            说明主引擎在当前语料上不可用。
+
+  - name: pumice-service
+    interval: 30s
+    rules:
+      - alert: PumiceParseErrorSurge
+        expr: sum by (format, error_class) (rate(parse_error_total[10m])) > 0.1
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          metric: parse_error_total
+          threshold: "0.1"
+          summary: 解析错误率突增
+          description: >-
+            每秒错误数超过 0.1（连续 10 分钟）。error_class 区分 encrypted / corrupt /
+            unsupported / empty，用来判断是坏文件潮还是引擎退化。
+
+      - alert: PumiceParseDurationP95OverBudget
+        expr: histogram_quantile(0.95, sum by (le) (rate(parse_duration_seconds_bucket[10m]))) > 120
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          metric: parse_duration_seconds
+          threshold: "120"
+          summary: P95 解析耗时超过预算
+          description: >-
+            P95 超过 120 秒，与出口断言的 DEFAULT_TIME_BUDGET_S 同源。超时会被内核杀掉
+            整个进程组，代价高于降级。
+
+      - alert: PumiceEngineCircuitOpen
+        expr: max by (engine, format) (engine_circuit_state) >= 2
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          metric: engine_circuit_state
+          threshold: "2"
+          summary: 引擎熔断器打开
+          description: >-
+            熔断状态 2 = open，该引擎在此格式上已停止尝试，全部流量走备用路径。
+
+      - alert: PumiceTruncationSurge
+        expr: sum by (format, limit_id) (increase(truncated_total[15m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          metric: truncated_total
+          threshold: "0"
+          summary: 出现输出截断
+          description: >-
+            输出被 limit_id 对应的上限截断。被截断的结果不是完整文档，消费方需要知道
+            自己拿到的是残缺内容。
