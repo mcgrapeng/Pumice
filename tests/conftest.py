@@ -13,6 +13,63 @@ from pumice.config import Settings
 from pumice.service.app import create_app
 
 
+@pytest.fixture(scope="session")
+def real_documents(tmp_path_factory) -> dict[str, tuple[str, bytes]]:
+    """真实可解析的文档，按格式给出 (文件名, 字节)。
+
+    矩阵只验识别与路由不够——假字节能过检测，过不了引擎。夹具用真实库写出来，
+    让每一格都真的解析一遍。
+    """
+    from docx import Document
+    from openpyxl import Workbook
+    from pptx import Presentation
+    from reportlab.pdfgen import canvas
+
+    root = tmp_path_factory.mktemp("real-docs")
+
+    docx = Document()
+    docx.add_paragraph("Pumice 真实解析 第一段")
+    docx.add_paragraph("second paragraph")
+    table = docx.add_table(rows=2, cols=2)
+    table.cell(0, 0).text = "表头A"
+    table.cell(0, 1).text = "表头B"
+    table.cell(1, 0).text = "值1"
+    table.cell(1, 1).text = "值2"
+    docx.save(root / "a.docx")
+
+    pptx = Presentation()
+    slide = pptx.slides.add_slide(pptx.slide_layouts[1])
+    title = slide.shapes.title
+    assert title is not None
+    title.text = "幻灯片标题"
+    body = slide.placeholders[1]
+    assert body.has_text_frame
+    body.text_frame.text = "正文内容"  # type: ignore[union-attr]
+    pptx.save(root / "a.pptx")
+
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet["A1"] = "姓名"
+    sheet["B1"] = "分数"
+    sheet["A2"] = "张三"
+    sheet["B2"] = 95
+    workbook.save(root / "a.xlsx")
+
+    pdf = canvas.Canvas(str(root / "a.pdf"))
+    pdf.setFont("Helvetica", 12)
+    pdf.drawString(72, 720, "page one text")
+    pdf.showPage()
+    pdf.drawString(72, 720, "page two text")
+    pdf.showPage()
+    pdf.save()
+
+    return {
+        fmt: (f"a.{fmt}", (root / f"a.{fmt}").read_bytes())
+        for fmt in ("pdf", "docx", "pptx", "xlsx")
+    }
+
+
 @pytest.fixture
 def plugin_module(tmp_path, monkeypatch):
     """写一个临时插件模块，并让内核子进程也能 import 到它。"""
