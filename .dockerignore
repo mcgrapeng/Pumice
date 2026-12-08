@@ -1,0 +1,22 @@
+.git
+.github
+.idea
+.codegraph
+.serena
+.claude
+.ruff_cache
+.pytest_cache
+__pycache__
+
+# 构建上下文只留镜像要用的东西：源码、锁文件、白名单、离线产物
+docs
+tests
+scripts
+*.md
+!README.md
+
+# 镜像 tar 与导出物不进构建上下文，离线产物要进
+dist/*
+!dist/wheels
+!dist/debs
+!dist/debs-exception

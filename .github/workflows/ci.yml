@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  lint-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev]" ruff
+      - run: ruff check src tests scripts
+      - run: pytest -q
+
+  # ADR-009 细则 4：SBOM 与白名单比对 + CVE 扫描进 CI 门禁。
+  # SBOM 只覆盖运行期依赖——dev extras 不进交付镜像，也不进白名单。
+  license:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: 装运行期依赖（干净 venv，与锁文件一致）
+        run: |
+          python -m venv /tmp/rt
+          /tmp/rt/bin/pip install --upgrade pip
+          /tmp/rt/bin/pip install -r config/requirements.lock.txt
+          /tmp/rt/bin/pip uninstall -y setuptools wheel
+          /tmp/rt/bin/pip install --no-deps .
+      - name: 生成 SPDX SBOM
+        run: /tmp/rt/bin/pumice-sbom generate --output sbom.spdx
+      - name: 白名单门禁
+        run: /tmp/rt/bin/pumice-sbom check sbom.spdx
+      - name: CVE 扫描
+        run: |
+          pip install pip-audit
+          pip-audit --no-deps -r config/requirements.lock.txt
+
+  # ADR-008：断网构建 + 冒烟 + 气隙验收（ADR-008 细则 7）。
+  image:
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: 预置离线产物（联网段）
+        run: bash scripts/fetch-artifacts.sh "linux/${{ matrix.arch }}"
+      - name: 断网构建（构建期不联网，只吃本地产物）
+        run: |
+          docker buildx build --platform "linux/${{ matrix.arch }}" --network=none \
+            --load --target runtime -t "pumice:ci-${{ matrix.arch }}" .
+      - name: 冒烟
+        run: |
+          docker run --rm -v "$PWD/scripts/smoke.py:/tmp/smoke.py:ro" \
+            "pumice:ci-${{ matrix.arch }}" python /tmp/smoke.py parse
+          docker run --rm -v "$PWD/scripts/smoke.py:/tmp/smoke.py:ro" \
+            "pumice:ci-${{ matrix.arch }}" python /tmp/smoke.py pool
+      - name: 镜像内 SBOM 与许可门禁
+        run: |
+          mkdir -p /tmp/sbom
+          docker run --rm -v /tmp/sbom:/out \
+            "pumice:ci-${{ matrix.arch }}" pumice-sbom generate --output /out/sbom.spdx
+          docker run --rm -v /tmp/sbom:/out \
+            "pumice:ci-${{ matrix.arch }}" pumice-sbom check /out/sbom.spdx
+      - name: 气隙验收
+        if: matrix.arch == 'amd64'
+        run: bash scripts/airgap-acceptance.sh "pumice:ci-${{ matrix.arch }}"
