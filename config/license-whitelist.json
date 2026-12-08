@@ -17,7 +17,8 @@
     "Python-2.0",
     "Zlib",
     "Unicode-3.0",
-    "OFL-1.1"
+    "OFL-1.1",
+    "MIT-CMU"
   ],
   "components": {
     "annotated-doc": "MIT",
@@ -43,7 +44,15 @@
     "sniffio": "MIT OR Apache-2.0",
     "starlette": "BSD-3-Clause",
     "typing-extensions": "PSF-2.0",
-    "uvicorn": "BSD-3-Clause"
+    "uvicorn": "BSD-3-Clause",
+    "et-xmlfile": "MIT",
+    "lxml": "BSD-3-Clause",
+    "openpyxl": "MIT",
+    "Pillow": "MIT-CMU",
+    "pypdf": "BSD-3-Clause",
+    "python-docx": "MIT",
+    "python-pptx": "MIT",
+    "XlsxWriter": "BSD-2-Clause"
   },
   "system_binaries": {
     "tesseract": {

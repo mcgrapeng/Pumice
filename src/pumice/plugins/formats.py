@@ -19,8 +19,9 @@ from pumice.plugins.base import FormatSpec, Tier
 
 # 文本层：两个实现，先 pypdf 后 poppler
 _TEXT = Tier(plugins=("pdf-text", "pdftotext"))
-# OCR 层
+# OCR 层：图片直识；PDF 要栅格化，栅格化依赖 poppler，单独成档
 _OCR = Tier(plugins=("tesseract",))
+_OCR_PDF = Tier(plugins=("tesseract-pdf",))
 # 渲染层：先经 LibreOffice 转 PDF，再走文本层
 _RENDER = Tier(plugins=("pdf-text", "pdftotext"), converter="soffice-pdf")
 
@@ -89,21 +90,21 @@ FORMATS: tuple[FormatSpec, ...] = (
         "pdf",
         (".pdf",),
         ("application/pdf",),
-        (_TEXT, _OCR),
+        (_TEXT, _OCR_PDF),
         magic=(b"%PDF-",),
     ),
     FormatSpec(
         "docx",
         (".docx",),
         (_OFFICE_MIME["docx"],),
-        (Tier(plugins=("office-docx",)), _RENDER, _OCR),
+        (Tier(plugins=("office-docx",)), _RENDER, _OCR_PDF),
         verify=_container_verify("docx"),
     ),
     FormatSpec(
         "pptx",
         (".pptx",),
         (_OFFICE_MIME["pptx"],),
-        (Tier(plugins=("office-pptx",)), _RENDER, _OCR),
+        (Tier(plugins=("office-pptx",)), _RENDER, _OCR_PDF),
         verify=_container_verify("pptx"),
     ),
     # 表格只走结构直读：渲染成 PDF 会丢表格结构，页语义也对不齐
@@ -118,42 +119,42 @@ FORMATS: tuple[FormatSpec, ...] = (
         "doc",
         (".doc",),
         ("application/msword",),
-        (_RENDER, _OCR),
+        (_RENDER, _OCR_PDF),
         magic=(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",),
     ),
     FormatSpec(
         "rtf",
         (".rtf",),
         ("application/rtf",),
-        (_RENDER, _OCR),
+        (_RENDER, _OCR_PDF),
         magic=(b"{\\rtf",),
     ),
     FormatSpec(
         "odt",
         (".odt",),
         ("application/vnd.oasis.opendocument.text",),
-        (_RENDER, _OCR),
+        (_RENDER, _OCR_PDF),
         verify=_container_verify("odt"),
     ),
     FormatSpec(
         "ods",
         (".ods",),
         ("application/vnd.oasis.opendocument.spreadsheet",),
-        (_RENDER, _OCR),
+        (_RENDER, _OCR_PDF),
         verify=_container_verify("ods"),
     ),
     FormatSpec(
         "odp",
         (".odp",),
         ("application/vnd.oasis.opendocument.presentation",),
-        (_RENDER, _OCR),
+        (_RENDER, _OCR_PDF),
         verify=_container_verify("odp"),
     ),
     FormatSpec(
         "epub",
         (".epub",),
         ("application/epub+zip",),
-        (_RENDER, _OCR),
+        (_RENDER, _OCR_PDF),
         verify=_container_verify("epub"),
     ),
     FormatSpec(

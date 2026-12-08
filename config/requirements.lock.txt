@@ -28,6 +28,18 @@ typing-extensions==4.16.0
 typing-inspection==0.4.5
 uvicorn==0.56.0
 
+# 解析引擎：默认栈的四个格式族实现（ADR-002 / ADR-005）。
+# 缺了它们交付镜像解析不了 pdf/docx/pptx/xlsx——插件的加载前检查会把缺依赖的
+# 插件挡在能力池外，请求直接 415。
+et-xmlfile==2.0.0
+lxml==6.2.1
+openpyxl==3.1.5
+Pillow==13.0.0
+pypdf==7.3.1
+python-docx==1.2.0
+python-pptx==1.0.2
+XlsxWriter==3.3.5
+
 # 构建工具：源码安装需要 setuptools>=77（PEP 639 的 License-Expression）
 setuptools==84.1.0
 wheel==0.46.2

@@ -1,4 +1,8 @@
-"""OCR 插件：Tesseract 识别，PDF 走 poppler 栅格化，图片直识。
+"""OCR 插件：Tesseract 识别。
+
+图片直识走 `tesseract`；扫描版 PDF 要先栅格化，栅格化靠 poppler 的 pdftoppm，
+所以单列一个 `tesseract-pdf` 插件——加载前检查各自按真实外部依赖探，
+`pdftoppm` 不在时 pdf 档如实报不可用，而不是请求进来才炸。
 
 这是降级链的最后一档（ADR-005）。文本层抽不出的页由它补，补了就标
 `degraded`。
@@ -101,13 +105,12 @@ def _page_result(index: int, text: str) -> PageResult:
     return PageResult(page_number=index, blocks=blocks, engine_id="tesseract")
 
 
-def parse_ocr(data: bytes, ctx: EngineContext) -> list[PageResult]:
+def parse_ocr_image(data: bytes, ctx: EngineContext) -> list[PageResult]:
+    """图片直识。"""
     binary = find_binary("tesseract")
     if binary is None:
         raise ParseError("unsupported", "环境里没有 tesseract")
     lang = _lang(ctx)
-    if ctx.format == "pdf":
-        return _ocr_pdf(data, ctx, binary)
     with tempfile.TemporaryDirectory(prefix="pumice-ocr-") as tmp:
         image = Path(tmp) / "input.img"
         image.write_bytes(data)
@@ -115,14 +118,34 @@ def parse_ocr(data: bytes, ctx: EngineContext) -> list[PageResult]:
     return [_page_result(0, text)]
 
 
+def parse_ocr_pdf(data: bytes, ctx: EngineContext) -> list[PageResult]:
+    """扫描版 PDF：先栅格化再识。栅格化靠 poppler 的 pdftoppm。"""
+    binary = find_binary("tesseract")
+    if binary is None:
+        raise ParseError("unsupported", "环境里没有 tesseract")
+    return _ocr_pdf(data, ctx, binary)
+
+
 register(
     PluginSpec(
         name="tesseract",
-        formats=frozenset({"pdf", *IMAGE_FORMATS}),
+        formats=IMAGE_FORMATS,
         license_id="Apache-2.0",
         requires_external=("tesseract",),
-        handler=parse_ocr,
+        handler=parse_ocr_image,
         egress=(),
         install_hint="安装 tesseract-ocr 与 chi_sim 语言包",
+    )
+)
+
+register(
+    PluginSpec(
+        name="tesseract-pdf",
+        formats=frozenset({"pdf"}),
+        license_id="Apache-2.0",
+        requires_external=("tesseract", "pdftoppm"),
+        handler=parse_ocr_pdf,
+        egress=(),
+        install_hint="安装 tesseract-ocr、chi_sim 语言包与 poppler-utils",
     )
 )
