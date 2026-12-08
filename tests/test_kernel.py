@@ -78,7 +78,8 @@ def test_kernel_timeout_kills_process_group(tmp_path, plugin_module):
     source = tmp_path / "a.txt"
     source.write_text("x", encoding="utf-8")
 
-    kernel = Kernel(KernelConfig(timeout_s=2.0, grace_s=1.0))
+    # 超时预算要覆盖工作进程冷启动：机器负载高时 2s 会在插件 fork 之前就掐断
+    kernel = Kernel(KernelConfig(timeout_s=10.0, grace_s=1.0))
     with pytest.raises(ParseError) as excinfo:
         kernel.parse("txt", "slow", source, {"pid_file": str(pid_file)})
 
