@@ -40,7 +40,7 @@ class ParseRequest:
         )
 
     @classmethod
-    def from_line(cls, line: str) -> "ParseRequest":
+    def from_line(cls, line: str) -> ParseRequest:
         payload = json.loads(line)
         return cls(
             plugin=payload["plugin"],
@@ -78,7 +78,7 @@ class ParseResponse:
         return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
     @classmethod
-    def from_line(cls, line: str) -> "ParseResponse":
+    def from_line(cls, line: str) -> ParseResponse:
         payload = json.loads(line)
         result = payload.get("result")
         return cls(

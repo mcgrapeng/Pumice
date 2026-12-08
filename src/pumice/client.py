@@ -14,7 +14,7 @@ import asyncio
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import httpx
 
@@ -63,7 +63,7 @@ class Job:
         return f"/v1/jobs/{self.job_id}"
 
     @classmethod
-    def from_body(cls, body: dict[str, Any]) -> "Job":
+    def from_body(cls, body: dict[str, Any]) -> Job:
         return cls(
             job_id=body["jobId"],
             status=body["status"],
@@ -112,7 +112,7 @@ class _Base:
     def close(self) -> None:
         self._client.close()
 
-    def __enter__(self) -> "_Base":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -309,7 +309,7 @@ class AsyncPumice(_Base):
     async def close(self) -> None:  # type: ignore[override]
         await self._client.aclose()
 
-    async def __aenter__(self) -> "AsyncPumice":
+    async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(self, *exc: object) -> None:

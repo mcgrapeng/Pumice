@@ -71,7 +71,7 @@ class Settings:
         return self.data_dir / "objects"
 
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_env(cls) -> Settings:
         data_dir = Path(
             os.environ.get("PUMICE_DATA_DIR", Path.home() / ".local" / "share" / "pumice")
         ).expanduser()

@@ -76,7 +76,7 @@ def ocr_fail() -> int:
     started = time.monotonic()
     try:
         Kernel().parse("png", "", source)
-    except Exception as exc:  # 容器内什么异常都可能冒出来，原因原样报给调用方
+    except Exception as exc:  # noqa: BLE001 - 冒烟脚本要报告任何失败，不挑异常类型
         elapsed = time.monotonic() - started
         print(
             json.dumps(

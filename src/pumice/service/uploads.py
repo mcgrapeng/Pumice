@@ -24,8 +24,10 @@ from pumice.plugins.formats import detect_format
 from pumice.plugins.registry import (
     available,
     format_available,
-    get as get_plugin,
     load_modules,
+)
+from pumice.plugins.registry import (
+    get as get_plugin,
 )
 
 logger = logging.getLogger("pumice.upload")

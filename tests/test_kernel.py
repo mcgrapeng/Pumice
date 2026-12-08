@@ -137,7 +137,7 @@ def test_kernel_unsupported_format_is_rejected(tmp_path):
 
 def _running(pid: int) -> bool:
     state = subprocess.run(
-        ["ps", "-o", "state=", "-p", str(pid)], capture_output=True, text=True
+        ["ps", "-o", "state=", "-p", str(pid)], check=False, capture_output=True, text=True
     ).stdout.strip()
     return bool(state) and not state.startswith("Z")
 

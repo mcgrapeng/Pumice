@@ -8,7 +8,7 @@ Markdown 只作派生视图。
 from __future__ import annotations
 
 import re
-from typing import Annotated, Any, Literal, Union
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -26,7 +26,7 @@ class BBox(BaseModel):
     y1: float = Field(ge=0.0, le=1.0)
 
     @model_validator(mode="after")
-    def _ordered(self) -> "BBox":
+    def _ordered(self) -> BBox:
         if self.x1 < self.x0 or self.y1 < self.y0:
             raise ValueError("bbox 需满足 x0 <= x1 且 y0 <= y1")
         return self
@@ -50,7 +50,7 @@ class TextBlock(Block):
     )
 
     @model_validator(mode="after")
-    def _span(self) -> "TextBlock":
+    def _span(self) -> TextBlock:
         if (self.char_start is None) != (self.char_end is None):
             raise ValueError("char_start 与 char_end 必须同时给出")
         if (
@@ -74,7 +74,7 @@ class ImageBlock(Block):
 
 
 ContentBlock = Annotated[
-    Union[TextBlock, TableBlock, ImageBlock], Field(discriminator="type")
+    TextBlock | TableBlock | ImageBlock, Field(discriminator="type")
 ]
 
 

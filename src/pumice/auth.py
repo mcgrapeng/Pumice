@@ -62,7 +62,7 @@ class Authenticator:
             raise ValueError("配置了 jwks 就必须配置 issuer 与 audience")
 
     @classmethod
-    def from_file(cls, path: Path) -> "Authenticator":
+    def from_file(cls, path: Path) -> Authenticator:
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
         api_keys = {
             key: (str(entry.get("tenant_id", "")), str(entry.get("label", "")))

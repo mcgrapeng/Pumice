@@ -67,7 +67,7 @@ def main() -> int:
             ParseResponse(ok=False, error_code=code, error_message=public_message(code)),
         )
         return 0
-    except Exception as exc:  # 引擎是不可信组件，任何异常都收敛成协议内的错误
+    except Exception as exc:  # noqa: BLE001 - 引擎不可信，任何异常都要收敛成协议内错误
         code = classify_error(exc)
         _log("worker.exception", code=code, error=repr(exc))
         _respond(

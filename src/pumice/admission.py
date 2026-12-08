@@ -98,8 +98,7 @@ def license_allowed(expression: str, allowed: frozenset[str]) -> bool:
 
 def _license_id_allowed(part: str, allowed: frozenset[str]) -> bool:
     token = part.strip()
-    if token.endswith("+"):
-        token = token[:-1]
+    token = token.removesuffix("+")
     return token in allowed
 
 

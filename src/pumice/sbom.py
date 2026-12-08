@@ -13,7 +13,7 @@ import json
 import re
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -94,7 +94,7 @@ def build_document(packages: list[Package]) -> dict[str, Any]:
         "name": "pumice-python-sbom",
         "documentNamespace": f"https://pumice.invalid/sbom/{uuid4()}",
         "creationInfo": {
-            "created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "created": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "creators": ["Tool: pumice-sbom"],
         },
         "packages": [

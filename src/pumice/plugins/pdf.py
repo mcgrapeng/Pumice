@@ -55,7 +55,7 @@ def parse_pdf_text(data: bytes, ctx: EngineContext) -> list[PageResult]:
             continue
         try:
             text = reader.pages[index].extract_text() or ""
-        except Exception:
+        except Exception:  # noqa: BLE001 - 单页失败不该拖垮整份文档，抽不出文字的页交给路由升档
             text = ""
         block = _page_block(index, text)
         results.append(

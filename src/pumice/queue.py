@@ -72,7 +72,7 @@ _COLUMNS = (
 class DuplicateTask(Exception):
     """幂等键已被占用。`existing` 是已存在的任务行。"""
 
-    def __init__(self, existing: "Task") -> None:
+    def __init__(self, existing: Task) -> None:
         super().__init__(existing.task_id)
         self.existing = existing
 

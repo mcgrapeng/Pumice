@@ -14,8 +14,8 @@ import pytest
 from pumice.admission import load_whitelist
 from pumice.plugins.base import FormatSpec
 from pumice.plugins.formats import (
-    FORMATS,
     FORMAT_BY_ID,
+    FORMATS,
     detect_format,
     format_for_extension,
 )

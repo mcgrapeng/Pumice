@@ -141,8 +141,9 @@ def test_empty_result_alert_matches_the_adr_threshold():
 
 def test_garble_alert_matches_the_output_gate():
     """乱码阈值与出口断言 `garble_ceiling` 同源，两处口径不许分叉。"""
-    from pumice.quality import check_result
     import inspect
+
+    from pumice.quality import check_result
 
     ceiling = inspect.signature(check_result).parameters["garble_ceiling"].default
     rule = next(r for r in _alerts() if r["annotations"]["metric"] == "text_cjk_garble_ratio")

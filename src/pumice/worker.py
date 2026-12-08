@@ -35,7 +35,12 @@ from pumice.observability import (
     text_cjk_garble_ratio,
     truncated_total,
 )
-from pumice.quality import DEFAULT_TIME_BUDGET_S, QualityReport, check_result, classify_error
+from pumice.quality import (
+    DEFAULT_TIME_BUDGET_S,
+    QualityReport,
+    check_result,
+    classify_error,
+)
 from pumice.queue import Task, TaskQueue
 from pumice.schema import ParsedFile
 from pumice.storage import ObjectStore
@@ -127,7 +132,7 @@ class Worker:
             self._feed_breaker(task, getattr(exc, "engine_events", []))
             self._fail(task, exc.code, f"{type(exc).__name__}: {exc}", started)
             return
-        except Exception as exc:  # 引擎是不可信组件，异常收敛成协议内错误
+        except Exception as exc:  # noqa: BLE001 - 引擎不可信，异常必须收敛成协议内错误码
             self._fail(task, classify_error(exc), f"{type(exc).__name__}: {exc}", started)
             return
 
