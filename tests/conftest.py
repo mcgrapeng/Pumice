@@ -70,6 +70,25 @@ def real_documents(tmp_path_factory) -> dict[str, tuple[str, bytes]]:
     }
 
 
+@pytest.fixture(scope="session")
+def split_table_pdf(tmp_path_factory) -> tuple[str, bytes]:
+    """一张被页边界切成两块的表：行号跨页连续，页边界处不重复表头（NFR-OBS-9）。"""
+    from reportlab.pdfgen import canvas
+
+    path = tmp_path_factory.mktemp("split-table") / "split-table.pdf"
+    pdf = canvas.Canvas(str(path))
+    y = 750
+    for row in range(1, 71):
+        pdf.setFont("Helvetica", 10)
+        pdf.drawString(72, y, f"{row:03d} 单元格内容 {row}")
+        y -= 14
+        if y < 60:
+            pdf.showPage()
+            y = 750
+    pdf.save()
+    return "split-table.pdf", path.read_bytes()
+
+
 @pytest.fixture
 def plugin_module(tmp_path, monkeypatch):
     """写一个临时插件模块，并让内核子进程也能 import 到它。"""

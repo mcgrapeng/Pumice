@@ -97,3 +97,17 @@ def test_scanned_pdf_tier_reports_missing_rasterizer():
         pytest.skip("本机有 pdftoppm，探测不到缺失分支")
     assert "pdftoppm" in plugin.requires_external
     assert "pdftoppm" in plugin.install_hint
+
+
+def test_split_table_across_pages_is_detected(split_table_pdf, tmp_path):
+    """NFR-OBS-9：注入跨页表 PDF，判定器要认出来。计数接线见 test_worker.py。"""
+    from pumice.quality import check_result
+
+    file_name, payload = split_table_pdf
+    source = tmp_path / file_name
+    source.write_bytes(payload)
+
+    result, _ = Kernel().parse("pdf", "", source)
+    report = check_result(result, duration_s=0.0)
+
+    assert "table" in report.continuity_breaks, report.continuity_breaks

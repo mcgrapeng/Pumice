@@ -49,8 +49,9 @@ groups:
           threshold: "0"
           summary: 出现跨页连续性断裂
           description: >-
-            表格被跨页切断或段落被截断。计数器目前已声明但尚无生产点写入（NFR-OBS-9
-            的检测器与注入语料待补），规则先按 ADR-010 落位，检测器接上后即生效。
+            表格被跨页切断（break_type=table）或段落被截断（break_type=paragraph），
+            由出口质量检查按相邻页边界判定后计数（NFR-OBS-9）。口径是启发式，阈值
+            标定依赖基准语料集；持续非零说明解析结果在页边界处丢了连续性。
 
       - alert: PumiceDegradedRatioHigh
         expr: max by (format, engine, reason) (parse_degraded_ratio) > 0.05

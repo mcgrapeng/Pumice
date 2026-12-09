@@ -30,6 +30,7 @@ from pumice.observability import (
     parse_duration_seconds,
     parse_empty_ratio,
     parse_error_total,
+    page_continuity_break_total,
     task_wait_seconds,
     tasks_total,
     text_cjk_garble_ratio,
@@ -245,6 +246,10 @@ class Worker:
             truncated_total.labels(
                 format=task.format,
                 limit_id=result.diagnostics.truncate_reasons[0],
+            ).inc()
+        for break_type in report.continuity_breaks:
+            page_continuity_break_total.labels(
+                break_type=break_type, format=task.format
             ).inc()
         with self._lock:
             self._total += 1

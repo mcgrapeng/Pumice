@@ -82,3 +82,26 @@ def test_engine_failure_opens_circuit_and_next_parse_skips_engine(tmp_path):
     assert worker.run_once() == 1
 
     assert kernel.skips[1] == ("pdf-text",), "熔断打开后该引擎被剔除"
+
+
+def test_cross_page_table_break_reaches_the_counter(tmp_path, split_table_pdf):
+    """NFR-OBS-9 的计数接线：检测器判出的断裂要真的进 page_continuity_break_total。"""
+    from pumice.observability import page_continuity_break_total
+
+    file_name, payload = split_table_pdf
+    source = tmp_path / "in-split" / file_name
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(payload)
+    task = _task(tmp_path, "t-split")
+    task.input_path = str(source)
+
+    queue = DbTaskQueue(tmp_path / "tasks.db")
+    store = FsObjectStore(tmp_path / "objects")
+    worker = Worker(queue, Kernel(), store)
+    before = page_continuity_break_total.labels(break_type="table", format="pdf")._value.get()
+
+    queue.enqueue(task)
+    assert worker.run_once() == 1
+
+    after = page_continuity_break_total.labels(break_type="table", format="pdf")._value.get()
+    assert after > before, "跨页表断裂没有计进指标"
