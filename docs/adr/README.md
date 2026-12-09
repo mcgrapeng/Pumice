@@ -43,6 +43,7 @@
 | ADR-010 | 可观测性栈与指标口径 | 提议 | OpenTelemetry + Prometheus；解析质量指标（空结果率、乱码率、跨页连续性、降级率）是一等指标，不埋在日志里 | NFR-OBS-*, research/03, research/06 |
 | ADR-011 | API 契约形态与版本化 | 提议 | 对外只提供 REST，版本走 path `/v1`；gRPC 门面对外不提供；同步端点存在但有硬上限，超限自动转异步；幂等键与排障 ID 必带 | research/08, ADR-003 |
 | ADR-012 | 结果持久化与对象存储抽象 | 提议 | 小结果内联响应，大结果外置对象存储（S3 兼容），列表接口分页 | NFR-API-5, ADR-006, research/08 |
+| ADR-013 | MCP server 与两种传输 | 提议 | 进程内用官方 `mcp` SDK 的 `FastMCP`；工具集与 REST 端点同构不多不少；凭证从进程环境读（stdio 无 HTTP 头），streamable HTTP 另接受 REST 同源请求头；`mcp` 作可选 extra，不进核心依赖 | NFR-API-2, ADR-007, ADR-009, ADR-011 |
 
 ## 模板
 
@@ -90,8 +91,8 @@
 
 ## 尚未认领的 NFR
 
-决策清单覆盖 12 份 ADR，以下 NFR 还没有归属决策，写在这里是为了不让它们悄悄消失：
+决策清单覆盖 13 份 ADR，以下 NFR 还没有归属决策，写在这里是为了不让它们悄悄消失：
 
 | NFR | 内容 | 状态 |
 |---|---|---|
-| NFR-API-2 | MCP server：至少支持 streamable HTTP 与 stdio 两种传输 | 无归属。ADR-011 §四明确把 MCP 划为「REST 之上的客户端封装，不在本 ADR 裁决」，其余 11 份也未认领。需补一份 ADR（P1，首个可用版本后补齐）。注意 ADR-004 的内核 stdio IPC 是**内部**通道，与 MCP 的对外 stdio 传输是两回事 |
+| — | 无 | NFR-API-2 已由 ADR-013 认领 |

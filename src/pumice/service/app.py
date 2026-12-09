@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import threading
 import time
@@ -54,6 +55,8 @@ from pumice.storage import ObjectStore, build_store, result_key
 from pumice.worker import Worker
 
 router = APIRouter()
+
+logger = logging.getLogger("pumice.service")
 
 IDEMPOTENCY_KEY = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
@@ -417,12 +420,10 @@ def _iso(timestamp: float) -> str:
 # --- 应用装配 -----------------------------------------------------------
 
 
-def create_app(
-    settings: Settings | None = None,
-    authenticator: Authenticator | None = None,
-) -> FastAPI:
-    settings = settings or Settings.from_env()
-    settings.data_dir.mkdir(parents=True, exist_ok=True)
+def build_runtime(
+    settings: Settings, authenticator: Authenticator | None = None
+) -> Runtime:
+    """装配运行期对象。HTTP 面与 MCP 面共用这一份，两边口径不会分叉。"""
     authenticator = authenticator or load_authenticator(settings.auth_file)
     queue = DbTaskQueue(settings.db_path, lease_s=settings.lease_s)
     store = build_store(
@@ -445,7 +446,7 @@ def create_app(
         garble_ceiling=settings.garble_ratio_ceiling,
         concurrency=settings.worker_concurrency,
     )
-    runtime = Runtime(
+    return Runtime(
         settings=settings,
         auth=authenticator,
         queue=queue,
@@ -453,6 +454,32 @@ def create_app(
         kernel=kernel,
         worker=worker,
     )
+
+
+def _mount_mcp(app: FastAPI, runtime: Runtime) -> Any | None:
+    """把 streamable HTTP 的 MCP 面挂到 `/mcp`（ADR-013 §三）。
+
+    `mcp` 是可选 extra：没装就不挂，REST 面照常服务。不接 AI 助手的部署
+    不该为它付镜像体积与许可面成本。
+    """
+    try:
+        from pumice.mcp_server import MCP_PATH, build_server
+    except ImportError:
+        logger.info("mcp.not_installed")
+        return None
+    server = build_server(runtime)
+    app.mount(MCP_PATH, server.streamable_http_app())
+    return server
+
+
+def create_app(
+    settings: Settings | None = None,
+    authenticator: Authenticator | None = None,
+) -> FastAPI:
+    settings = settings or Settings.from_env()
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    runtime = build_runtime(settings, authenticator)
+    worker = runtime.worker
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -462,8 +489,13 @@ def create_app(
                 target=worker.run_forever, name="pumice-worker", daemon=True
             )
             thread.start()
+        mcp = _mount_mcp(app, runtime)
         try:
-            yield
+            if mcp is None:
+                yield
+            else:
+                async with mcp.session_manager.run():
+                    yield
         finally:
             worker.stop()
             if thread is not None:

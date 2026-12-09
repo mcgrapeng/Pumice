@@ -52,7 +52,19 @@
     "pypdf": "BSD-3-Clause",
     "python-docx": "MIT",
     "python-pptx": "MIT",
-    "XlsxWriter": "BSD-2-Clause"
+    "XlsxWriter": "BSD-2-Clause",
+    "attrs": "MIT",
+    "httpcore": "BSD-3-Clause",
+    "httpx": "BSD-3-Clause",
+    "httpx-sse": "MIT",
+    "jsonschema": "MIT",
+    "jsonschema-specifications": "MIT",
+    "mcp": "MIT",
+    "pydantic-settings": "MIT",
+    "python-dotenv": "BSD-3-Clause",
+    "referencing": "MIT",
+    "rpds-py": "MIT",
+    "sse-starlette": "BSD-3-Clause"
   },
   "system_binaries": {
     "tesseract": {
@@ -79,6 +91,10 @@
     "pdftotext": {
       "license_id": "GPL-2.0-only",
       "note": "poppler-utils；GPL 系不进默认栈，客户点名才装，仅子进程隔离使用"
+    },
+    "certifi": {
+      "license_id": "MPL-2.0",
+      "note": "httpx 的 CA 证书包；弱 copyleft，只在客户装了 client/mcp extra 时才进镜像，未改动分发，义务限于保留许可声明"
     }
   }
 }
