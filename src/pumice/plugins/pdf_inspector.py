@@ -14,6 +14,11 @@ from io import BytesIO
 from typing import Any
 
 from pumice.errors import ParseError
+from pumice.headings import (
+    SIZE_TOLERANCE,
+    infer_heading_levels,
+    is_heading_candidate,
+)
 from pumice.plugins.base import EngineContext, PageResult
 from pumice.plugins.common import clamp_bbox
 from pumice.plugins.pdf_blocks import (
@@ -112,30 +117,36 @@ def _assign_bboxes(
     blocks: list[ContentBlock],
     items: list[Any],
     dims: tuple[float, float] | None,
-) -> bool:
-    """按块顺序在定位文本流中查找块文本并补 bbox。返回是否因旋转页跳过。"""
+) -> tuple[bool, dict[int, tuple[float, bool, bool]]]:
+    """按块顺序在定位文本流中查找块文本并补 bbox。
+
+    返回 (是否因旋转页跳过, 每个块匹配到的样式)。样式供标题层级推断用。
+    """
     if not items or dims is None:
-        return False
+        return False, {}
     if _page_rotated(items):
-        return True
+        return True, {}
     width, height = dims
     chunks: list[str] = []
     boxes: list[BBox | None] = []
+    styles: list[tuple[float, bool, bool]] = []
     for item in items:
         text = squash(str(getattr(item, "text", "") or ""))
         if not text:
             continue
         chunks.append(text)
         boxes.append(_item_bbox(item, width, height))
+        styles.append(_item_style(item))
     stream = "".join(chunks)
     if not stream:
-        return False
+        return False, {}
     offsets: list[tuple[int, int, BBox | None]] = []
     cursor = 0
     for chunk, box in zip(chunks, boxes, strict=True):
         offsets.append((cursor, cursor + len(chunk), box))
         cursor += len(chunk)
     pointer = 0
+    block_styles: dict[int, tuple[float, bool, bool]] = {}
     for index, block in enumerate(blocks):
         target = squash(_block_text(block))
         if not target:
@@ -159,7 +170,157 @@ def _assign_bboxes(
             y1=max(box.y1 for box in matched),
         )
         blocks[index] = block.model_copy(update={"bbox": union})
-    return False
+        # 记下这个块匹配到的字号/字重，供标题层级推断用。
+        block_styles[index] = _merged_style(
+            [style for (cs, ce, _), style in zip(offsets, styles, strict=True)
+             if ce > start and cs < end]
+        )
+    return False, block_styles
+
+
+def _apply_heading_levels(
+    results: list[PageResult],
+    pending: list[tuple[int, list[ContentBlock], dict[int, tuple[float, bool, bool]]]],
+    items_by_page: dict[int, list[Any]],
+) -> None:
+    """推断标题层级，回填 `heading_level` 与 `content_origin`。
+
+    **层级是文档级的**——同一份文档里「第 3 章」在第 2 页和第 40 页是同
+    一级，所以要等所有页都处理完再统一推断。
+
+    **标题候选直接从定位文本流取**，不从块取。原因：上游布局模型会把
+    标题与相邻正文**合并成一个 Markdown 段落**（实测：13pt 的
+    `Subsection 1.1.1` 被并进正文段落，表现为 `**Subsection 1.1.1**`），
+    此时块级信息已经丢了标题的存在。定位文本项是行级的，字号与字重
+    都准——这才是可靠来源。
+
+    判定（抄 Docling 的视觉样式阶段）：字号大于正文 + 行短 → 标题候选。
+    层级按字号定（字号越大层级越高），编号标记优先。
+    """
+    all_sizes: list[tuple[float, int]] = [
+        (
+            float(getattr(item, "font_size", 0.0) or 0.0),
+            len(str(getattr(item, "text", "") or "")),
+        )
+        for items in items_by_page.values()
+        for item in items
+        if float(getattr(item, "font_size", 0.0) or 0.0) > 0
+    ]
+    if not all_sizes:
+        return
+    body_size = _mode_size(all_sizes)
+
+    # 逐页收集标题候选 item
+    candidates: list[tuple[int, str, float, bool, bool]] = []
+    for page_index, _blocks, _styles in pending:
+        for item in items_by_page.get(page_index, []):
+            text = squash(str(getattr(item, "text", "") or ""))
+            if not text:
+                continue
+            size = float(getattr(item, "font_size", 0.0) or 0.0)
+            if not is_heading_candidate(text, size, body_size):
+                continue
+            candidates.append(
+                (
+                    page_index,
+                    text,
+                    size,
+                    bool(getattr(item, "is_bold", False)),
+                    bool(getattr(item, "is_italic", False)),
+                )
+            )
+
+    if not candidates:
+        return
+
+    levels = infer_heading_levels(
+        [(text, size, bold, italic) for _, text, size, bold, italic in candidates]
+    )
+    # 按页归组，匹配到块
+    by_page: dict[int, list[ContentBlock]] = {
+        page_index: blocks for page_index, blocks, _ in pending
+    }
+    changed: dict[int, list[ContentBlock]] = {}
+    # 页级标题清单：块级装不下时（标题与正文合并成一个块），这里仍能查到。
+    page_headings: dict[int, list[dict[str, object]]] = {}
+    for position, (page_index, text, size, _bold, _italic) in enumerate(candidates):
+        level = levels.get(position)
+        if level is None:
+            continue
+        page_headings.setdefault(page_index, []).append(
+            {"text": text, "level": level, "fontSize": round(size, 2)}
+        )
+        blocks = by_page[page_index]
+        target = squash(text)
+        for block_index, block in enumerate(blocks):
+            if getattr(block, "type", "") != "text":
+                continue
+            block_text = squash(_block_text(block))
+            if block_text != target:
+                # 块里还混着别的内容——上游把标题与正文并进了一个块。
+                # 标整块为 title 会让「过滤导航区」的逻辑误判，把正文也滤掉。
+                continue
+            # items 的判定更可靠（行级、字号准），覆盖 Markdown 的 `#` 数量
+            blocks[block_index] = block.model_copy(
+                update={"heading_level": level, "content_origin": "title"}
+            )
+            changed[page_index] = blocks
+            break
+    for page_index, blocks in changed.items():
+        results[page_index] = replace(results[page_index], blocks=tuple(blocks))
+    if page_headings:
+        # 挂到第 0 页的 extra——路由会把页级 extra 合并到文档级。
+        payload = {
+            str(page): headings for page, headings in sorted(page_headings.items())
+        }
+        results[0] = replace(
+            results[0],
+            extra={**results[0].extra, "pumice__pdf__headings": payload},
+        )
+
+
+def _mode_size(sizes: list[tuple[float, int]]) -> float:
+    """正文字号：按**字符量**加权后占比最高的字号。
+
+    不能按项数取众数——文档里标题多正文少时（或每个字号只出现一次时）
+    众数会退化成任意选取，正文反而被当成小字。按字符量加权：正文段落
+    字符多，标题字符少，加权后正文字号自然占多数。
+    """
+    if not sizes:
+        return 0.0
+    weights: dict[int, float] = {}
+    totals: dict[int, list[float]] = {}
+    for size, chars in sizes:
+        key = round(size / SIZE_TOLERANCE) if size > 0 else 0
+        weights[key] = weights.get(key, 0.0) + max(1, chars)
+        totals.setdefault(key, []).append(size)
+    best_key = max(weights, key=lambda key: weights[key])
+    members = totals[best_key]
+    return sum(members) / len(members)
+
+
+def _item_style(item: Any) -> tuple[float, bool, bool]:
+    """取定位文本项的字号与字重。"""
+    try:
+        size = float(getattr(item, "font_size", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        size = 0.0
+    return (size, bool(getattr(item, "is_bold", False)), bool(getattr(item, "is_italic", False)))
+
+
+def _merged_style(styles: list[tuple[float, bool, bool]]) -> tuple[float, bool, bool]:
+    """合并多个文本项的样式：取中位字号，字重取「有粗体就有」。
+
+    取中位而不是最大——标题行里偶尔混进的降数字号（脚注引用）不该拉低
+    标题的层级。
+    """
+    if not styles:
+        return (0.0, False, False)
+    sizes = sorted(s for s, _, _ in styles if s > 0)
+    size = sizes[len(sizes) // 2] if sizes else 0.0
+    bold = any(b for _, b, _ in styles)
+    italic = all(i for _, _, i in styles) if styles else False
+    return (size, bold, italic)
 
 
 def _line_blocks_from_items(items: list[Any], page_number: int) -> tuple[TextBlock, ...]:
@@ -255,6 +416,8 @@ def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
 
     results: list[PageResult] = []
     ocr_reasons = _ocr_reason_meta(extraction)
+    # 待推断标题层级的页：(results 下标, 块列表, 块样式)
+    pending: list[tuple[int, list[ContentBlock], dict[int, tuple[float, bool, bool]]]] = []
     for page in extraction.pages:
         number = int(page.page)
         if targets is not None and number not in targets:
@@ -283,9 +446,10 @@ def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
             continue
 
         blocks: list[ContentBlock] = list(parse_markdown_blocks(markdown, number))
-        skipped = _assign_bboxes(blocks, items, dims_by_page.get(number))
+        skipped, block_styles = _assign_bboxes(blocks, items, dims_by_page.get(number))
         if skipped:
             warnings.append(f"bbox_skipped_rotated:{number}")
+        pending.append((len(results), blocks, block_styles))
         results.append(
             PageResult(
                 page_number=number,
@@ -294,6 +458,8 @@ def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
                 warnings=tuple(warnings),
             )
         )
+
+    _apply_heading_levels(results, pending, items_by_page)
 
     meta = {
         "pages": extraction.pages_with_tables,
@@ -304,7 +470,9 @@ def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
     if ocr_reasons:
         extra[_OCR_REASONS_KEY] = ocr_reasons
     if results:
-        results[0] = replace(results[0], extra=extra)
+        # 合并而不是覆盖——标题清单在 _apply_heading_levels 里已挂进第 0 页。
+        merged = {**results[0].extra, **extra}
+        results[0] = replace(results[0], extra=merged)
     return results
 
 

@@ -63,13 +63,18 @@ def table_from_markdown(lines: list[str]) -> TableBlock | None:
 
 
 def parse_markdown_blocks(markdown: str, page_number: int) -> list[TextBlock | TableBlock]:
-    """Markdown -> Pumice 块。保留顺序，段落内保留换行。"""
+    """Markdown -> Pumice 块。保留顺序，段落内保留换行。
+
+    **标题层级直接来自 Markdown 的 `#` 标记**——pdf-inspector 的 Markdown
+    是布局模型的判定结果（它认得标题并加上 `#`），比从字号反推可靠得多。
+    字号推断只作为 Markdown 没给标记时的兜底（见 `headings` 模块）。
+    """
     lines = markdown.splitlines()
     blocks: list[TextBlock | TableBlock] = []
     paragraph: list[str] = []
     offset = 0
 
-    def flush() -> None:
+    def flush(origin: str = "body", heading_level: int | None = None) -> None:
         nonlocal paragraph, offset
         text = "\n".join(line for line in paragraph if line.strip()).strip()
         paragraph = []
@@ -83,6 +88,8 @@ def parse_markdown_blocks(markdown: str, page_number: int) -> list[TextBlock | T
                 char_start=offset,
                 char_end=offset + utf16_len(text),
                 char_basis="utf16",
+                content_origin=origin,  # type: ignore[arg-type]
+                heading_level=heading_level,
             )
         )
         offset += utf16_len(text) + 1
@@ -113,13 +120,21 @@ def parse_markdown_blocks(markdown: str, page_number: int) -> list[TextBlock | T
                 continue
             paragraph.extend(table_lines)
             continue
-        if _HEADING.match(line):
+        heading = _HEADING.match(line)
+        if heading:
             flush()
+            level = len(heading.group(0).strip())
             paragraph.append(_HEADING.sub("", line).strip())
-            flush()
+            flush(origin="title", heading_level=level)
             index += 1
             continue
-        paragraph.append(_LIST.sub("", line).strip())
+        if _LIST.match(line):
+            flush()
+            paragraph.append(_LIST.sub("", line).strip())
+            flush(origin="list")
+            index += 1
+            continue
+        paragraph.append(line.strip())
         index += 1
     flush()
     return blocks
