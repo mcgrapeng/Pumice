@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     lease_expires_at REAL,
     created_at REAL NOT NULL,
     started_at REAL,
-    finished_at REAL
+    finished_at REAL,
+    retain_source INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_idempotency
     ON tasks (tenant_id, endpoint, idempotency_key)
@@ -65,7 +66,7 @@ _COLUMNS = (
     "task_id, tenant_id, request_id, endpoint, status, plugin, format, file_name, "
     "input_path, input_bytes, param_fingerprint, idempotency_key, result_inline, "
     "result_ref, error_code, error_message, warnings, lease_owner, lease_expires_at, "
-    "created_at, started_at, finished_at"
+    "created_at, started_at, finished_at, retain_source"
 )
 
 
@@ -101,6 +102,7 @@ class Task:
     created_at: float = 0.0
     started_at: float | None = None
     finished_at: float | None = None
+    retain_source: bool = False
 
     @property
     def terminal(self) -> bool:
@@ -146,6 +148,22 @@ class TaskQueue(Protocol):
         ...
 
 
+def _migrate(conn: sqlite3.Connection) -> None:
+    """补齐新版本新增的列。
+
+    `_SCHEMA` 用 `CREATE TABLE IF NOT EXISTS`——已经存在的表不会因为改了
+    声明就加上新列。升级部署时旧库还在，缺列会让 INSERT 直接报错。
+
+    SQLite 的 `ALTER TABLE ADD COLUMN` 不支持 `IF NOT EXISTS`，所以先查
+    `PRAGMA table_info` 再决定要不要加。加列必须是幂等的——每次启动都跑。
+    """
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(tasks)")}
+    if "retain_source" not in columns:
+        conn.execute(
+            "ALTER TABLE tasks ADD COLUMN retain_source INTEGER NOT NULL DEFAULT 0"
+        )
+
+
 class DbTaskQueue:
     """SQLite 实现。零外部依赖，任务状态跨进程共享。"""
 
@@ -155,6 +173,7 @@ class DbTaskQueue:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+            _migrate(conn)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=30.0, isolation_level=None)
@@ -167,7 +186,7 @@ class DbTaskQueue:
         try:
             with self._connect() as conn:
                 conn.execute(
-                    f"INSERT INTO tasks ({_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    f"INSERT INTO tasks ({_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     _row_values(task),
                 )
         except sqlite3.IntegrityError:
@@ -352,6 +371,7 @@ def _row_values(task: Task) -> tuple[Any, ...]:
         task.created_at,
         task.started_at,
         task.finished_at,
+        1 if task.retain_source else 0,
     )
 
 
@@ -379,4 +399,5 @@ def _to_task(row: sqlite3.Row) -> Task:
         created_at=float(row["created_at"]),
         started_at=row["started_at"],
         finished_at=row["finished_at"],
+        retain_source=bool(row["retain_source"]),
     )

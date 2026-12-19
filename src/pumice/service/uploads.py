@@ -39,6 +39,7 @@ class Upload:
     data: bytes
     plugin: str
     format: str
+    retain_source: bool = False
 
 
 async def read_upload(request: Request, settings: Settings) -> Upload:
@@ -64,7 +65,8 @@ async def _from_multipart(request: Request, settings: Settings) -> Upload:
         raise ApiError(413, "too_large", f"上传内容超过 {settings.max_upload_bytes} 字节上限")
     data = await upload.read()
     plugin_hint = str(form.get("plugin") or "").strip() or None
-    return _build(upload.filename or "upload", data, plugin_hint)
+    retain_source = _truthy(form.get("retainSource"))
+    return _build(upload.filename or "upload", data, plugin_hint, retain_source)
 
 
 async def _from_json(request: Request, settings: Settings) -> Upload:
@@ -83,7 +85,18 @@ async def _from_json(request: Request, settings: Settings) -> Upload:
         raise ApiError(422, "invalid_request", "contentBase64 不是合法的 base64") from None
     if len(data) > settings.max_upload_bytes:
         raise ApiError(413, "too_large", f"上传内容超过 {settings.max_upload_bytes} 字节上限")
-    return _build(payload.fileName, data, payload.plugin)
+    return _build(
+        payload.fileName, data, payload.plugin, payload.retainSource
+    )
+
+
+def _truthy(value: object) -> bool:
+    """表单里的布尔值。浏览器表单只送字符串，所以 `"true"` / `"1"` 都算真。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return False
 
 
 def _fields(exc: Exception) -> str:
@@ -96,7 +109,12 @@ def _fields(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}"[:200]
 
 
-def _build(file_name: str, data: bytes, plugin_hint: str | None) -> Upload:
+def _build(
+    file_name: str,
+    data: bytes,
+    plugin_hint: str | None,
+    retain_source: bool = False,
+) -> Upload:
     """定格式、定引擎链。
 
     `plugin` 是链锁定：指定了就只走那一个引擎；不指定走整条降级链，由路由
@@ -114,7 +132,19 @@ def _build(file_name: str, data: bytes, plugin_hint: str | None) -> Upload:
             raise ApiError(415, "unsupported", f"插件 {plugin_hint!r} 不支持 {format_id}")
         if not available(plugin):
             raise ApiError(415, "unsupported", f"插件 {plugin_hint!r} 的依赖尚未就绪")
-        return Upload(file_name=file_name, data=data, plugin=plugin_hint, format=format_id)
+        return Upload(
+            file_name=file_name,
+            data=data,
+            plugin=plugin_hint,
+            format=format_id,
+            retain_source=retain_source,
+        )
     if not format_available(format_id):
         raise ApiError(415, "unsupported", f"没有可用引擎处理 {format_id}")
-    return Upload(file_name=file_name, data=data, plugin="", format=format_id)
+    return Upload(
+        file_name=file_name,
+        data=data,
+        plugin="",
+        format=format_id,
+        retain_source=retain_source,
+    )

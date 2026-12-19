@@ -69,6 +69,7 @@ class JsonParseRequest(BaseModel):
     plugin: str | None = None
     fileName: str = "upload"
     contentBase64: str
+    retainSource: bool = False
 
 
 class ErrorResponse(BaseModel):

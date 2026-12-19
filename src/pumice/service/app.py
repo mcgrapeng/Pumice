@@ -51,7 +51,7 @@ from pumice.queue import (
 )
 from pumice.schema import SCHEMA_VERSION
 from pumice.service.uploads import Upload, read_upload
-from pumice.storage import ObjectStore, build_store, result_key
+from pumice.storage import ObjectStore, build_store, result_key, source_key
 from pumice.worker import Worker
 
 router = APIRouter()
@@ -207,6 +207,48 @@ async def get_result(job_id: str, request: Request) -> JobResponse:
     return JobResponse.model_validate(body)
 
 
+@router.get("/v1/jobs/{job_id}/source")
+async def get_source(job_id: str, request: Request) -> Response:
+    """取回原始文档。
+
+    给「解析结果 ↔ 原文对照」的界面用：前端用 pdf.js 渲染原文档，把
+    解析出的块 bbox（0..1 归一化）叠上去——坐标是 PDF 原生坐标，与
+    归一化 bbox 精确对齐，不用服务端出图。
+
+    原文默认不留存（ADR-012 决策 3：原始文档是客户最敏感的数据）。
+    只有请求时带 `retainSource=true` 的任务才有这个端点的内容。
+    """
+    runtime = _runtime(request)
+    identity = await _authenticate(request, runtime)
+    task = _owned_task(runtime, identity, job_id)
+    if not task.retain_source:
+        raise ApiError(404, "source_not_retained", "该任务未请求保留原始文档")
+    key = source_key(task.tenant_id, task.task_id)
+    try:
+        payload = runtime.store.get(key)
+    except (FileNotFoundError, KeyError):
+        raise ApiError(410, "source_expired", "原始文档已过保留期并被回收") from None
+    return Response(
+        content=payload,
+        media_type=_source_media_type(task.format),
+        headers={
+            # 原文按原始文件名下载，但文件名由服务端拼装（防头注入）。
+            "Content-Disposition": f'attachment; filename="{_safe_name(task.file_name)}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+def _source_media_type(format_id: str) -> str:
+    """按格式给 MIME。查不到就退到二进制流——不让前端因 MIME 猜错而解析失败。"""
+    from pumice.plugins.formats import FORMAT_BY_ID
+
+    spec = FORMAT_BY_ID.get(format_id)
+    if spec and spec.mime_types:
+        return spec.mime_types[0]
+    return "application/octet-stream"
+
+
 @router.get("/v1/health", response_model=HealthResponse)
 async def health(request: Request) -> HealthResponse:
     runtime = _runtime(request)
@@ -306,6 +348,7 @@ def _submit(
         param_fingerprint=fingerprint,
         idempotency_key=idempotency_key,
         created_at=time.time(),
+        retain_source=upload.retain_source,
     )
     task_dir = settings.work_dir / quote(identity.tenant_id, safe="") / task_id
     task_dir.mkdir(parents=True, exist_ok=True)

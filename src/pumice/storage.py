@@ -32,6 +32,15 @@ def result_key(tenant_id: str, task_id: str) -> str:
     return f"results/{quote(tenant_id, safe='')}/{task_id}.json"
 
 
+def source_key(tenant_id: str, task_id: str) -> str:
+    """原始文档的 key。与结果分前缀存（ADR-012 决策 3）。
+
+    原始文档是客户最敏感的数据，默认不留存——只有请求方显式要
+    `retainSource` 时才落这个前缀，且保留期与结果一致。
+    """
+    return f"inputs/{quote(tenant_id, safe='')}/{task_id}"
+
+
 def safe_key(key: str) -> str:
     """把 key 收敛到安全形状：拒绝穿越，段内特殊字符做百分号编码。
 

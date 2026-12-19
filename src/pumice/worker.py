@@ -44,7 +44,7 @@ from pumice.quality import (
 )
 from pumice.queue import Task, TaskQueue
 from pumice.schema import ParsedFile
-from pumice.storage import ObjectStore
+from pumice.storage import ObjectStore, source_key
 
 logger = logging.getLogger("pumice.worker")
 
@@ -272,7 +272,46 @@ class Worker:
         ).set(self._degraded / self._total)
 
     def _cleanup(self, task: Task) -> None:
+        """清掉工作目录里的临时文件。
+
+        原文默认不留存——它是客户最敏感的数据，解析完就该删（ADR-012
+        决策 3）。只有请求方显式要 `retainSource` 时，才在删之前把它
+        落到对象存储的 `inputs/` 前缀，由回收器按保留期清理。
+        """
+        if task.retain_source:
+            self._retain_source(task)
         shutil.rmtree(Path(task.input_path).parent, ignore_errors=True)
+
+    def _retain_source(self, task: Task) -> None:
+        """把原始文档存进对象存储。
+
+        失败不阻断任务——保留原文是附加能力，不是解析的前置条件。存
+        不进去就当没保留过，不该让已经解析成功的结果变成失败。
+        """
+        try:
+            data = Path(task.input_path).read_bytes()
+        except OSError:
+            logger.warning(
+                "source.retain_failed",
+                extra={"task_id": task.task_id, "reason": "unreadable"},
+            )
+            return
+        try:
+            self.store.put(source_key(task.tenant_id, task.task_id), data)
+        except OSError:
+            logger.warning(
+                "source.retain_failed",
+                extra={"task_id": task.task_id, "reason": "store_unavailable"},
+            )
+            return
+        logger.info(
+            "source.retained",
+            extra={
+                "task_id": task.task_id,
+                "tenant_id": task.tenant_id,
+                "bytes": len(data),
+            },
+        )
 
 
 def _engine_label(task: Task, result: ParsedFile) -> str:
