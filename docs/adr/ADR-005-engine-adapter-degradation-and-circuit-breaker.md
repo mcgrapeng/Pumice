@@ -75,7 +75,9 @@
 
 链条与判定细则（本 ADR 的交付物）：
 
-- **路由顺序**：文本层（`pdf-inspector` / pypdf 探测，干净 born-digital 直接抽文本并产简单表 HTML）→ 复杂表/版面专用 TSR（当前不引入 Docling/TableFormer，待基准证明必要后单独评估）→ OCR（Tesseract/PaddleOCR CPU 插槽）→ VLM（0.9B 级可选插件，`requires_gpu` 声明）→ 格式原生纯文本（NFR-AVL-3 兜底）。Office 一律结构直读为第一跳，渲染识别只作显式降级并打 `degraded`（04 §七、NFR-EXT-5 与 ADR-002 的 Office 约束）。Docling 已由用户决定不引入。
+- **路由顺序**：**MinerU 服务（首选）** → 文本层（`pdf-inspector` / pypdf 探测，干净 born-digital 直接抽文本并产简单表 HTML）→ 复杂表/版面专用 TSR（当前不引入 Docling/TableFormer，待基准证明必要后单独评估）→ OCR（Tesseract；中文场景可点名启用 RapidOCR）→ 格式原生纯文本（NFR-AVL-3 兜底）。Office 一律结构直读为第一跳，渲染识别只作显式降级并打 `degraded`（04 §七、NFR-EXT-5 与 ADR-002 的 Office 约束）。Docling 已由用户决定不引入。
+  - **MinerU 排在首位不是精度偏好，是行业共识**（2026-12-19 复核上游一手实现）：Docling（IBM，MIT）的标准 PDF 管线**总是**先跑版面分析模型（DocLayNet）与表格模型（TableFormer），OCR 才按需（`pdf_aware_layout_regions` 只 OCR 图片区域、跳过纯文本区）；MinerU 的 `hybrid-engine` 后端是 layout + table + OCR 一体、每页都过；Unstructured 的 `auto` 策略按文档字符数在 fast/hi_res 间选，但两档**都做版面分析**；Marker 同理。**没有一家在「文本层够」时跳过结构分析**——因为裸文本提取会丢多栏阅读顺序、表格结构、图片与标题的归属、页眉页脚与正文的区分。file-parser-api 的「PDF-only-MinerU 硬规则」与这个共识一致。
+  - 因此本 ADR 原先「文本层 → TSR → OCR → VLM」的顺序在 PDF 上被 MinerU 前置取代；**本地文本层与 OCR 保留为 MinerU 不可用时的兜底**（客户没部署 MinerU、或服务熔断时仍能出结果），这正是 Pumice 相对 file-parser-api 的增量：file-parser-api 的 PDF 无任何降级路径，MinerU 挂了整份 PDF 无兜底。
 - **判定粒度**：按页判定难度与升档；同一文件不同页允许不同 `engine_id`；整文件级只保留两件事——引擎整体故障后的熔断切换，与格式原生兜底。
 - **熔断**：维度 = 引擎 × 格式；连续 N 次失败打开、半开探测恢复（NFR-AVL-4）；状态计入 NFR-OBS-4 指标；打开期间该引擎×格式从能力池剔除，路由直接跳到下一档。
 - **出口断言**：四件套（NFR-AVL-7）任一不过则降级或标记失败；错误四分类（NFR-AVL-8）在适配层统一映射，禁止 HTTP 200 + 空 body 表达失败；掐杀含解析库 enrichment 阶段（NFR-AVL-9，docling `document_timeout` 不覆盖 enrichment 的教训）。

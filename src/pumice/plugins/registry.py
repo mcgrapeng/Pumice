@@ -22,7 +22,6 @@ from pathlib import Path
 from pumice.admission import AdmissionError, admit_plugin, load_whitelist
 from pumice.errors import ParseError
 from pumice.external_service import admit_external_service_plugin
-from pumice.gpu import admit_gpu_plugin
 from pumice.plugins.base import PluginSpec
 from pumice.plugins.formats import FORMAT_BY_ID
 
@@ -38,7 +37,6 @@ BUILTIN_MODULES = (
     "pumice.plugins.office_xlsx",
     "pumice.plugins.mhtml",
     "pumice.plugins.soffice",
-    "pumice.plugins.gpu_ocr",
     "pumice.plugins.rapidocr",
     "pumice.plugins.mineru",
 )
@@ -101,9 +99,7 @@ def _apply_admission() -> None:
     for name, spec in CANDIDATES.items():
         try:
             admit_plugin(spec, whitelist)
-            if spec.requires_gpu:
-                admit_gpu_plugin(spec, whitelist)
-            if spec.local_service:
+            if spec.local_service or spec.requires_gpu:
                 admit_external_service_plugin(spec, whitelist)
         except AdmissionError as exc:
             REJECTED[name] = str(exc)

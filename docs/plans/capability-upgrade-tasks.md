@@ -11,16 +11,32 @@
 - **UG-06–UG-08**：`office.py` 已拆为 `office_common/docx/pptx/xlsx`；DOCX 直读标题/列表元数据、合并表 `gridSpan`/`vMerge`/嵌套表、脚注尾注/批注/页眉页脚/超链接/图片；PPTX 直读 group 坐标、阅读顺序、合并表、notes/comments/hidden/chart/SmartArt/OLE/图片/超链接。
 - **UG-09–UG-10**：XLSX 已切 `python-calamine` 快路径（合并区/隐藏 sheet/工作簿属性/单元格预算），并用 raw XML 精细层读取公式/批注/超链接/数字格式/定义名称/数据验证/条件格式/图表缓存。
 - **UG-12**：已建自造 gold corpus（`src/pumice/bench/corpus.py`，10 份样本，许可干净可再分发）与分格式指标（`src/pumice/bench/runner.py`）；`pumice-bench run --gate --thresholds bench/thresholds.json` 已进 CI 门禁。
-- **UG-13**：RapidOCR 可选 CPU OCR 插件（`src/pumice/plugins/rapidocr.py`），走许可例外通道，默认不进默认镜像。
-- **UG-14（架构底座）**：GPU 准入闸门（`src/pumice/gpu.py`）+ 外部 OCR 服务插件形态（`src/pumice/plugins/gpu_ocr.py`）。
-- **UG-16（本轮新增）**：**MinerU 插件**（`src/pumice/plugins/mineru.py`）——复用客户既有 MinerU 部署做 PDF 版面分析与表格识别。Pumice 侧只发 HTTP（`httpx`），不 import 任何服务端库，服务端闭包里的 AGPL（PyMuPDF）整个留在服务端，不传染到私有化镜像。已对真实 MinerU 3.2.3 实例联调通过。
+- **UG-13**：RapidOCR 可选 CPU OCR 插件（`src/pumice/plugins/rapidocr.py`），走许可例外通道，默认不进默认镜像；仅中文场景客户点名启用。
+- **UG-14**：GPU OCR 自建**已按用户决定删除**（客户已有 MinerU 服务，自建是重复投资）。GPU 插件位保留在契约里（ADR-002 要求 `requires_gpu` 元数据），准入三道闸实现于 `src/pumice/external_service.py`，将来确有必要时按同一形态重建。
+- **UG-16（本轮新增）**：**MinerU 插件**（`src/pumice/plugins/mineru.py`）——复用客户既有 MinerU 部署做 PDF 版面分析与表格识别。Pumice 侧只发 HTTP（`httpx`），不 import 任何服务端库，服务端闭包里的 AGPL（PyMuPDF）整个留在服务端，不传染到私有化镜像。已对真实 MinerU 3.2.3 实例联调通过。**MinerU 是 PDF 第一档的同档首选**（不是独立降级档）——见下方「PDF 路由顺序」一节。
 - **UG-15（部分）**：ZIP/XML 实体/深度/单部件预算/表格网格上限与 XLSX 声明维度限制已接入，并有回归测试。
+
+### PDF 路由顺序（2026-12-19 按上游一手实现复核后调整）
+
+**MinerU 与本地文本层同档，MinerU 在前。** 这不是精度偏好，是行业共识——复核了上游一手实现：
+
+| 方案 | PDF 处理方式 | 「文本层够」时 |
+|---|---|---|
+| **Docling**（IBM，MIT，10k+ stars） | 标准 PDF 管线**总是**先跑版面模型（DocLayNet）与表格模型（TableFormer），OCR 才按需（`pdf_aware_layout_regions` 只 OCR 图片区域、跳过纯文本区） | **仍然跑版面分析** |
+| **MinerU** | `hybrid-engine` 后端 = layout + table + OCR 一体，每页都过 | **仍然全跑** |
+| **Unstructured** | `auto` 策略按文档字符数在 fast/hi_res 间选 | 两档**都做版面分析** |
+| **Marker** | 同上 | 同上 |
+| **file-parser-api** | PDF-only-MinerU 硬规则，零降级路径 | **全跑** |
+
+**没有一家在「文本层够」时跳过结构分析**——裸文本提取会丢多栏阅读顺序、表格结构、图片与标题的归属、页眉页脚与正文的区分。原先 Pumice 的「文本层 → OCR → MinerU」顺序与这个共识不符，已改。
+
+**同档而非独立档的技术原因**：路由器只把「第 1 档及以后」标为 `degraded`。同档意味着 MinerU 没部署时静默落到 `pdf-inspector`（能力等价，不算降级）；真正升到 OCR 档才标 `degraded`。file-parser-api 的 PDF 无任何降级路径、MinerU 挂了整份 PDF 无兜底——那正是 Pumice 要保留的增量。
 
 尚未推进/待裁决：
 
 - **UG-11 Docling/TableFormer**：**已决定不引入**（包括默认栈与可选插件均不新增 Docling 依赖）；不再作为待裁决阻塞项。复杂 PDF 表格后续先由现有 `pdf-inspector` + 基准评测驱动，确需 TSR 时只评估无 Docling 依赖的专用方案。
-- **UG-14 服务端产物**：GPU OCR 的服务端镜像与权重预置脚本尚未产出（需联网机制作离线产物）；最低显存要求官方文档未给出。
-- **GPU OCR 自建 vs 复用 MinerU**：MinerU 已在客户生产环境运行且精度足够时，UG-14 的自建 GPU OCR 服务是重复投资；当前把两者都留作可选档，优先级由客户决定。
+- **GPU OCR 自建**：已删除。客户已有 MinerU 服务在跑，自建是重复投资；若将来需要，GPU 插件位与准入闸门都还在。
+- **Office 格式走不走 MinerU**：file-parser-api 对 DOC/DOCX 走 MinerU（但已知无边框表格会被识别成散列文本），对 PPTX/PPTX/XLSX 明确走本地直读（实测视觉重识别会破坏表格语义）。用户已决定 Office 不走 MinerU，Pumice 侧维持结构直读。
 
 ## 任务总表
 
@@ -38,8 +54,8 @@
 | UG-10 | P1 | XLSX 精细层：公式/批注/数字格式/defined names/数据验证/条件格式/超链接/图表 | UG-09 | `office_xlsx.py` + raw XML helper | 是（先做 raw XML，避免 openpyxl 幽灵宽） |
 | UG-11 | P1 | **不引入 Docling / TableFormer**（原候选方案已否决） | 用户决定 | 不新增依赖、不新增插件 | 否（已否决） |
 | UG-12 | P1 | 基准语料与评测门禁 | 无（可先建最小集） | `src/pumice/bench/`、`bench/thresholds.json`、`tests/test_bench.py` | 是（已落地） |
-| UG-13 | P2 | RapidOCR 可选 CPU OCR 插件 | 依赖许可 closure（`requests`/`certifi`）与模型预置 | 新 OCR 插件、权重目录、离线开关 | 是（已落地，走 exception 通道） |
-| UG-14 | P2 | PaddleOCR-VL / Unlimited-OCR GPU 可选插件 | GPU 镜像层、权重预置、许可清单 | 独立插件包/镜像层 | 部分（准入闸门与插件形态已落地，服务端镜像与权重预置未产出） |
+| UG-13 | P2 | RapidOCR 可选 CPU OCR 插件 | 依赖许可 closure（`requests`/`certifi`）与模型预置 | 新 OCR 插件、权重目录、离线开关 | 是（已落地，走 exception 通道；仅中文场景点名启用） |
+| UG-14 | P2 | PaddleOCR-VL / Unlimited-OCR GPU 可选插件 | GPU 镜像层、权重预置、许可清单 | 独立插件包/镜像层 | 否（**已决定删除**：客户已有 MinerU 服务，自建是重复投资；GPU 插件位保留在契约里） |
 | UG-16 | P1 | **MinerU 插件：复用客户既有 MinerU 部署** | 客户侧 MinerU 实例可达 | `src/pumice/plugins/mineru.py` | 是（已落地并对真实实例联调） |
 | UG-15 | P2 | 工程防护对照：借用 kensaku 的预算/截断/回退模式补安全测试 | 无 | ZIP/XML/页数/资源预算测试；`tests/` | 是 |
 
@@ -236,12 +252,7 @@
 
 ### UG-14 PaddleOCR-VL / Unlimited-OCR GPU 可选插件
 
-**架构底座已落地（2026-12-19）**：GPU 路径的准入闸门与插件形态。
-
-- **`src/pumice/gpu.py`**：`requires_gpu` 此前只是声明字段、没有任何行为。现在有三道闸——全局开关 `PUMICE_ENABLE_GPU`、点名 `PUMICE_GPU_PLUGINS`、架构闸 `PUMICE_ALLOW_GPU_ARM64`（arm64 默认关，ADR-008 明确要求）。没有可见 GPU 的机器在加载期就拒载，不留到请求期才发现。
-- **`src/pumice/plugins/gpu_ocr.py`**：GPU OCR 走「独立常驻服务 + Pumice 侧 HTTP 客户端」形态。**这是被 NFR-LIM-11 逼出来的**：解析进程内存上限 2 GB，而 GPU OCR 权重本身 1.92 GB（PaddleOCR-VL）至 6.69 GB（Unlimited-OCR），加 KV cache 与 CUDA 运行时缓冲远超该上限。所以 GPU OCR 不能像 Tesseract 那样在插件里 import 引擎，必须跑成独立常驻服务——Pumice 镜像因此不需要 CUDA 与 torch。插件只依赖 `httpx`（已在默认依赖里）。
-- **本机 IPC 不算出网**：`PluginSpec.local_service` 单独声明本机服务，与 `egress`（出网外呼）分开。气隙模式允许连本机服务，仍拒绝任何出网。
-- **服务协议**：OpenAI 兼容的 `/v1/chat/completions`——PaddleOCR-VL 官方 `paddleocr genai_server --backend vllm` 与 Unlimited-OCR 的 SGLang server 都是这个形状，插件因而能对接任意一个。
+**已决定删除（2026-12-19）**。删除前的调研与取舍记录如下，保留供将来需要时重建：
 
 **方案取舍（已核实一手事实）**：
 
@@ -253,9 +264,9 @@
 | 离线交付 | 官方已提供 `-offline` 镜像（约 10 GB）与 `docker save/load` 手册 | 需自行拼装 20+ 个 CUDA 13 预编译包 |
 | 架构 | `paddlepaddle-gpu` 只有 x86_64 wheel | aarch64 wheel 可用性未核实 |
 
-**结论：优先 PaddleOCR-VL**——许可链更干净、权重小 3.2 倍、官方已给离线交付流程。Unlimited-OCR 的 SR-SWA 无限视野在百页级长文档上有独特价值，保留为「客户点名 + 接受 AGPL 例外通道」时的备选。
+**删除理由**：客户环境已有 MinerU 服务在跑（PDF 深度解析能力已含 OCR），自建 GPU OCR 服务是重复投资，且要额外交付服务端镜像（~10 GB）与权重预置脚本。
 
-**未做**：GPU 插件的服务端镜像与权重预置脚本尚未产出（需联网机制作离线产物）；最低显存要求**官方文档未给出**（PaddleOCR-VL 只说「32 GB V100 验证过」，Unlimited-OCR 只说 A800-80GB 验证机）；`nvidia-*-cu13` wheel 内许可文本未核。
+**保留的部分**：`PluginSpec.requires_gpu` 字段（ADR-002 契约要求）+ 准入三道闸（`src/pumice/external_service.py`）。将来若需要重建，形态不变：GPU OCR 不能跑在解析进程里（NFR-LIM-11 的 2 GB 上限 vs 权重 1.92–6.69 GB），必须是「独立常驻服务 + Pumice 侧 HTTP 客户端」。
 
 ### UG-16 MinerU 插件：复用客户既有部署
 
@@ -271,9 +282,9 @@
 - **踩过的三个坑**（都是实测出来的，不是推测）：① `middle_json` 在 `results[文件stem]` 里而不在顶层；② 文本在 `lines[].spans[].content` 里，块本身没有 `text` 字段；③ 这个版本没有独立的 `table_blocks`——表格混在 `preproc_blocks` 里靠 `type == "table"` 认。
 - **内存防护（NFR-LIM-11）**：`middle_json` 在千页复杂文档上可达 200 MB+（file-parser-api 实测），`json.loads` 的峰值内存是字符串的 3–5 倍。插件在解析前按字节数卡住，超限就放弃这一页（partial 优于 failure）。
 - **准入**：白名单新增 `external_services` 段登记「插件名 → 提供服务地址的环境变量」，准入规则从白名单读而非代码硬编码。没设 `PUMICE_MINERU_URL` 时插件不加载——否则每次解析都留一条噪音 warning。
-- **降级链位置**：PDF 链的最后一档（`文本层 → OCR → MinerU`）。MinerU 是文档级引擎（一次请求出整份版面结果），路由器是逐页升档模型，两者通过 `ctx.pages` + `page_idx` 对齐。
+- **降级链位置**：PDF 第一档的**同档首选**（`mineru` → `pdf-inspector` → `pdf-text` → `pdftotext`），不是独立降级档。MinerU 是文档级引擎（一次请求出整份版面结果），路由器是逐页升档模型，两者通过 `ctx.pages` + `page_idx` 对齐。同档意味着 MinerU 未部署时静默落到本地文本层，不标 `degraded`。
 
-**未做**：Office 格式也走 MinerU（file-parser-api 已对 DOC/DOCX/PPTX/XLSX 这么做）——Pumice 侧 Office 走结构直读更快更准，暂不需要；但若客户要求对齐 file-parser-api 的行为，可以再开档位。
+**未做**：Office 格式不走 MinerU（**用户 2026-12-19 决定**）。file-parser-api 的做法可作对照：DOC/DOCX 走 MinerU（但其 docstring 记录了已知边界——MinerU 靠视觉判断表格，**无边框表格会被识别成散列文本**，表格项丢失）；PPTX/PPT 明确永远本地（MinerU 输出 80% 是 1–13 字节微碎片，段落结构全失）；XLSX 默认本地（视觉重识别实测破坏表格结构：表头合并列同名、数字粘连进文本列、列整体空置且数值左移一列）。Pumice 侧 Office 一律结构直读，与 file-parser-api 在 PPTX/XLSX 上结论一致，在 DOCX 上更保守（本地直读不丢无边框表格）。
 
 ### UG-15 安全防护与失败模式回归
 

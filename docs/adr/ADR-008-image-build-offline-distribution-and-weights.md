@@ -96,8 +96,8 @@ Pumice 的交付形态是私有化部署的 OCI 镜像，无外网依赖；架�
 - **多架构构建使 CI 成本翻倍**：amd64 与 arm64 各跑一遍完整构建与冒烟，层缓存跨架构不共享时构建时长近似 ×2，且 arm64 段当前只能靠 QEMU/自建 runner，速度更差。
 - **镜像体积膨胀**：L3 权重层进镜像后，参照 docling 系官方镜像 1.95–4.75 GB（07 实测），默认栈 + CJK 字体 + tessdata 的总体积会远高于纯 Python 服务；07 §六 还提醒 registry API 取的是压缩传输体积，`docker load` 后更大。分发带宽与内网拷贝时间都是真实成本。
 - **系统二进制依赖让镜像不是纯 Python**：ghostscript / LibreOffice / tesseract 及语言包走 apt，基础镜像发行版与 apt 源被锁定，安全升级要整层重建；字体清单（含 PDFBox 的 CFF 字体坑）必须长期维护。
-- **arm64 无 GPU wheel 限制 VLM 路径**：`onnxruntime-gpu` 无 aarch64 wheel，olmOCR / PaddleOCR-VL / Surya balanced 依赖 CUDA 而 arm64（Jetson 系除外）无 CUDA——VLM 在 arm64 上只能 CPU 慢路径或禁用，插件必须显式声明 `requires_gpu` 并在 arm64 默认禁用。**已落地（2026-12-19）**：`src/pumice/gpu.py` 实现三道闸——全局开关 `PUMICE_ENABLE_GPU`、点名 `PUMICE_GPU_PLUGINS`、架构闸 `PUMICE_ALLOW_GPU_ARM64`（arm64 默认关）；没有可见 GPU 的机器在加载期就拒载，不留到请求期才发现。
-- **GPU OCR 不能跑在解析子进程里**：NFR-LIM-11 给解析进程 2 GB 内存上限，而 GPU OCR 权重本身 1.92 GB（PaddleOCR-VL）至 6.69 GB（Unlimited-OCR），加 KV cache 与 CUDA 运行时缓冲远超该上限。**已落地（2026-12-19）**：GPU OCR 走「独立常驻服务 + Pumice 侧 HTTP 客户端」形态（`src/pumice/plugins/gpu_ocr.py`），插件不 import GPU 栈，因此 Pumice 镜像不需要 CUDA 与 torch；本机 IPC 用 `local_service` 单独声明，与 `egress`（出网外呼）分开——气隙模式下允许连本机服务，仍然拒绝任何出网。
+- **arm64 无 GPU wheel 限制 VLM 路径**：`onnxruntime-gpu` 无 aarch64 wheel，olmOCR / PaddleOCR-VL / Surya balanced 依赖 CUDA 而 arm64（Jetson 系除外）无 CUDA——VLM 在 arm64 上只能 CPU 慢路径或禁用，插件必须显式声明 `requires_gpu` 并在 arm64 默认禁用。**架构已备好（2026-12-19）**：`PluginSpec.requires_gpu` 字段保留（ADR-002 契约要求），准入三道闸实现于 `src/pumice/external_service.py`——全局开关 `PUMICE_ENABLE_GPU`、白名单 `external_services` 段登记、架构闸 `PUMICE_ALLOW_GPU_ARM64`（arm64 默认关）；没有可见 GPU 的机器在加载期就拒载。
+- **GPU OCR 不自建（2026-12-19 决策）**：NFR-LIM-11 给解析进程 2 GB 内存上限，而 GPU OCR 权重本身 1.92 GB（PaddleOCR-VL）至 6.69 GB（Unlimited-OCR），加 KV cache 与 CUDA 运行时缓冲远超该上限——所以 GPU OCR 无论如何不能跑在解析进程里。最初实现为「独立常驻服务 + Pumice 侧 HTTP 客户端」（`src/pumice/plugins/gpu_ocr.py`），**后按用户决定删除**：客户环境已有 MinerU 服务在跑（PDF 深度解析能力包含 OCR），自建 GPU OCR 服务是重复投资，且要额外交付服务端镜像（~10 GB）与权重预置。GPU 插件位保留在契约里，将来确有需要时按同一形态重建。
 - **留白未消除，本 ADR 的离线承诺在首次交付前属「文档声称」档**：07 §五 未在 arm64 真机做安装与冒烟（PyPI 有 aarch64 wheel ≠ 目标基础镜像可用，还要匹配 glibc ≥ 2.28 与 Python 标签）；07 §六 未做真实气隙实机复现。写进交付承诺之前，这两条必须先在 CI 里补掉。
 
 ### 需要后续处理

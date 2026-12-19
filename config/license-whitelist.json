@@ -101,18 +101,8 @@
       "note": "CJK 字体，装完 fc-cache -fv"
     }
   },
-  "gpu_plugins": {
-    "_comment": "需要 GPU 的插件。与 exception（许可例外通道）不同：这里登记的是算力要求，不是许可问题。插件的 license_id 仍走 components/default_licenses 判定。",
-    "gpu-ocr": {
-      "license_id": "Apache-2.0",
-      "requires_gpu": true,
-      "local_service": "127.0.0.1:8118",
-      "service_image": "paddleocr-vl:paddleocr3.8-nvidia-gpu-offline",
-      "note": "转发到本机常驻的 GPU OCR 服务（OpenAI 兼容 /v1/chat/completions）；Pumice 侧不 import GPU 栈，服务端镜像与权重由客户另行离线导入"
-    }
-  },
   "external_services": {
-    "_comment": "复用客户既有部署的外部服务插件。与 exception（许可例外通道）不同：这里登记的是服务依赖，不是许可问题；与 gpu_plugins（算力要求）也不同：这类插件不需要 GPU。插件自身只发 HTTP，不 import 服务端的库。",
+    "_comment": "需要外部资源的插件：复用客户既有部署的外部服务（不 import 服务端库），或需要 GPU 算力。与 exception（许可例外通道）不同：这里登记的是服务依赖与算力要求，不是许可问题；插件自身的 license_id 仍走 components/default_licenses 判定。",
     "mineru": {
       "license_id": "MIT",
       "service_url_env": "PUMICE_MINERU_URL",

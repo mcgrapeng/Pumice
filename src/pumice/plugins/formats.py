@@ -17,20 +17,31 @@ from pathlib import Path
 
 from pumice.plugins.base import FormatSpec, Tier
 
-# 文本层：两个实现，先 pypdf 后 poppler
-_TEXT = Tier(plugins=("pdf-inspector", "pdf-text", "pdftotext"))
+# 第一档：深度解析（首选）+ 本地文本层（兜底），两者同档互备。
+# MinerU 在前：它做版面分析 + 表格识别 + OCR 一体（hybrid-engine），
+# 排在首位不是精度偏好，是行业共识——Docling（IBM，MIT）的标准 PDF 管线
+# 总是先跑版面模型与表格模型、OCR 才按需；Unstructured 的 auto 策略两档
+# 都做版面分析；Marker 同理。没有一家在「文本层够」时跳过结构分析，因为
+# 裸文本提取会丢多栏阅读顺序、表格结构、图片与标题的归属、页眉页脚与
+# 正文的区分。file-parser-api 的「PDF-only-MinerU 硬规则」与此一致。
+#
+# 同档而非独立档：路由器只把「第 1 档及以后」标为 degraded。同档意味着
+# MinerU 没部署时静默落到 pdf-inspector（不算降级，因为能力等价）；真正
+# 升到 OCR 档才标 degraded。file-parser-api 的 PDF 无任何降级路径，
+# MinerU 挂了整份 PDF 无兜底——那正是 Pumice 要保留的增量。
+_PDF_TIER = Tier(plugins=("mineru", "pdf-inspector", "pdf-text", "pdftotext"))
 # OCR 层：图片直识；PDF 要栅格化，栅格化依赖 poppler，单独成档
-# RapidOCR 排在前面：它的中文精度明显高于 Tesseract（OmniDocBench 编辑距离
-# 0.055 vs 0.551）。它是例外组件，默认不在能力池里，路由会直接跳过到
-# Tesseract——所以这个顺序在默认栈与例外栈下都对。
+# RapidOCR 排在前面：中文精度明显高于 Tesseract（OmniDocBench 归一化编辑
+# 距离 0.055 vs 0.551）。但它是许可例外组件——默认不在能力池里，路由会
+# 跳过它直接到 Tesseract。客户点名加载后，它自动成为首选。
+#
+# 引擎选型参考 Docling 的实测（docling.org，4 vCPU 无 GPU，扫描件）：
+# 英文排版页 Tesseract 更快更准（4.6s/页、96.1% 词召回 vs RapidOCR
+# onnxruntime 5.2s/页、93.3%）；中文场景反过来（RapidOCR 用 PP-OCRv6）。
+# Docling 的 `auto` 引擎顺序是 ocrmac → Nemotron(CUDA) → RapidOCR →
+# EasyOCR → RapidOCR(PyTorch)，Tesseract 永不被自动选中。
 _OCR = Tier(plugins=("rapidocr", "tesseract"))
 _OCR_PDF = Tier(plugins=("rapidocr-pdf", "tesseract-pdf"))
-# GPU OCR 层：转发到本机常驻的 GPU 服务（Tesseract 精度不够时的高保真档）。
-# 默认不加载——没开 PUMICE_ENABLE_GPU 时这一档整档跳过，退回 Tesseract。
-_OCR_GPU = Tier(plugins=("gpu-ocr",))
-# 深度解析层：MinerU 服务端做版面分析与表格识别。OCR 拿不到结构时的兜底。
-# 默认不加载——要显式设 PUMICE_MINERU_URL 指向客户既有的 MinerU 部署。
-_MINERU = Tier(plugins=("mineru",))
 # 渲染层：先经 LibreOffice 转 PDF，再走文本层
 _RENDER = Tier(plugins=("pdf-inspector", "pdf-text", "pdftotext"), converter="soffice-pdf")
 
@@ -99,7 +110,7 @@ FORMATS: tuple[FormatSpec, ...] = (
         "pdf",
         (".pdf",),
         ("application/pdf",),
-        (_TEXT, _OCR_PDF, _MINERU),
+        (_PDF_TIER, _OCR_PDF),
         magic=(b"%PDF-",),
     ),
     FormatSpec(
@@ -183,42 +194,42 @@ FORMATS: tuple[FormatSpec, ...] = (
         "png",
         (".png",),
         ("image/png",),
-        (_OCR, _OCR_GPU),
+        (_OCR,),
         magic=(b"\x89PNG\r\n\x1a\n",),
     ),
     FormatSpec(
         "jpg",
         (".jpg", ".jpeg"),
         ("image/jpeg",),
-        (_OCR, _OCR_GPU),
+        (_OCR,),
         magic=(b"\xff\xd8\xff",),
     ),
     FormatSpec(
         "gif",
         (".gif",),
         ("image/gif",),
-        (_OCR, _OCR_GPU),
+        (_OCR,),
         magic=(b"GIF87a", b"GIF89a"),
     ),
     FormatSpec(
         "bmp",
         (".bmp",),
         ("image/bmp",),
-        (_OCR, _OCR_GPU),
+        (_OCR,),
         magic=(b"BM",),
     ),
     FormatSpec(
         "tiff",
         (".tiff", ".tif"),
         ("image/tiff",),
-        (_OCR, _OCR_GPU),
+        (_OCR,),
         magic=(b"II*\x00", b"MM\x00*"),
     ),
     FormatSpec(
         "webp",
         (".webp",),
         ("image/webp",),
-        (_OCR, _OCR_GPU),
+        (_OCR,),
         verify=_verify_webp,
     ),
 )
