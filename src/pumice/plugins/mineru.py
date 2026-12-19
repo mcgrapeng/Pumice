@@ -53,7 +53,15 @@ ENV_PARSE_METHOD = "PUMICE_MINERU_PARSE_METHOD"
 
 DEFAULT_SERVICE_URL = "http://127.0.0.1:8000/file_parse"
 DEFAULT_LANGUAGE = "ch"
-DEFAULT_EFFORT = "medium"
+# effort 默认 high（实测依据）：MinerU 3.2.3 的 effort 分 medium / high 两档，
+# 只允许这两个值（low 会 HTTP 400）。实测同一批样本——
+#   pdf_table（两列三行稀疏表）：medium 只认出 "VALUE"（丢掉 NAME/alpha/beta），
+#     high 才给出完整 `<table><tr><td>NAME</td>...`；
+#   pdf_cross_page_table（40 行）：medium 缺首尾行，high 完整；
+#   pdf_columns / pdf_blank_page：两者等价。
+# 代价是 high 慢约 1.3–1.6 倍（+200~570 ms/份，实测），换来表格结构与
+# 边界行的正确——那是 RAG 保真度的主要收益点。
+DEFAULT_EFFORT = "high"
 DEFAULT_BACKEND = "hybrid-engine"
 DEFAULT_PARSE_METHOD = "auto"
 
@@ -212,52 +220,77 @@ def _load_middle_json(result: dict[str, Any]) -> dict[str, Any]:
     return parsed
 
 
+def _iter_spans(block: dict[str, Any]) -> list[dict[str, Any]]:
+    """把块里所有 span 收集出来。
+
+    MinerU 的块有三层嵌套（实测 3.2.3 兼容层）：
+        block → lines[] → spans[]
+
+    而「块」本身还有一层容器：`{type: "table", blocks: [{type: "table_body",
+    lines: [...]}]}`。所以文本与表格 HTML 都要下钻到 span 层才能拿到。
+    """
+    spans: list[dict[str, Any]] = []
+    for line in _iter_lines(block):
+        for span in line.get("spans") or ():
+            if isinstance(span, dict):
+                spans.append(span)
+    return spans
+
+
+def _iter_lines(block: dict[str, Any]) -> list[dict[str, Any]]:
+    """收集块里的所有 line（含嵌套容器里的）。"""
+    lines: list[dict[str, Any]] = []
+    own = block.get("lines")
+    if isinstance(own, list):
+        lines.extend(line for line in own if isinstance(line, dict))
+    nested = block.get("blocks")
+    if isinstance(nested, list):
+        for child in nested:
+            if isinstance(child, dict):
+                lines.extend(_iter_lines(child))
+    return lines
+
+
 def _block_text(block: dict[str, Any]) -> str:
     """取块文本。
 
-    MinerU 的文本有两种形态（实测 3.2.3 兼容层）：
-    - block 自带 `text` 字段（部分版本/模型输出）；
-    - 没有 `text`，文本在 `lines[].spans[].content` 里（这个版本的常态）。
-
-    两种都要认，否则拿到的全是空块。
+    文本在 `lines[].spans[].content` 里（实测这个版本没有 block 级 `text`
+    字段）。有的版本直接在 block 上给 `text`——两种都要认。
     """
     text = block.get("text")
     if isinstance(text, str) and text.strip():
         return text.strip()
-    lines = block.get("lines")
-    if isinstance(lines, list):
-        parts: list[str] = []
-        for line in lines:
-            if not isinstance(line, dict):
-                continue
-            line_text = line.get("text")
-            if isinstance(line_text, str) and line_text.strip():
-                parts.append(line_text.strip())
-                continue
-            spans = line.get("spans")
-            if isinstance(spans, list):
-                span_text = "".join(
-                    str(span.get("content", ""))
-                    for span in spans
-                    if isinstance(span, dict) and span.get("content")
-                )
-                if span_text.strip():
-                    parts.append(span_text.strip())
-        joined = "\n".join(parts)
-        if joined.strip():
-            return joined
-    return ""
+    parts: list[str] = []
+    for line in _iter_lines(block):
+        line_text = line.get("text")
+        if isinstance(line_text, str) and line_text.strip():
+            parts.append(line_text.strip())
+            continue
+        span_text = "".join(
+            str(span.get("content", ""))
+            for span in line.get("spans") or ()
+            if isinstance(span, dict) and span.get("content")
+        )
+        if span_text.strip():
+            parts.append(span_text.strip())
+    joined = "\n".join(parts)
+    return joined if joined.strip() else ""
 
 
 def _table_html(block: dict[str, Any]) -> str:
     """表格块转 HTML。
 
-    MinerU 的表格既有 HTML（`html` 字段）也有 CSV（`csv` 字段）。HTML 优先；
-    只有 CSV 时按行转义后拼 table。
+    三处可能有表格数据（按可靠性排序）：
+    1. `lines[].spans[].html` —— 实测这个版本的常态，span 的 `type` 是 `table`；
+    2. block 自身的 `html` 字段；
+    3. block 自身的 `csv` 字段（按行转义后拼 table）。
 
-    实测这个版本没有独立的 `table_blocks`——表格混在 `preproc_blocks` 里，
-    靠 `type == "table"` 认。所以调用方要同时扫两种块列表。
+    CSV 是最后兜底：表头行用 `th`，其余用 `td`。
     """
+    for span in _iter_spans(block):
+        html = span.get("html")
+        if isinstance(html, str) and html.strip():
+            return html.strip()
     html = block.get("html")
     if isinstance(html, str) and html.strip():
         return html.strip()
@@ -291,44 +324,50 @@ def _page_blocks(
 ) -> tuple[TextBlock | TableBlock, ...]:
     """把一页的 MinerU 块转成 Pumice 的内容块。
 
-    实测这个版本（3.2.3 兼容层）的块分布在两处：
-    - `para_blocks`：正文段落 → `TextBlock`；
-    - `preproc_blocks`：预处理块，表格混在这里（`type == "table"`）→
-      `TableBlock`（表格主形式是 HTML，ADR-003）。
+    实测这个版本（3.2.3 兼容层）的块分布在两处：`para_blocks` 与
+    `preproc_blocks`——**同一份内容会出现两次**（一次在「已排版」的块里，
+    一次在「预处理」的块里）。所以要去重，不能两个列表都收。
+
+    分类靠块的 `type`：
+    - `type == "table"` → `TableBlock`（表格主形式是 HTML，ADR-003）
+    - 其他 → `TextBlock`
 
     表格不混进文本流——RAG 消费方要能区分段落与表格。
     """
     blocks: list[TextBlock | TableBlock] = []
     offset = 0
-    for block in page.get("para_blocks") or ():
-        if not isinstance(block, dict):
-            continue
-        text = _block_text(block)
-        if not text:
-            continue
-        blocks.append(
-            TextBlock(
-                page_number=page_number,
-                page_label=str(page_number + 1),
-                text=text,
-                char_start=offset,
-                char_end=offset + _utf16_len(text),
-                char_basis="utf16",
-            )
-        )
-        offset += _utf16_len(text) + 1
+    seen_tables: set[str] = set()
 
-    for source in ("table_blocks", "preproc_blocks"):
+    def collect(source: str) -> None:
+        nonlocal offset
         for block in page.get(source) or ():
             if not isinstance(block, dict):
                 continue
-            if block.get("type") not in (None, "table"):
+            if block.get("type") == "table":
+                html = _table_html(block)
+                if not html or html in seen_tables:
+                    continue
+                seen_tables.add(html)
+                blocks.append(TableBlock(page_number=page_number, html=html))
                 continue
-            html = _table_html(block)
-            if not html:
+            text = _block_text(block)
+            if not text:
                 continue
-            blocks.append(TableBlock(page_number=page_number, html=html))
-            break
+            blocks.append(
+                TextBlock(
+                    page_number=page_number,
+                    page_label=str(page_number + 1),
+                    text=text,
+                    char_start=offset,
+                    char_end=offset + _utf16_len(text),
+                    char_basis="utf16",
+                )
+            )
+            offset += _utf16_len(text) + 1
+
+    # 先收 para_blocks（已排版的块优先），再收 preproc_blocks 补漏。
+    collect("para_blocks")
+    collect("preproc_blocks")
     return tuple(blocks)
 
 

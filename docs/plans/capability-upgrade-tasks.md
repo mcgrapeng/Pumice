@@ -228,10 +228,14 @@
 - 断言档位：`text_contains` / `table_contains` / `extra_contains`（公式、隐藏标记、超链接目标等走 extra 的字段）/ `warnings_contain`（逐页升档、隐藏页标记）。
 - 门槛：`bench/thresholds.json`，当前四个格式的 `min_text_recall` 均为 1.0；`pumice-bench run --gate` 已进 CI。
 - 命令：`pumice-bench run`（人读）、`pumice-bench run --json`（机器读）、`pumice-bench corpus <dir>`（导出语料与 gold 清单）。
+- **MinerU 路径独立基准**：`src/pumice/bench/mineru_bench.py` + `pumice-bench mineru`。本地路径的基准测默认栈（每次 CI 都跑）；MinerU 路径要外部服务（CI 里没有），所以拆成独立命令、独立 gold——**混在一份报告里会让「门禁通过」到底是哪条路径过了变模糊**。MinerU 的表格 HTML 由服务端识别，结构与本地 Markdown 管道表解析不同，期望值不能共用。断言还包括 `engine__primary == "mineru"`——防止 MinerU 静默没被选中却显示「通过」。
+  - 实测 4/4 通过，文本召回 1.0000、表格命中 1/1。
+  - 这套基准上线后立刻抓到两个真实 bug：表格 HTML 在嵌套层 `blocks[].lines[].spans[].html`（第一版实现只认块自身字段，**所有表格都拿不到**）；`para_blocks` 与 `preproc_blocks` 是同一份内容（不去重会产出两份表格）。
 
 **尚未覆盖**
 - 表 TEDS、bbox 误差、PDF 扫描页 OCR 准确率需要人工标注的 gold，当前语料只覆盖确定性能力；公开基准（OmniDocBench 等）的样本不入仓，只记来源。
 - 语料字节级不确定（PDF CreationDate、ZIP 成员时间戳），基准比较的是**解析结果**而非字节。
+- MinerU 路径的基准不进 CI（需要外部实例），只在有 MinerU 的环境手动跑。
 
 **验收**
 - 一条命令在本地跑出分格式指标；新实现与旧实现对比可复现。
@@ -280,6 +284,8 @@
   - 页范围用 `start_page_id` / `end_page_id`（0-based 闭区间），**不是**离散页列表
   - 响应是**异步任务形态**：`{task_id, status, results: {"<文件stem>": {md_content, middle_json}}}`，`middle_json` 是**字符串**
 - **踩过的三个坑**（都是实测出来的，不是推测）：① `middle_json` 在 `results[文件stem]` 里而不在顶层；② 文本在 `lines[].spans[].content` 里，块本身没有 `text` 字段；③ 这个版本没有独立的 `table_blocks`——表格混在 `preproc_blocks` 里靠 `type == "table"` 认。
+- **实测修正（第二轮）**：表格 HTML 在**嵌套层** `blocks[].lines[].spans[].html`（块本身只有 `{type, bbox, blocks, index}`），且 `para_blocks` 与 `preproc_blocks` 是**同一份内容**（不去重会产出两份表格）。第一版实现只认块自身的 `html`/`csv`，结果所有表格都拿不到——由 MinerU 路径基准发现。
+- **`effort` 默认 `high`（实测依据）**：MinerU 3.2.3 只允许 `medium` / `high` 两档（`low` 会 HTTP 400）。同一批样本对比——`pdf_table`（两列三行稀疏表）在 `medium` 下只认出 "VALUE"（丢掉 NAME/alpha/beta），`high` 才给出完整 `<table><tr><td>NAME</td>...`；`pdf_cross_page_table`（40 行）`medium` 缺首尾行。代价是 `high` 慢约 1.3–1.6 倍（+200~570 ms/份）。
 - **内存防护（NFR-LIM-11）**：`middle_json` 在千页复杂文档上可达 200 MB+（file-parser-api 实测），`json.loads` 的峰值内存是字符串的 3–5 倍。插件在解析前按字节数卡住，超限就放弃这一页（partial 优于 failure）。
 - **准入**：白名单新增 `external_services` 段登记「插件名 → 提供服务地址的环境变量」，准入规则从白名单读而非代码硬编码。没设 `PUMICE_MINERU_URL` 时插件不加载——否则每次解析都留一条噪音 warning。
 - **降级链位置**：PDF 第一档的**同档首选**（`mineru` → `pdf-inspector` → `pdf-text` → `pdftotext`），不是独立降级档。MinerU 是文档级引擎（一次请求出整份版面结果），路由器是逐页升档模型，两者通过 `ctx.pages` + `page_idx` 对齐。同档意味着 MinerU 未部署时静默落到本地文本层，不标 `degraded`。

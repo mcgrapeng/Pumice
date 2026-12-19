@@ -5,6 +5,7 @@
 - pumice-bench run --json     输出机器可读报告到 stdout
 - pumice-bench run --gate     按阈值判定，失败返回非零（CI 门禁用）
 - pumice-bench corpus <dir>   把语料与 gold 期望写到目录（供外部工具消费）
+- pumice-bench mineru         跑 MinerU 路径基准（需要真实 MinerU 实例）
 """
 
 from __future__ import annotations
@@ -42,6 +43,31 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 1 if problems else 0
 
 
+def _cmd_mineru(args: argparse.Namespace) -> int:
+    """MinerU 路径的基准。需要真实 MinerU 实例，没配地址就跳过。"""
+    from pumice.bench.mineru_bench import run as run_mineru
+
+    report = run_mineru()
+    if report.skipped:
+        print(f"跳过：{report.skipped}")
+        return 0
+    if args.json:
+        print(json.dumps(report.to_json(), ensure_ascii=False, indent=2))
+    else:
+        for item in report.samples:
+            mark = "✓" if item.ok else "✗"
+            print(
+                f"{mark} {item.name}: 召回 {item.text_recall:.4f}  "
+                f"表 {item.actual_tables}/{item.expected_tables}  "
+                f"{item.duration_ms:.0f} ms"
+            )
+            for failure in item.failures:
+                print(f"    - {failure}")
+        print(f"通过 {report.passed}/{len(report.samples)}  "
+              f"总耗时 {report.total_duration_ms:.0f} ms")
+    return 0 if report.passed == len(report.samples) else 1
+
+
 def _cmd_corpus(args: argparse.Namespace) -> int:
     directory = Path(args.directory)
     written = write_corpus(directory)
@@ -64,6 +90,10 @@ def main(argv: list[str] | None = None) -> int:
     corpus_parser = sub.add_parser("corpus", help="导出语料与 gold 期望")
     corpus_parser.add_argument("directory", help="输出目录")
     corpus_parser.set_defaults(func=_cmd_corpus)
+
+    mineru_parser = sub.add_parser("mineru", help="跑 MinerU 路径基准（需真实实例）")
+    mineru_parser.add_argument("--json", action="store_true", help="输出机器可读报告")
+    mineru_parser.set_defaults(func=_cmd_mineru)
 
     args = parser.parse_args(argv)
     return int(args.func(args))
