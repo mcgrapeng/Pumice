@@ -50,6 +50,8 @@
     "openpyxl": "MIT",
     "Pillow": "MIT-CMU",
     "pypdf": "BSD-3-Clause",
+    "pdf-inspector": "MIT",
+    "python-calamine": "MIT",
     "python-docx": "MIT",
     "python-pptx": "MIT",
     "XlsxWriter": "BSD-2-Clause",

@@ -31,11 +31,20 @@ class EngineContext:
 
 @dataclass(frozen=True)
 class PageResult:
-    """一页的产出。`blocks` 为空表示这页没拿到内容，需要升档。"""
+    """一页的产出。
+
+    `blocks` 为空表示这页没拿到内容，需要升档。`escalate=True` 表示引擎
+    明确判定这页应由更高档位处理（如同文件里的扫描页），同档后续插件不要
+    再抢这一页；`fallback_blocks` 是升档失败时的最佳努力文本。
+    """
 
     page_number: int
     blocks: tuple[ContentBlock, ...] = ()
     engine_id: str = ""
+    escalate: bool = False
+    fallback_blocks: tuple[ContentBlock, ...] = ()
+    warnings: tuple[str, ...] = ()
+    extra: dict[str, Any] = field(default_factory=dict)
 
 
 Handler = Callable[[bytes, EngineContext], list[PageResult]]

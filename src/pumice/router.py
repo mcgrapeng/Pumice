@@ -50,6 +50,10 @@ def route(
     filled: dict[int, PageResult] = {}
     page_plugin: dict[int, str] = {}
     produced: dict[str, int] = {}
+    fallback: dict[int, PageResult] = {}
+    escalated: set[int] = set()
+    fallback_used: set[int] = set()
+    extra_meta: dict[str, Any] = {}
     known_pages: int | None = None
     current = data
     current_format = format_id
@@ -57,6 +61,7 @@ def route(
     tier0_attempted: str | None = None
     degraded_to: str | None = None
     degraded_reason: str | None = None
+    escalation_plugin: str | None = None
     first_error: ParseError | None = None
 
     for tier_index, tier in enumerate(tiers):
@@ -72,9 +77,13 @@ def route(
             current, current_format = converted
             filled.clear()
             page_plugin.clear()
+            fallback.clear()
+            escalated.clear()
+            fallback_used.clear()
             known_pages = None
             rendered = True
             gap = None
+        blocked: set[int] = set()
         for plugin_name in tier.plugins:
             plugin = PLUGINS.get(plugin_name)
             if plugin is None:
@@ -95,9 +104,11 @@ def route(
                 continue
             if tier_index == 0:
                 tier0_attempted = plugin_name
-            gap = _gaps(known_pages, filled)
+            gap = _gaps(known_pages, filled, blocked)
             if gap == ():
                 break
+            if tier_index > 0 and escalation_plugin is None:
+                escalation_plugin = plugin_name
             ctx = EngineContext(
                 format=current_format, options=options or {}, pages=gap
             )
@@ -127,14 +138,36 @@ def route(
                     known_pages = result.page_number + 1
                 else:
                     known_pages = max(known_pages, result.page_number + 1)
+                warnings.extend(result.warnings)
+                _merge_extra(extra_meta, result.extra)
                 produced[plugin_name] = produced.get(plugin_name, 0) + len(result.blocks)
-                if not result.blocks or result.page_number in filled:
+                if result.page_number in blocked or result.page_number in filled:
+                    continue
+                if not result.blocks:
+                    if result.escalate:
+                        blocked.add(result.page_number)
+                        escalated.add(result.page_number)
+                        if result.fallback_blocks:
+                            fallback[result.page_number] = result
                     continue
                 filled[result.page_number] = result
+                escalated.discard(result.page_number)
                 page_plugin[result.page_number] = plugin_name
                 if tier_index > 0 and degraded_to is None:
                     degraded_to = plugin_name
                     degraded_reason = "render_ocr" if rendered else "page_escalated"
+
+    for page, result in sorted(fallback.items()):
+        if page in filled or not result.fallback_blocks:
+            continue
+        filled[page] = PageResult(
+            page_number=page,
+            blocks=result.fallback_blocks,
+            engine_id=result.engine_id,
+        )
+        page_plugin[page] = result.engine_id or "fallback"
+        fallback_used.add(page)
+        warnings.append(f"ocr_fallback_text:{page}")
 
     blocks = []
     counts: dict[str, int] = {}
@@ -143,19 +176,29 @@ def route(
         name = page_plugin[page]
         counts[name] = counts.get(name, 0) + len(filled[page].blocks)
     primary = max(counts, key=lambda name: counts[name]) if counts else ""
-    degraded_from = _degraded_from(tiers, produced, tier0_attempted) if degraded_to else None
+    unfilled = escalated - set(filled)
+    for page in sorted(unfilled):
+        warnings.append(f"page_unfilled:{page}")
+    degraded = bool(degraded_to) or bool(unfilled) or bool(fallback_used)
+    if degraded and degraded_to is None:
+        degraded_to = escalation_plugin
+        degraded_reason = "render_ocr" if rendered else "page_escalated"
+    degraded_from = _degraded_from(tiers, produced, tier0_attempted) if degraded else None
 
     diagnostics = Diagnostics(
-        degraded=degraded_to is not None,
+        degraded=degraded,
         degraded_from=degraded_from,
         degraded_to=degraded_to,
         degraded_reason=degraded_reason,
         warnings=warnings,
     )
-    extra = {
-        "engine__primary": primary,
-        "engine__pages": {str(page): page_plugin[page] for page in sorted(page_plugin)},
-    }
+    extra = dict(extra_meta)
+    extra.update(
+        {
+            "engine__primary": primary,
+            "engine__pages": {str(page): page_plugin[page] for page in sorted(page_plugin)},
+        }
+    )
     result = ParsedFile(
         schema_version=SCHEMA_VERSION,
         content=blocks,
@@ -178,11 +221,33 @@ def _tiers(spec: FormatSpec, plugin_hint: str) -> tuple[Tier, ...]:
     return (Tier(plugins=(plugin_hint,)),)
 
 
-def _gaps(known_pages: int | None, filled: Mapping[int, PageResult]) -> tuple[int, ...] | None:
+def _gaps(
+    known_pages: int | None,
+    filled: Mapping[int, PageResult],
+    blocked: set[int] | None = None,
+) -> tuple[int, ...] | None:
     """待补的页。页数未知返回 None（= 全部页），没有待补的页返回空元组。"""
     if known_pages is None:
         return None
-    return tuple(page for page in range(known_pages) if page not in filled)
+    skip = blocked or set()
+    return tuple(page for page in range(known_pages) if page not in filled and page not in skip)
+
+
+def _merge_extra(target: dict[str, Any], incoming: Mapping[str, Any] | None) -> None:
+    """合并插件扩展字段：只收白名单前缀，列表追加、字典浅合并。"""
+    if not incoming:
+        return
+    for key, value in incoming.items():
+        if not key.startswith(("pumice__", "engine__")):
+            continue
+        if key not in target:
+            target[key] = list(value) if isinstance(value, list) else dict(value) if isinstance(value, dict) else value
+        elif isinstance(target[key], list) and isinstance(value, list):
+            target[key].extend(value)
+        elif isinstance(target[key], dict) and isinstance(value, Mapping):
+            target[key].update(value)
+        else:
+            target[key] = value
 
 
 def _convert(

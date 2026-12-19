@@ -113,6 +113,55 @@ def test_converter_resets_page_namespace(monkeypatch):
     assert outcome.result.diagnostics.degraded_from == "fake-office"
 
 
+def test_escalated_page_blocks_same_tier_and_falls_back(monkeypatch):
+    """显式 escalate 的页不能交给同档备份引擎，且升档失败时保留最佳文本。"""
+    calls: list[str] = []
+
+    def fake_text(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        calls.append("text")
+        return [
+            PageResult(
+                page_number=0,
+                blocks=(),
+                engine_id="fake-text",
+                escalate=True,
+                fallback_blocks=(_block("回退文本", 0),),
+            ),
+            PageResult(page_number=1, blocks=(_block("正常文本", 1),), engine_id="fake-text"),
+        ]
+
+    def fake_backup(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        calls.append("backup")
+        return [PageResult(page_number=0, blocks=(_block("同档不应接管", 0),), engine_id="fake-backup")]
+
+    def fake_ocr(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        calls.append("ocr")
+        raise ParseError("unsupported", "没有可用 OCR")
+
+    _install(monkeypatch, "fake-text", {"pdf"}, fake_text)
+    _install(monkeypatch, "fake-backup", {"pdf"}, fake_backup)
+    _install(monkeypatch, "fake-ocr", {"pdf"}, fake_ocr)
+    _install_format(
+        monkeypatch,
+        "pdf",
+        (
+            Tier(plugins=("fake-text", "fake-backup")),
+            Tier(plugins=("fake-ocr",)),
+        ),
+    )
+
+    outcome = route(b"%PDF-1.7", "pdf")
+
+    assert [block.text for block in outcome.result.content] == ["回退文本", "正常文本"]
+    assert outcome.result.extra["engine__pages"] == {"0": "fake-text", "1": "fake-text"}
+    assert "ocr_fallback_text:0" in outcome.result.diagnostics.warnings
+    assert outcome.result.diagnostics.degraded is True
+    assert outcome.result.diagnostics.degraded_from == "fake-text"
+    assert outcome.result.diagnostics.degraded_to == "fake-ocr"
+    assert "backup" not in calls
+    assert "ocr" in calls
+
+
 def test_engine_failure_is_reported_with_events(monkeypatch):
     """全档位没产出内容时，引擎错误与逐引擎事件一起出去（宿主要喂熔断）。"""
 

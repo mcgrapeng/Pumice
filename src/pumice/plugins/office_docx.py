@@ -1,0 +1,393 @@
+"""DOCX 结构直读插件（OOXML，主路径）。
+
+只做结构直读：标题/列表层级写入 `pumice__blocks` 元数据（不改 Core Schema
+字段面）；表格读 `gridSpan`/`vMerge` 与省略格，输出带 rowspan/colspan 的
+HTML 主形式；脚注/尾注/批注/页眉页脚按来源追加，不静默丢弃。
+"""
+
+from __future__ import annotations
+
+import re
+from io import BytesIO
+from typing import Any
+
+from pumice.errors import ParseError
+from pumice.plugins.base import EngineContext, PageResult
+from pumice.plugins.office_common import (
+    image_id,
+    open_zip_safely,
+    precheck_xml_parts,
+    read_xml_part,
+    table_html,
+    utf16_len,
+)
+from pumice.plugins.registry import PluginSpec, register
+from pumice.schema import ContentBlock, ImageBlock, TableBlock, TextBlock
+
+_W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+_M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+_NS = {"w": _W, "a": _A, "r": _R, "wp": _WP, "m": _M}
+_MAX_BLOCKS = 50_000
+_MAX_CELLS = 2_000_000
+
+
+def _q(tag: str) -> str:
+    prefix, local = tag.split(":", 1)
+    return f"{{{_NS[prefix]}}}{local}"
+
+
+def _text_of(element: Any) -> str:
+    """取 OOXML 文本：w:t + 制表/换行 + OMML 文本；忽略删除文本。"""
+    parts: list[str] = []
+
+    def walk(node: Any) -> None:
+        tag = node.tag
+        if tag == _q("w:t") or tag == _q("m:t"):
+            parts.append(node.text or "")
+            return
+        if tag == _q("w:tab"):
+            parts.append("\t")
+            return
+        if tag in (_q("w:br"), _q("w:cr")):
+            parts.append("\n")
+            return
+        if tag == _q("w:delText"):
+            return
+        for child in node:
+            walk(child)
+
+    walk(element)
+    return "".join(parts)
+
+
+def _cell_text(tc: Any) -> str:
+    chunks: list[str] = []
+    for child in tc:
+        if child.tag == _q("w:p"):
+            text = _text_of(child).strip()
+            if text:
+                chunks.append(text)
+        elif child.tag == _q("w:tbl"):
+            rows: list[str] = []
+            for tr in child.findall(_q("w:tr")):
+                row_cells = [_cell_text(tc).replace("\n", " ") for tc in tr.findall(_q("w:tc"))]
+                if any(cell.strip() for cell in row_cells):
+                    rows.append(" | ".join(row_cells))
+            text = "\n".join(rows).strip()
+            if text:
+                chunks.append(text)
+    return "\n".join(chunks)
+
+
+def _table_rows(tbl: Any, warnings: list[str]) -> tuple[list[list[str]], dict[tuple[int, int], tuple[int, int]]]:
+    rows: list[list[str]] = []
+    spans: dict[tuple[int, int], tuple[int, int]] = {}
+    carry: dict[int, tuple[int, int]] = {}
+    cell_count = 0
+    for r_index, tr in enumerate(tbl.findall(_q("w:tr"))):
+        tr_pr = tr.find(_q("w:trPr"))
+        before = 0
+        after = 0
+        if tr_pr is not None:
+            node = tr_pr.find(_q("w:gridBefore"))
+            if node is not None:
+                try:
+                    before = max(0, int(node.get(_q("w:val"), "0") or 0))
+                except ValueError:
+                    before = 0
+            node = tr_pr.find(_q("w:gridAfter"))
+            if node is not None:
+                try:
+                    after = max(0, int(node.get(_q("w:val"), "0") or 0))
+                except ValueError:
+                    after = 0
+        cells: list[str] = [""] * before
+        new_carry: dict[int, tuple[int, int]] = {}
+        col = before
+        for tc in tr.findall(_q("w:tc")):
+            tc_pr = tc.find(_q("w:tcPr"))
+            colspan = 1
+            v_merge = None
+            if tc_pr is not None:
+                span_node = tc_pr.find(_q("w:gridSpan"))
+                if span_node is not None:
+                    colspan = max(1, int(span_node.get(_q("w:val"), "1") or 1))
+                v_node = tc_pr.find(_q("w:vMerge"))
+                if v_node is not None:
+                    v_merge = v_node.get(_q("w:val"), "continue")
+            cell_count += colspan
+            if cell_count > _MAX_CELLS:
+                raise ParseError("too_large", "DOCX 表格单元超出上限")
+            if len(cells) < col + colspan:
+                cells.extend([""] * (col + colspan - len(cells)))
+            origin = None
+            if v_merge == "continue":
+                for merge_col in range(col, col + colspan):
+                    if merge_col in carry:
+                        origin = carry[merge_col]
+                        break
+            if origin is not None:
+                old_span = spans.get(origin, (1, 1))
+                spans[origin] = (old_span[0] + 1, max(old_span[1], colspan))
+                for merge_col in range(col, col + colspan):
+                    new_carry[merge_col] = origin
+            else:
+                text = _cell_text(tc)
+                cells[col] = text
+                if tc.find(_q("w:tbl")) is not None:
+                    warnings.append(f"nested_table_flattened:{r_index}")
+                if colspan > 1:
+                    spans[(r_index, col)] = (1, colspan)
+                if v_merge == "restart":
+                    for merge_col in range(col, col + colspan):
+                        new_carry[merge_col] = (r_index, col)
+            col += colspan
+        if after:
+            cells.extend([""] * after)
+        rows.append(cells)
+        carry = new_carry
+    return rows, spans
+
+
+def _style_name(paragraph: Any) -> str:
+    try:
+        return (paragraph.style.name or "").strip()
+    except Exception:  # noqa: BLE001 - 样式缺失不阻断正文
+        return ""
+
+
+def _heading_level(p_element: Any, style_name: str) -> int | None:
+    match = re.match(r"(?i)heading\s*([1-9])", style_name)
+    if match:
+        return int(match.group(1))
+    if style_name.lower() == "title":
+        return 1
+    p_pr = p_element.find(_q("w:pPr"))
+    if p_pr is not None:
+        outline = p_pr.find(_q("w:outlineLvl"))
+        if outline is not None:
+            try:
+                level = int(outline.get(_q("w:val"), "9"))
+            except ValueError:
+                level = 9
+            if 0 <= level <= 8:
+                return level + 1
+    return None
+
+
+def _list_meta(p_element: Any) -> tuple[str | None, int | None]:
+    p_pr = p_element.find(_q("w:pPr"))
+    if p_pr is None:
+        return None, None
+    num_pr = p_pr.find(_q("w:numPr"))
+    if num_pr is None:
+        return None, None
+    ilvl = num_pr.find(_q("w:ilvl"))
+    level = 1
+    if ilvl is not None:
+        try:
+            level = max(1, int(ilvl.get(_q("w:val"), "0")) + 1)
+        except ValueError:
+            level = 1
+    return "list", level
+
+
+def _links(p_element: Any, document: Any) -> list[str]:
+    targets: list[str] = []
+    for link in p_element.iter(_q("w:hyperlink")):
+        rid = link.get(_q("r:id"))
+        if not rid:
+            continue
+        try:
+            target = document.part.rels[rid].target_ref
+        except Exception:  # noqa: BLE001 - 关系缺失跳过
+            continue
+        if target and target not in targets:
+            targets.append(str(target))
+    return targets
+
+
+def _images(p_element: Any, document: Any) -> list[tuple[str, str | None]]:
+    """按 drawing/pict 逐项取图片与替代文本，避免多图共用首个 caption。"""
+    found: list[tuple[str, str | None]] = []
+    seen: set[str] = set()
+    containers = list(p_element.iter(_q("w:drawing"))) + list(p_element.iter(_q("w:pict")))
+    for container in containers:
+        caption = None
+        for doc_pr in container.iter(_q("wp:docPr")):
+            value = doc_pr.get("descr") or doc_pr.get("title")
+            if value:
+                caption = str(value)
+                break
+        rids: list[str] = []
+        for node in container.iter(_q("a:blip")):
+            rid = node.get(_q("r:embed"))
+            if rid:
+                rids.append(rid)
+        for node in container.iter():
+            if node.tag.endswith("}imagedata"):
+                rid = node.get(_q("r:id"))
+                if rid:
+                    rids.append(rid)
+        for rid in rids:
+            if rid in seen:
+                continue
+            seen.add(rid)
+            try:
+                blob = document.part.rels[rid].target_part.blob
+            except Exception:  # noqa: BLE001 - 图片缺失不影响文本
+                continue
+            found.append((image_id(blob), caption))
+    return found
+
+
+def _iter_body(parent: Any):
+    for child in parent.iterchildren():
+        if child.tag in (_q("w:p"), _q("w:tbl")):
+            yield child
+        elif child.tag == _q("w:sdt"):
+            content = child.find(_q("w:sdtContent"))
+            if content is not None:
+                yield from _iter_body(content)
+
+
+def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
+    import docx
+    from docx.text.paragraph import Paragraph
+
+    archive = open_zip_safely(data)
+    try:
+        precheck_xml_parts(archive, ("word/", "docProps/"))
+    except Exception:
+        archive.close()
+        raise
+    try:
+        document = docx.Document(BytesIO(data))
+    except Exception as exc:  # noqa: BLE001 - 损坏 OOXML 统一收敛
+        archive.close()
+        raise ParseError("corrupt", "docx 结构无法解析") from exc
+
+    blocks: list[ContentBlock] = []
+    meta: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    offset = 0
+
+    def add_text(text: str, extra: dict[str, Any], page_label: str = "1") -> None:
+        nonlocal offset
+        blocks.append(
+            TextBlock(
+                page_number=0,
+                page_label=page_label,
+                text=text,
+                char_start=offset,
+                char_end=offset + utf16_len(text),
+                char_basis="utf16",
+            )
+        )
+        entry = {"index": len(blocks) - 1, "kind": "paragraph", **extra}
+        meta.append(entry)
+        offset += utf16_len(text) + 1
+
+    for child in _iter_body(document.element.body):
+        if len(blocks) >= _MAX_BLOCKS:
+            warnings.append("docx_block_limit")
+            break
+        if child.tag == _q("w:tbl"):
+            rows, spans = _table_rows(child, warnings)
+            if not rows:
+                continue
+            blocks.append(
+                TableBlock(page_number=0, page_label="1", html=table_html(rows, spans))
+            )
+            meta.append({"index": len(blocks) - 1, "kind": "table"})
+            continue
+        paragraph = Paragraph(child, document)
+        text = _text_of(child).strip()
+        if not text:
+            for image_idx, caption in _images(child, document):
+                blocks.append(ImageBlock(page_number=0, image_id=image_idx, caption=caption))
+                meta.append({"index": len(blocks) - 1, "kind": "image", "caption": caption})
+            continue
+        style = _style_name(paragraph)
+        heading = _heading_level(child, style)
+        list_kind, list_level = _list_meta(child)
+        info: dict[str, Any] = {"source": "body"}
+        if heading is not None:
+            info.update({"kind": "heading", "heading_level": heading, "style": style})
+        elif list_kind:
+            info.update({"kind": "list", "list_level": list_level})
+        links = _links(child, document)
+        if links:
+            info["links"] = links
+        add_text(text, info)
+        for img_id, caption in _images(child, document):
+            blocks.append(ImageBlock(page_number=0, image_id=img_id, caption=caption))
+            meta.append({"index": len(blocks) - 1, "kind": "image", "caption": caption})
+
+    # 附属部件：脚注、尾注、批注、页眉页脚。按来源追加，不静默丢弃。
+    for part_name, kind, source in (
+        ("word/footnotes.xml", "footnote", "footnote"),
+        ("word/endnotes.xml", "endnote", "endnote"),
+        ("word/comments.xml", "comment", "comment"),
+    ):
+        root = read_xml_part(archive, part_name)
+        if root is None:
+            continue
+        tag = {"footnote": _q("w:footnote"), "endnote": _q("w:endnote"), "comment": _q("w:comment")}[kind]
+        for node in root.iter(tag):
+            text = _text_of(node).strip()
+            if not text:
+                continue
+            info = {"kind": kind, "source": source}
+            if kind == "comment":
+                info["author"] = node.get(_q("w:author")) or ""
+            add_text(text, info)
+    for part_name in sorted(archive.namelist()):
+        if not (part_name.startswith("word/header") or part_name.startswith("word/footer")):
+            continue
+        if not part_name.endswith(".xml"):
+            continue
+        root = read_xml_part(archive, part_name)
+        if root is None:
+            continue
+        source = "header" if "header" in part_name else "footer"
+        texts = [_text_of(p).strip() for p in root.iter(_q("w:p"))]
+        merged = "\n".join(t for t in texts if t).strip()
+        if merged:
+            add_text(merged, {"kind": "furniture", "source": source})
+    archive.close()
+
+    extra = {
+        "pumice__blocks": meta,
+        "engine__docx": {
+            "blocks": len(blocks),
+            "tables": sum(1 for b in blocks if isinstance(b, TableBlock)),
+            "images": sum(1 for b in blocks if isinstance(b, ImageBlock)),
+        },
+    }
+    return [
+        PageResult(
+            page_number=0,
+            blocks=tuple(blocks),
+            engine_id="office-docx",
+            warnings=tuple(dict.fromkeys(warnings)),
+            extra=extra,
+        )
+    ]
+
+
+register(
+    PluginSpec(
+        name="office-docx",
+        formats=frozenset({"docx"}),
+        license_id="MIT",
+        dependencies=("docx",),
+        handler=parse_docx,
+        egress=(),
+        install_hint="pip install python-docx",
+        resource_limits={"max_blocks": _MAX_BLOCKS, "max_cells": _MAX_CELLS},
+    )
+)

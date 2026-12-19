@@ -18,12 +18,12 @@ from pathlib import Path
 from pumice.plugins.base import FormatSpec, Tier
 
 # 文本层：两个实现，先 pypdf 后 poppler
-_TEXT = Tier(plugins=("pdf-text", "pdftotext"))
+_TEXT = Tier(plugins=("pdf-inspector", "pdf-text", "pdftotext"))
 # OCR 层：图片直识；PDF 要栅格化，栅格化依赖 poppler，单独成档
 _OCR = Tier(plugins=("tesseract",))
 _OCR_PDF = Tier(plugins=("tesseract-pdf",))
 # 渲染层：先经 LibreOffice 转 PDF，再走文本层
-_RENDER = Tier(plugins=("pdf-text", "pdftotext"), converter="soffice-pdf")
+_RENDER = Tier(plugins=("pdf-inspector", "pdf-text", "pdftotext"), converter="soffice-pdf")
 
 _OFFICE_MIME = {
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",

@@ -29,8 +29,11 @@ logger = logging.getLogger("pumice.registry")
 BUILTIN_MODULES = (
     "pumice.plugins.txt",
     "pumice.plugins.pdf",
+    "pumice.plugins.pdf_inspector",
     "pumice.plugins.ocr",
-    "pumice.plugins.office",
+    "pumice.plugins.office_docx",
+    "pumice.plugins.office_pptx",
+    "pumice.plugins.office_xlsx",
     "pumice.plugins.mhtml",
     "pumice.plugins.soffice",
 )
