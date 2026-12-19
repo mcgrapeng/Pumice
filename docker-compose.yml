@@ -1,0 +1,68 @@
+# Pumice 私有化部署（一键启动）
+#
+# 私有化场景：客户在自己的环境里跑，服务完全自足——不连外网、不依赖
+# 托管服务。MinerU 若客户环境里有，通过 PUMICE_MINERU_URL 指向它即可。
+#
+# 用法：
+#   1. 生成认证配置（不配就无任何有效凭证，服务能起但一个请求都调不通）：
+#        docker compose run --rm pumice-init
+#   2. 起服务：
+#        docker compose up -d
+#   3. 打开解析可视化界面：
+#        http://127.0.0.1:8000/ui
+#
+# 客户端环境（客户环境里的 MinerU）：
+#   在 .env 里设 PUMICE_MINERU_URL=http://mineru:8015/file_parse
+
+services:
+  # 一次性任务：生成 auth.json
+  pumice-init:
+    build:
+      context: .
+      target: default
+    image: pumice:latest
+    volumes:
+      - pumice-config:/etc/pumice
+    environment:
+      PUMICE_AUTH_FILE: /etc/pumice/auth.json
+    command: ["pumice-init-auth", "--output", "/etc/pumice/auth.json"]
+    restart: "no"
+
+  pumice:
+    build:
+      context: .
+      target: default
+    image: pumice:latest
+    depends_on:
+      pumice-init:
+        condition: service_completed_successfully
+    ports:
+      - "${PUMICE_BIND:-127.0.0.1}:8000:8000"
+    volumes:
+      - pumice-config:/etc/pumice:ro
+      - pumice-data:/var/lib/pumice
+    environment:
+      PUMICE_AUTH_FILE: /etc/pumice/auth.json
+      PUMICE_DATA_DIR: /var/lib/pumice
+      PUMICE_HOST: 0.0.0.0
+      PUMICE_PORT: "8000"
+      # 客户环境里的 MinerU（可选）。没配就只用本地引擎。
+      PUMICE_MINERU_URL: "${PUMICE_MINERU_URL:-}"
+      # 气隙模式：默认禁出网（ADR-008 细则 3）。客户确认要出网才改 0。
+      PUMICE_AIRGAP: "${PUMICE_AIRGAP:-1}"
+    restart: unless-stopped
+    healthcheck:
+      # 用 urllib 但显式关掉响应——不读完会在容器日志里留一堆 close 噪音。
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/v1/health',timeout=5).close()"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  pumice-config:
+  pumice-data:

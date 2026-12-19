@@ -13,7 +13,10 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -346,6 +349,85 @@ async def health(request: Request) -> HealthResponse:
 @router.get("/v1/version")
 async def version() -> dict[str, str]:
     return {"version": __version__, "schemaVersion": SCHEMA_VERSION}
+
+
+@router.get("/v1/ready")
+async def ready(request: Request) -> dict[str, Any]:
+    """部署自检：这套环境到底能解析什么。
+
+    `/v1/health` 只回答「进程活着」——私有化交付时客户真正要确认的是
+    「能解析吗」：引擎加载了吗？认证配了吗？MinerU 通不通？
+
+    **引擎探测在子进程里做**：服务进程按 ADR-001 的隔离设计**不加载引擎
+    代码**（引擎只在解析子进程里 import，崩溃不污染服务进程）。所以这里
+    起一个一次性探针子进程查引擎可用性，服务进程自己不受影响。
+    """
+    runtime = _runtime(request)
+    probe = _probe_engines()
+
+    return {
+        "version": __version__,
+        "schemaVersion": SCHEMA_VERSION,
+        "authConfigured": runtime.settings.auth_file is not None,
+        "mineruConfigured": bool(os.environ.get("PUMICE_MINERU_URL", "").strip()),
+        "airGap": os.environ.get("PUMICE_AIRGAP", "1") == "1",
+        **probe,
+    }
+
+
+_PROBE_TIMEOUT_S = 30.0
+
+
+def _probe_engines() -> dict[str, Any]:
+    """在一次性子进程里查引擎可用性。
+
+    探针走 `python -c`，与内核子进程同一套解释器与依赖环境——查出来的
+    可用性与真实解析时一致。
+    """
+    script = (
+        "import json\n"
+        "from pumice.plugins.registry import load_modules, PLUGINS, REJECTED, available\n"
+        "from pumice.plugins.formats import FORMAT_BY_ID\n"
+        "load_modules()\n"
+        "out = {}\n"
+        "for fid, spec in FORMAT_BY_ID.items():\n"
+        "    engines = []\n"
+        "    for tier in spec.tiers:\n"
+        "        for name in tier.plugins:\n"
+        "            plugin = PLUGINS.get(name)\n"
+        "            if plugin is not None and available(plugin):\n"
+        "                engines.append(name)\n"
+        "    out[fid] = {'ready': bool(engines), 'engines': engines}\n"
+        "print(json.dumps({'formats': out, 'rejectedPlugins': dict(REJECTED)}))\n"
+    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=_PROBE_TIMEOUT_S,
+            cwd=str(Path(__file__).resolve().parents[2]),
+            env={**os.environ, "PYTHONPATH": _src_root()},
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return {"formats": {}, "rejectedPlugins": {}, "probeError": str(exc)}
+    if proc.returncode != 0:
+        return {
+            "formats": {},
+            "rejectedPlugins": {},
+            "probeError": (proc.stderr or "").strip()[-300:],
+        }
+    try:
+        payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {"formats": {}, "rejectedPlugins": {}, "probeError": "探针输出无法解析"}
+    return payload
+
+
+def _src_root() -> str:
+    """源码根目录（pip 安装后没有 src/，此时用 site-packages）。"""
+    candidate = Path(__file__).resolve().parents[2]
+    return str(candidate) if (candidate / "pumice").is_dir() else ""
 
 
 @router.get("/metrics", include_in_schema=False)

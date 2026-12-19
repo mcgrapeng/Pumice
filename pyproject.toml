@@ -42,6 +42,7 @@ pumice-contract = "pumice.contract:main"
 pumice-client = "pumice.cli:main"
 pumice-mcp = "pumice.mcp_server:main"
 pumice-bench = "pumice.bench.cli:main"
+pumice-init-auth = "pumice.auth_init:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
