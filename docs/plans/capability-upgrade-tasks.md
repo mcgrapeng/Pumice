@@ -59,6 +59,7 @@
 | UG-16 | P1 | **MinerU 插件：复用客户既有 MinerU 部署** | 客户侧 MinerU 实例可达 | `src/pumice/plugins/mineru.py` | 是（已落地并对真实实例联调） |
 | UG-17 | P1 | **进度推送（SSE）+ 原文取回 + 解析可视化** | 客户界面要实时看到解析过程 | `src/pumice/service/app.py`、`src/pumice/ui/` | 是（浏览器实测通过） |
 | UG-18 | P1 | **Markdown 结构化解析**（此前 `.md` 走 txt 管道，结构全丢） | 无 | `src/pumice/plugins/markdown.py` | 是（已落地，schema 升 1.1.0） |
+| UG-19 | P1 | **PDF 标题层级推断**（RAG chunk 切分与目录生成依赖它） | 无 | `src/pumice/headings.py` | 是（已落地） |
 | UG-15 | P2 | 工程防护对照：借用 kensaku 的预算/截断/回退模式补安全测试 | 无 | ZIP/XML/页数/资源预算测试；`tests/` | 是 |
 
 ## P0：PDF 快路径立即可做
@@ -345,13 +346,19 @@
 - **逐页结构健康度**：`PageQuality` 挂到 `extra` 的 `pumice__page_quality` 扩展位（`Diagnostics` 字段面是 ADR-003 冻结的，不动）。
 - 队列加 `retain_source` 列，**带幂等迁移**（`CREATE TABLE IF NOT EXISTS` 不会给旧库加列，缺列会让 INSERT 直接报错）。
 
-#### 17.5 已知边界：Office 没有 bbox
+#### 17.5 Office 的 bbox：渲染定位（已落地）
 
 **这是格式本身的限制，不是实现缺陷。** Docling 维护者的正式答复（同 issue #997）：
 
 > "You will not be able obtain bounding box and page information for `.docx` files, since internally `.docx` files do not track these information, they are simply a tree of text elements. Page information result from rendering `.docx` files through a viewer (e.g., MS Word). If you require these information, you should convert to `pdf` before ingestion."
 
-Pumice 现状：PDF 有 bbox（pdf-inspector + MinerU），PPTX 有（EMU 换算），**DOCX/XLSX 没有**（OOXML 里没有页面概念）。要给坐标只能先 `soffice` 转 PDF 再定位——那是**可选的渲染视图**，不是降级路径（LibreOffice 启动慢、渲染与 Word 不完全一致、无边框表格可能变形）。**待定**：是否提供 `view=rendered` 这条显式路径。
+**走的就是那条路**：新增 `src/pumice/plugins/render_locate.py`——先渲染成 PDF，再在渲染结果上定位块的文字。
+
+- **为什么用渲染而不是自己算 OOXML 坐标**：字体的实际排版由渲染器决定（字体替换、行距调整、表格自动行高都会改变位置）。自己算等于重新实现一遍排版引擎——那是渲染器已经做好的事，而且会算错。
+- **默认关闭**：渲染要起 LibreOffice（约 3 秒/份），每次解析都付这个成本不值。需要坐标的调用方显式开 `renderLocate` 选项。渲染或定位失败只记 warning，不阻断解析——坐标是增强，不是必需。
+- **定位做法**：块文本切词后在渲染页的词序列里找连续匹配，取并集框。**找不到就不给坐标**——错的坐标会让可视化把内容对到错误位置，比没有更糟。
+- DOCX 按段落定位，XLSX 按表格（取所有单元格文字的并集框），多个 sheet 对应多个渲染页。
+- PPTX 已有 bbox（slide 归一化坐标），实测渲染后与页面归一化坐标一致（形状在 10×7.5 英寸的 1/0.5 英寸处 → 渲染后实测 0.110/0.082，差值是文本框内边距），无需额外处理。
 
 ### UG-18 Markdown 结构化解析
 
@@ -377,15 +384,41 @@ Pumice 现状：PDF 有 bbox（pdf-inspector + MinerU），PPTX 有（EMU 换算
 - **降级**：同档第二实现是 `plain-text`——`markdown-it` 不可用时退到纯文本管道，不会整份文档解析失败。
 - **基准**：新增 `markdown_structure` 样本（标题层级 / 列表 / 代码块 / 表格），防它退回纯文本管道。
 
+### UG-19 PDF 标题层级推断
+
+**已落地（2026-12-20）**。RAG 的 chunk 切分与目录生成依赖标题层级。ADR-003 把 `heading_level` 与 `content_origin` 列为核心字段（依据 X9「结构保真对 RAG 的边际收益大于单字识别率」），此前只有 Markdown 插件用上了。
+
+按 **Docling 的 heading-hierarchy 阶段**（MIT，IBM）实现：
+
+- **编号标记优先**（`1.` / `1.1` / `(a)` / `第 3 章`），没有编号才看样式——法律与监管文档的字号往往整篇统一，编号比样式可靠。
+- **样式按字号定级**（字号越大层级越高），同字号再按粗体 > 常规 > 斜体 > 全大写分。
+- **字号容差 5%**（Docling 的 `style_size_tolerance` 默认值）——把每个不同的字形高度都当一级会从字形噪声里凭空造出层级。
+- **层级相对文档**：把实际出现的信号压缩成连续层级，文档从 `1.` 开始就是 level 1。
+- **没抄的两点**：PDF 目录（bookmarks）——pdf-inspector 不暴露书签，且模糊匹配误判会把正文判成标题；样式与编号的层级对齐表——需要至少两个已知层级的编号标题做基准，收益有限。
+
+**标题候选从定位文本流取，不从块取。** 上游布局模型会把标题与相邻正文**合并成一个 Markdown 段落**（实测 13pt 的 `Subsection 1.1.1` 被并进正文段落，表现为 `**Subsection 1.1.1**`），块级信息已经丢了标题的存在。定位文本项是行级的，字号与字重都准。
+
+**实测踩到的三个坑**：
+
+1. 上游的 `#` 数量不可靠——同一份标题在两页文档里是 `#`，在三页文档里变成 `##`。所以层级用字号定，Markdown 的 `#` 只当参考。
+2. 上游会把孤立短句判成标题（11pt 的一句正文被判成 `###`）。字号与正文一样的「标题」降级为正文——Docling 的原则是「a wrong level is worse than a missing one」。
+3. 正文字号不能按项数取众数——标题多正文少时（或每个字号只出现一次时）众数退化成任意选取。改为按字符量加权。
+
+**块是段落单位、标题是行级属性**，粒度不匹配：标题被并进正文块时整块不能标 title（会让「过滤导航区」的逻辑把正文也滤掉），但**页级标题清单**（`extra.pumice__pdf__headings`）仍完整给出——RAG 建目录靠它。
+
 ### UG-15 安全防护与失败模式回归
 
-- 参照 kensaku 的 ZIP/XML 预算、扫描检测、OCR 回退工程模式，补 Pumice 边界测试：
-  - ZIP bomb/成员数/压缩比超限拒绝；
-  - XML 实体/嵌套深度超限拒绝；
-  - 超大 merged range / 幽灵宽 XLSX 拒绝；
-  - 引擎异常不泄露原始内容给客户端（已有错误脱敏路径，补新插件断言）；
-  - 扫描页/空页/编码坏页按页升级。
-- 不把 kensaku 作为解析依赖；只借鉴工程模式。
+**已完成（2026-12-20）**。参照 kensaku 的 ZIP/XML 预算、扫描检测、OCR 回退工程模式，补齐 Pumice 边界测试。不把 kensaku 作为解析依赖，只借鉴工程模式。
+
+- ZIP bomb / 成员数 / 压缩比超限拒绝——**含成员级压缩比闸**（借鉴 file-parser-api 的 `member_bomb_ratio`）：「1 KB 压缩 → 500 MB 解压」形态总体积可能还在 500 MB 总闸内，但解压瞬时吃爆内存。**压缩比高本身不是炸弹信号**——合法 EMF/WMF 与重复内容 XML 可达 100~400x，只有「ratio 超阈值」**且**「解压体积达绝对下限」才判炸弹。顺带修掉一个设计缺陷：原整体闸（上限 100）比成员闸（400）更严，成员闸永远不会单独触发。
+- XML 实体 / 嵌套深度 / 部件体积超限拒绝——实测实现是**直接拒绝**带实体声明的 XML（比静默不展开更严格）。
+- 超大 merged range / 幽灵宽 XLSX 拒绝（篡改 `dimension` 到 `A1:XFD1048576`，解析器明确拒）。
+- 引擎异常不泄露原始内容给客户端——公开错误文案不含原始内容、不含堆栈细节。
+- 扫描页 / 空页 / 编码坏页按页升级。
+
+**TOCTOU 防御不适用于 Pumice**（已核）：file-parser-api 的 `ensure_file_accessible` 是为「外部调用方给路径」设计的；Pumice 的输入文件由服务自己写盘、由子进程一次性读入 bytes，中间没有「检查后换文件」的窗口。
+
+### UG-17 进度推送 + 原文取回 + 解析可视化
 
 ## 建议的首批提交顺序
 
