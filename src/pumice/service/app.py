@@ -17,16 +17,18 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, FastAPI, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from pumice import __version__
 from pumice.api_models import HealthResponse, JobList, JobResponse, JobSummary
@@ -62,6 +64,9 @@ logger = logging.getLogger("pumice.service")
 IDEMPOTENCY_KEY = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 POLL_INTERVAL_S = 0.05
+# SSE 的轮询间隔比轮询端点粗：SSE 连接数可能远多于轮询客户端，
+# 0.2s 的延迟上限对「看进度」足够，也避免每个连接都高频打 DB。
+SSE_POLL_INTERVAL_S = 0.2
 RETRY_AFTER_S = "1"
 
 # OpenAPI 里逐个声明的错误状态。文档自身的问题、认证、配额与运行期故障都在内，
@@ -250,6 +255,86 @@ def _source_media_type(format_id: str) -> str:
     return "application/octet-stream"
 
 
+@router.get("/v1/jobs/{job_id}/events", response_class=EventSourceResponse)
+async def get_events(
+    job_id: str,
+    request: Request,
+    task: Annotated[Task, Depends(_owned_job)],
+) -> Any:
+    """订阅任务进度（SSE）。
+
+    **为什么是 SSE 而不是 WebSocket**：解析进度是纯单向语义；SSE 在 FastAPI
+    0.135 有原生支持（`fastapi.sse.EventSourceResponse`），不需要新依赖，也不
+    需要跨副本的 pub/sub——ADR-006 已定「任务状态的权威存储始终是 DB」，
+    这里每轮从 DB 读权威状态即可。
+
+    浏览器原生 `EventSource` 会自动重连并带上 `Last-Event-ID`，服务端据此
+    跳过已推过的事件。
+
+    **鉴权走依赖注入**：本 handler 是 async generator，函数体在首次迭代前
+    不执行——在里面抛 ApiError 时 HTTP 状态码已经发出，改不了了。依赖在
+    响应开始前解析，404/401 能正常返回。
+    """
+    runtime = _runtime(request)
+    last_event_id = _last_event_id(request)
+    async for event in _event_stream(runtime, task, last_event_id):
+        yield event
+
+
+def _last_event_id(request: Request) -> int:
+    """读断线重连带来的 `Last-Event-ID`。解析不出就当 0（从头推）。"""
+    raw = request.headers.get("last-event-id") or ""
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
+
+
+async def _event_stream(
+    runtime: Runtime, task: Task, last_event_id: int
+) -> AsyncIterator[ServerSentEvent]:
+    """轮询 DB，状态变化时推事件；任务进终态就收流。
+
+    轮询而非订阅通知：DB 是权威状态源（ADR-006），轮询的间隔是可预期的
+    延迟上限，且不引入 broker 这类新依赖。任务通常秒级完成，轮询间隔
+    取 0.2s——比轮询端点的 0.05s 粗，避免 SSE 连接多时压 DB。
+    """
+    seq = 0
+    seen_status: str | None = None
+    while True:
+        current = runtime.queue.get(task.task_id)
+        if current is None:
+            yield ServerSentEvent(
+                data={"seq": seq, "status": "canceled"},
+                event="progress",
+                id=str(seq),
+            )
+            return
+        if current.status != seen_status:
+            seen_status = current.status
+            seq += 1
+            if seq > last_event_id:
+                body = _job_body(current)
+                yield ServerSentEvent(
+                    data={
+                        "seq": seq,
+                        "status": body["status"],
+                        "jobId": body["jobId"],
+                        "requestId": body["requestId"],
+                        "createdAt": body["createdAt"],
+                        "finishedAt": body.get("finishedAt"),
+                        "warnings": body.get("warnings", []),
+                        "error": body.get("error"),
+                        "result": body.get("result"),
+                    },
+                    event="progress",
+                    id=str(seq),
+                )
+            if current.terminal:
+                return
+        await asyncio.sleep(SSE_POLL_INTERVAL_S)
+
+
 @router.get("/v1/health", response_model=HealthResponse)
 async def health(request: Request) -> HealthResponse:
     runtime = _runtime(request)
@@ -369,6 +454,25 @@ def _submit(
     tasks_total.labels(status="enqueued").inc()
     task_queue_depth.set(runtime.queue.depth())
     return task
+
+
+def _owned_job(job_id: str, request: Request) -> Task:
+    """取回当前租户名下的任务。
+
+    做成依赖而不是在 handler 里直接调：SSE handler 是 async generator，
+    函数体到首次迭代才执行，那时 HTTP 状态码已经发出——抛错没法再改。
+    依赖在响应开始前解析，404/401 能正常返回。
+    """
+    runtime = _runtime(request)
+    try:
+        identity = runtime.auth.authenticate(
+            request.headers.get("X-Pumice-Api-Key"),
+            request.headers.get("Authorization"),
+        )
+    except ApiError as exc:
+        auth_denied_total.labels(reason=exc.code).inc()
+        raise
+    return _owned_task(runtime, identity, job_id)
 
 
 def _owned_task(runtime: Runtime, identity: Identity, job_id: str) -> Task:

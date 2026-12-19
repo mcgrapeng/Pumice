@@ -57,6 +57,7 @@
 | UG-13 | P2 | RapidOCR 可选 CPU OCR 插件 | 依赖许可 closure（`requests`/`certifi`）与模型预置 | 新 OCR 插件、权重目录、离线开关 | 是（已落地，走 exception 通道；仅中文场景点名启用） |
 | UG-14 | P2 | PaddleOCR-VL / Unlimited-OCR GPU 可选插件 | GPU 镜像层、权重预置、许可清单 | 独立插件包/镜像层 | 否（**已决定删除**：客户已有 MinerU 服务，自建是重复投资；GPU 插件位保留在契约里） |
 | UG-16 | P1 | **MinerU 插件：复用客户既有 MinerU 部署** | 客户侧 MinerU 实例可达 | `src/pumice/plugins/mineru.py` | 是（已落地并对真实实例联调） |
+| UG-17 | P1 | **进度推送（SSE）+ 原文取回 + 解析可视化** | 客户界面要实时看到解析过程 | `src/pumice/service/app.py`、`src/pumice/ui/` | 是（浏览器实测通过） |
 | UG-15 | P2 | 工程防护对照：借用 kensaku 的预算/截断/回退模式补安全测试 | 无 | ZIP/XML/页数/资源预算测试；`tests/` | 是 |
 
 ## P0：PDF 快路径立即可做
@@ -291,6 +292,65 @@
 - **降级链位置**：PDF 第一档的**同档首选**（`mineru` → `pdf-inspector` → `pdf-text` → `pdftotext`），不是独立降级档。MinerU 是文档级引擎（一次请求出整份版面结果），路由器是逐页升档模型，两者通过 `ctx.pages` + `page_idx` 对齐。同档意味着 MinerU 未部署时静默落到本地文本层，不标 `degraded`。
 
 **未做**：Office 格式不走 MinerU（**用户 2026-12-19 决定**）。file-parser-api 的做法可作对照：DOC/DOCX 走 MinerU（但其 docstring 记录了已知边界——MinerU 靠视觉判断表格，**无边框表格会被识别成散列文本**，表格项丢失）；PPTX/PPT 明确永远本地（MinerU 输出 80% 是 1–13 字节微碎片，段落结构全失）；XLSX 默认本地（视觉重识别实测破坏表格结构：表头合并列同名、数字粘连进文本列、列整体空置且数值左移一列）。Pumice 侧 Office 一律结构直读，与 file-parser-api 在 PPTX/XLSX 上结论一致，在 DOCX 上更保守（本地直读不丢无边框表格）。
+
+### UG-17 进度推送 + 原文取回 + 解析可视化
+
+**已落地（2026-12-20）**：客户可见的解析可视化（目标 B）。三件配套的事——没有原文就画不出对照，没有进度就看不到过程。
+
+#### 17.1 原文取回端点
+
+- `GET /v1/jobs/{job_id}/source` 返回原始字节，MIME 按格式查，查不到退到 `application/octet-stream`（不让前端因 MIME 猜错而解析失败）。
+- `retainSource=true`（multipart 与 JSON 两个入口都支持）才保留。**默认不留存**——原始文档是客户最敏感的数据（ADR-012 决策 3）。落对象存储 `inputs/{tenant}/{task_id}`，与结果 `results/` 分前缀。
+- 跨租户取回是 `job_not_found`（404），未请求保留是 `source_not_retained`（404），已过保留期是 `source_expired`（410）——三个错误码分开，客户能区分「没权限」「没申请」「过期了」。
+- 保留失败**不阻断任务**：存不进去就当没保留过，只记一条 warning。
+
+#### 17.2 进度推送：SSE 而非 WebSocket
+
+调研结论（`docs/research/12-visualization-and-architecture-benchmark.md` §6.4）：
+
+| 维度 | SSE | WebSocket |
+|---|---|---|
+| 语义 | 纯单向 server→client | 双向 |
+| FastAPI 支持 | 原生（0.135 起 `fastapi.sse.EventSourceResponse`） | 原生 |
+| 浏览器重连 | 原生自动重连 + `Last-Event-ID` | 需自实现 |
+| **跨副本** | **天然**：每副本从同一个 DB 读权威状态 | 需要 pub/sub 扇出（上游用 Redis） |
+| 代理配置 | 一般无需改 | 常需改（idle timeout / Upgrade 头） |
+
+**选 SSE 的理由**：解析进度是纯单向语义；FastAPI 已原生支持，无新依赖（对齐 ADR-004）；**ADR-006 已定「任务状态的权威存储始终是 DB」**，SSE 每轮从 DB 读即可，不引入 broker；与轮询端点共用同一份状态 schema，客户端一份类型。
+
+实现要点：
+- `GET /v1/jobs/{job_id}/events`，事件 `id:` 是单调递增 `seq`，支持 `Last-Event-ID` 续传（重连时跳过已推过的事件）。
+- 轮询 DB 而非订阅通知：DB 是权威状态源，轮询的延迟是可预期的上限，也不引入 broker。间隔取 0.2s（比轮询端点的 0.05s 粗，避免 SSE 连接多时压 DB）。
+- **鉴权走依赖注入**：SSE handler 是 async generator，函数体到首次迭代才执行——在里面抛 `ApiError` 时 HTTP 状态码已经发出，改不了了。依赖 `_owned_job` 在响应开始前解析，404/401 能正常返回。
+- 客户端用 `fetch` + `ReadableStream` 而不是 `EventSource`：`EventSource` 不支持自定义 header，而鉴权走 `X-Pumice-Api-Key`（把 key 放 query 会进 access log，不做）。
+
+#### 17.3 解析可视化界面
+
+零构建：单页 HTML + 内联 CSS/JS，pdf.js 从 `vendor/` 本地加载。**私有化环境没有外网**，也不该为了看个界面引入 Node 工具链（对照 docling-serve：它的构建产物进 wheel，但那条路要引入 React + Vite + Tailwind）。
+
+三块内容对应「直观看出解析质量」：
+1. **解析过程**——主引擎、块总数、是否降级/截断、逐页引擎映射（`extra.engine__pages`）。
+2. **逐页结构健康度**——每页乱码率 + 边界断裂归属 + 四档等级；文档级取**最差页**而非平均（抄 Docling 的 `parse_score = nanquantile(q=0.1)` 口径）。
+3. **原文 ↔ 结果叠加**——pdf.js 渲染原文档，解析块的归一化 bbox（0..1）叠在上面。
+
+借鉴的具体做法：
+- bbox 叠加的 SVG 层 + 归一化坐标乘当前 viewport：**`@docling/docling-components`（MIT）**。
+- 坐标与页面尺寸解耦（后端只给 0..1）：**RAGFlow（Apache-2.0）**。
+- **不显示需要人工标注 gold 的准确率**（TEDS 等）：线上没有 gold，报了就是骗客户（Docling 的用词纪律）。
+
+#### 17.4 支撑改动
+
+- **MinerU 的 bbox 进 Pumice**：实测上游一直在给（`page_size: [595, 841]`、bbox `[77, 108, 257, 169]`，绝对点值 + 左上原点），Pumice 之前**整个丢弃**。现在提取并归一化到 0..1，与 Pumice 的 `BBox` 天然对齐。
+- **逐页结构健康度**：`PageQuality` 挂到 `extra` 的 `pumice__page_quality` 扩展位（`Diagnostics` 字段面是 ADR-003 冻结的，不动）。
+- 队列加 `retain_source` 列，**带幂等迁移**（`CREATE TABLE IF NOT EXISTS` 不会给旧库加列，缺列会让 INSERT 直接报错）。
+
+#### 17.5 已知边界：Office 没有 bbox
+
+**这是格式本身的限制，不是实现缺陷。** Docling 维护者的正式答复（同 issue #997）：
+
+> "You will not be able obtain bounding box and page information for `.docx` files, since internally `.docx` files do not track these information, they are simply a tree of text elements. Page information result from rendering `.docx` files through a viewer (e.g., MS Word). If you require these information, you should convert to `pdf` before ingestion."
+
+Pumice 现状：PDF 有 bbox（pdf-inspector + MinerU），PPTX 有（EMU 换算），**DOCX/XLSX 没有**（OOXML 里没有页面概念）。要给坐标只能先 `soffice` 转 PDF 再定位——那是**可选的渲染视图**，不是降级路径（LibreOffice 启动慢、渲染与 Word 不完全一致、无边框表格可能变形）。**待定**：是否提供 `view=rendered` 这条显式路径。
 
 ### UG-15 安全防护与失败模式回归
 

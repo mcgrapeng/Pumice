@@ -200,23 +200,78 @@ async function loadJob(jobId) {
     const job = await res.json();
     state.job = job;
     if (job.status !== "succeeded") {
-      setStatus(`任务状态：${job.status}`, true);
+      // 没终态就订阅进度流——SSE 用 fetch + ReadableStream 而不是
+      // EventSource，因为 EventSource 不支持自定义 header，而鉴权走
+      // X-Pumice-Api-Key。（把 key 放 query 会进 access log，不做。）
+      setStatus(`任务状态：${job.status}`);
+      subscribe(jobId);
       return;
     }
-    let result = job.result;
-    if (!result || typeof result !== "object" || !("content" in result)) {
-      // 结果外置：走引用取回
-      const r2 = await api(`/v1/jobs/${jobId}/result`);
-      const j2 = await r2.json();
-      result = j2.result;
-    }
-    state.result = result;
-    renderProcess(result);
-    renderQuality(result);
-    renderBlocks(result);
-    setStatus(`已载入 ${result.content.length} 个块。`);
+    renderJob(job);
   } catch (err) {
     setStatus(`载入失败：${err.message}`, true);
+  }
+}
+
+function renderJob(job) {
+  let result = job.result;
+  if (!result || typeof result !== "object" || !("content" in result)) {
+    // 结果外置：走引用取回
+    return api(`/v1/jobs/${job.jobId}/result`)
+      .then((r2) => r2.json())
+      .then((j2) => {
+        state.result = j2.result;
+        renderProcess(j2.result);
+        renderQuality(j2.result);
+        renderBlocks(j2.result);
+        setStatus(`已载入 ${j2.result.content.length} 个块。`);
+      });
+  }
+  state.result = result;
+  renderProcess(result);
+  renderQuality(result);
+  renderBlocks(result);
+  setStatus(`已载入 ${result.content.length} 个块。`);
+}
+
+// 订阅 SSE 进度。解析中就实时更新状态，终态后拉结果渲染。
+async function subscribe(jobId) {
+  const key = localStorage.getItem("pumice.apiKey") || "";
+  const res = await fetch(`/v1/jobs/${jobId}/events`, {
+    headers: key ? { "X-Pumice-Api-Key": key } : {},
+  });
+  if (!res.ok || !res.body) {
+    setStatus(`进度订阅失败：${res.status}`, true);
+    return;
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    // SSE 以空行分隔事件
+    let idx;
+    while ((idx = buffer.indexOf("\n\n")) >= 0) {
+      const raw = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      const dataLine = raw.split("\n").find((l) => l.startsWith("data:"));
+      if (!dataLine) continue;
+      let evt;
+      try {
+        evt = JSON.parse(dataLine.slice(5).trim());
+      } catch (_) {
+        continue;
+      }
+      setStatus(`任务状态：${evt.status}`);
+      if (evt.status === "succeeded" || evt.status === "failed" || evt.status === "canceled") {
+        const job = await api(`/v1/jobs/${jobId}`).then((r) => r.json());
+        if (job.status === "succeeded") renderJob(job);
+        else setStatus(`任务状态：${job.status}`, true);
+        return;
+      }
+    }
   }
 }
 

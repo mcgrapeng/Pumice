@@ -107,8 +107,14 @@ def test_wait_times_out_with_current_status(client, doc, monkeypatch):
     monkeypatch.setattr("pumice.client.time.sleep", lambda _s: None)
     monkeypatch.setattr("pumice.client.time.monotonic", lambda: 0.0)
 
-    with pytest.raises(TimeoutError, match=job.status):
+    # 超时消息里的状态是**刷新后**的状态（worker 可能已接手），
+    # 不能拿提交时的快照去比对——那是两个不同时刻的值。
+    with pytest.raises(TimeoutError) as exc:
         sdk.wait(job.job_id, timeout_s=0.0)
+
+    message = str(exc.value)
+    assert "未到终态" in message
+    assert any(s in message for s in ("notStarted", "running"))
 
 
 def test_idempotency_key_reuses_the_same_job(client, doc):

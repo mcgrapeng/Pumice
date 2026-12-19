@@ -51,6 +51,27 @@ class JobSummary(BaseModel):
     finishedAt: str | None = None
 
 
+class JobEvent(BaseModel):
+    """SSE 进度事件（`GET /v1/jobs/{jobId}/events`）。
+
+    与轮询端点**共用同一份状态字段**（ADR-011 的单一 schema 原则）——
+    客户端切到 SSE 或轮询时,解析结果的代码不用改。
+
+    `seq` 是单调递增的序号,用作 SSE 的 `id:`——浏览器断线重连会带上
+    `Last-Event-ID`,服务端据此跳过已推过的事件。
+    """
+
+    seq: int
+    status: JobState
+    jobId: str
+    requestId: str
+    createdAt: str
+    finishedAt: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+    error: ErrorInfo | None = None
+    result: ParsedFile | ResultRef | None = None
+
+
 class JobList(BaseModel):
     """列表接口用 cursor 分页（ADR-012 决策 5）。"""
 

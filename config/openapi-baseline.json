@@ -1283,6 +1283,142 @@
         "summary": "Get Job"
       }
     },
+    "/v1/jobs/{job_id}/events": {
+      "get": {
+        "description": "订阅任务进度（SSE）。\n\n**为什么是 SSE 而不是 WebSocket**：解析进度是纯单向语义；SSE 在 FastAPI\n0.135 有原生支持（`fastapi.sse.EventSourceResponse`），不需要新依赖，也不\n需要跨副本的 pub/sub——ADR-006 已定「任务状态的权威存储始终是 DB」，\n这里每轮从 DB 读权威状态即可。\n\n浏览器原生 `EventSource` 会自动重连并带上 `Last-Event-ID`，服务端据此\n跳过已推过的事件。\n\n**鉴权走依赖注入**：本 handler 是 async generator，函数体在首次迭代前\n不执行——在里面抛 ApiError 时 HTTP 状态码已经发出，改不了了。依赖在\n响应开始前解析，404/401 能正常返回。",
+        "operationId": "get_events_v1_jobs__job_id__events_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "itemSchema": {
+                  "properties": {
+                    "data": {
+                      "type": "string"
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "retry": {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Get Events"
+      }
+    },
     "/v1/jobs/{job_id}/result": {
       "get": {
         "description": "取回结果。超内联阈值的结果在对象存储里，这里代理取回，不暴露存储端点。",
