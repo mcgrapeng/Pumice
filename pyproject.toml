@@ -40,6 +40,7 @@ pumice-sbom = "pumice.sbom:main"
 pumice-contract = "pumice.contract:main"
 pumice-client = "pumice.cli:main"
 pumice-mcp = "pumice.mcp_server:main"
+pumice-bench = "pumice.bench.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -8,7 +8,7 @@ import zipfile
 import pytest
 
 from pumice.errors import ParseError
-from pumice.plugins.office_common import parse_xml_bytes
+from pumice.plugins.common import parse_xml_bytes
 from pumice.plugins.registry import load_modules
 from pumice.router import route
 

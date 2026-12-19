@@ -10,6 +10,7 @@
 - **UG-01–UG-05**：`pdf-inspector` 已进依赖/白名单/锁文件；PDF 第一档为 `pdf-inspector`，逐页 `needs_ocr` 返回 `escalate + fallback_blocks`，路由器按页升档并在 OCR 不可用时回退；Markdown 简单表转 `TableBlock.html`，定位文本补归一化 `BBox`。
 - **UG-06–UG-08**：`office.py` 已拆为 `office_common/docx/pptx/xlsx`；DOCX 直读标题/列表元数据、合并表 `gridSpan`/`vMerge`/嵌套表、脚注尾注/批注/页眉页脚/超链接/图片；PPTX 直读 group 坐标、阅读顺序、合并表、notes/comments/hidden/chart/SmartArt/OLE/图片/超链接。
 - **UG-09–UG-10**：XLSX 已切 `python-calamine` 快路径（合并区/隐藏 sheet/工作簿属性/单元格预算），并用 raw XML 精细层读取公式/批注/超链接/数字格式/定义名称/数据验证/条件格式/图表缓存。
+- **UG-12**：已建自造 gold corpus（`src/pumice/bench/corpus.py`，10 份样本，许可干净可再分发）与分格式指标（`src/pumice/bench/runner.py`）；`pumice-bench run --gate --thresholds bench/thresholds.json` 已进 CI 门禁。
 - **UG-15（部分）**：ZIP/XML 实体/深度/单部件预算/表格网格上限与 XLSX 声明维度限制已接入，并有回归测试。
 
 尚未推进/待裁决：
@@ -33,7 +34,7 @@
 | UG-09 | P1 | XLSX `python-calamine` 快路径：合并区、隐藏 sheet、工作簿属性、配额 | UG-06 | `src/pumice/plugins/office_xlsx.py`（新）；白名单/锁文件 | 是 |
 | UG-10 | P1 | XLSX 精细层：公式/批注/数字格式/defined names/数据验证/条件格式/超链接/图表 | UG-09 | `office_xlsx.py` + raw XML helper | 是（先做 raw XML，避免 openpyxl 幽灵宽） |
 | UG-11 | P1 | **不引入 Docling / TableFormer**（原候选方案已否决） | 用户决定 | 不新增依赖、不新增插件 | 否（已否决） |
-| UG-12 | P1 | 基准语料与评测门禁 | 无（可先建最小集） | `docs` / `tests` / 基准脚本 | 是 |
+| UG-12 | P1 | 基准语料与评测门禁 | 无（可先建最小集） | `src/pumice/bench/`、`bench/thresholds.json`、`tests/test_bench.py` | 是（已落地） |
 | UG-13 | P2 | RapidOCR 可选 CPU OCR 插件 | 依赖许可 closure（`requests`/`certifi`）与模型预置 | 新 OCR 插件、权重目录、离线开关 | 否（先核依赖） |
 | UG-14 | P2 | PaddleOCR-VL / Unlimited-OCR GPU 可选插件 | GPU 镜像层、权重预置、许可清单 | 独立插件包/镜像层 | 否（先做权重与运行时方案） |
 | UG-15 | P2 | 工程防护对照：借用 kensaku 的预算/截断/回退模式补安全测试 | 无 | ZIP/XML/页数/资源预算测试；`tests/` | 是 |
@@ -200,6 +201,17 @@
 - 建最小 gold corpus（可再分发许可的公开样本 + 自造 fixture）：PDF 多栏/表/扫描，DOCX 合并表/脚注/图片，PPTX group/合并表/notes/hidden，XLSX 合并/公式/批注/隐藏 sheet。
 - 指标：PDF 文本召回/阅读顺序/表 TEDS/bbox 误差/逐页 OCR 路由准确率；DOCX 合并表/标题/脚注/批注召回；PPTX 顺序/span/notes/隐藏页；XLSX span/公式/批注/隐藏 sheet。
 - 输出机器可读报告；阈值先报告不设硬门槛，标定后再进门禁。
+
+**已落地（2026-12-19）**
+- 语料：`src/pumice/bench/corpus.py`，10 份样本全部**自造**（reportlab / python-docx / python-pptx / openpyxl 现场生成），没有第三方文档入仓，无再分发许可风险。
+- 指标：`src/pumice/bench/runner.py`。文本召回 = 文本块 + 表格 HTML 单元格文字（表格内容不进 `TextBlock`，只查文本块会把表格正常的样本误判为失败）。
+- 断言档位：`text_contains` / `table_contains` / `extra_contains`（公式、隐藏标记、超链接目标等走 extra 的字段）/ `warnings_contain`（逐页升档、隐藏页标记）。
+- 门槛：`bench/thresholds.json`，当前四个格式的 `min_text_recall` 均为 1.0；`pumice-bench run --gate` 已进 CI。
+- 命令：`pumice-bench run`（人读）、`pumice-bench run --json`（机器读）、`pumice-bench corpus <dir>`（导出语料与 gold 清单）。
+
+**尚未覆盖**
+- 表 TEDS、bbox 误差、PDF 扫描页 OCR 准确率需要人工标注的 gold，当前语料只覆盖确定性能力；公开基准（OmniDocBench 等）的样本不入仓，只记来源。
+- 语料字节级不确定（PDF CreationDate、ZIP 成员时间戳），基准比较的是**解析结果**而非字节。
 
 **验收**
 - 一条命令在本地跑出分格式指标；新实现与旧实现对比可复现。

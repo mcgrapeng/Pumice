@@ -1,0 +1,10 @@
+{
+  "_comment": "基准门槛阈值（UG-12）。标定后再改；改这里等于改 CI 门禁。",
+  "min_text_recall": 1.0,
+  "per_format": {
+    "pdf": { "min_text_recall": 1.0 },
+    "docx": { "min_text_recall": 1.0 },
+    "pptx": { "min_text_recall": 1.0 },
+    "xlsx": { "min_text_recall": 1.0 }
+  }
+}

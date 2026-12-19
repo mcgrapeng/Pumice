@@ -14,7 +14,7 @@ from typing import Any
 
 from pumice.errors import ParseError
 from pumice.plugins.base import EngineContext, PageResult
-from pumice.plugins.office_common import (
+from pumice.plugins.common import (
     clamp_bbox,
     open_zip_safely,
     parse_xml_bytes,

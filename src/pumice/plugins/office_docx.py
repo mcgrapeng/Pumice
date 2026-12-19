@@ -13,7 +13,7 @@ from typing import Any
 
 from pumice.errors import ParseError
 from pumice.plugins.base import EngineContext, PageResult
-from pumice.plugins.office_common import (
+from pumice.plugins.common import (
     image_id,
     open_zip_safely,
     precheck_xml_parts,

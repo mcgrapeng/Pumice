@@ -2,7 +2,7 @@
 
 覆盖：工作簿 sheet 部件映射、声明维度上限（NFR-LIM-4）、公式、批注、
 超链接、定义名称、数据验证、条件格式、数字格式与图表缓存。所有 XML
-走 `office_common.parse_xml_bytes`（禁实体/网络），单部件有大小上限。
+走 `common.parse_xml_bytes`（禁实体/网络），单部件有大小上限。
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import zipfile
 from typing import Any
 
 from pumice.errors import ParseError
-from pumice.plugins.office_common import parse_xml_bytes, read_xml_part
+from pumice.plugins.common import parse_xml_bytes, read_xml_part
 
 MAX_DECLARED_CELLS = 10_000_000
 MAX_FORMULA_CELLS = 50_000

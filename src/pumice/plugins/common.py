@@ -1,0 +1,218 @@
+"""插件公共层：HTML 表格、坐标归一化与安全预算。
+
+跨格式共用：表格 HTML 构造、UTF-16 偏移计数、坐标归一化、图片标识，
+以及 ZIP/XML 安全预算（NFR-SEC-8/9、NFR-LIM-6/7/8）。Office 三格式各自
+直读 OOXML/工作簿 XML，PDF 侧只用其中的表格与坐标工具。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import zipfile
+from collections.abc import Mapping, Sequence
+from html import escape
+from io import BytesIO
+from typing import Any
+
+from pumice.errors import ParseError
+from pumice.schema import BBox
+
+MAX_ZIP_MEMBERS = 10_000
+MAX_ZIP_RATIO = 100
+MAX_ZIP_TOTAL_BYTES = 500 * 1024 * 1024
+MAX_SPAN_CELLS = 1_000_000
+MAX_TABLE_GRID_CELLS = 2_000_000
+
+
+def utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def image_id(blob: bytes) -> str:
+    """图片稳定标识。只暴露哈希，不暴露任何本地路径（NFR-SEC-8）。"""
+    return f"sha256:{hashlib.sha256(blob).hexdigest()[:16]}"
+
+
+def clamp_bbox(x0: float, y0: float, x1: float, y1: float) -> BBox | None:
+    """把任意来源坐标收敛到 0..1 左上原点；无有效面积返回 None。"""
+    if not all(isinstance(v, (int, float)) for v in (x0, y0, x1, y1)):
+        return None
+    left, right = sorted((x0, x1))
+    top, bottom = sorted((y0, y1))
+    left = min(1.0, max(0.0, float(left)))
+    right = min(1.0, max(0.0, float(right)))
+    top = min(1.0, max(0.0, float(top)))
+    bottom = min(1.0, max(0.0, float(bottom)))
+    if right <= left or bottom <= top:
+        return None
+    return BBox(x0=left, y0=top, x1=right, y1=bottom)
+
+
+def table_html(
+    rows: Sequence[Sequence[str]],
+    spans: Mapping[tuple[int, int], tuple[int, int]] | None = None,
+) -> str:
+    """把二维文本与合并区间拼成无损 HTML 表格（ADR-003 主形式）。
+
+    `spans[(row, col)] = (rowspan, colspan)`；被合并覆盖的格自动跳过。
+    """
+    spans = dict(spans or {})
+    covered: set[tuple[int, int]] = set()
+    max_col = max((len(row) for row in rows), default=0)
+    max_row = len(rows)
+    for (row, col), (rowspan, colspan) in spans.items():
+        if row < 0 or col < 0 or rowspan < 1 or colspan < 1 or rowspan * colspan > MAX_SPAN_CELLS:
+            raise ParseError("too_large", "表格合并区间超出上限")
+        max_row = max(max_row, row + rowspan)
+        max_col = max(max_col, col + colspan)
+        if max_row * max_col > MAX_TABLE_GRID_CELLS:
+            raise ParseError("too_large", "表格网格超出上限")
+        for r in range(row, row + rowspan):
+            for c in range(col, col + colspan):
+                if (r, c) != (row, col):
+                    covered.add((r, c))
+
+    parts = ["<table>"]
+    for r in range(max_row):
+        row = list(rows[r]) if r < len(rows) else []
+        if len(row) < max_col:
+            row.extend([""] * (max_col - len(row)))
+        parts.append("<tr>")
+        for c in range(max_col):
+            if (r, c) in covered:
+                continue
+            rowspan, colspan = spans.get((r, c), (1, 1))
+            attrs = ""
+            if rowspan > 1:
+                attrs += f' rowspan="{rowspan}"'
+            if colspan > 1:
+                attrs += f' colspan="{colspan}"'
+            parts.append(f"<td{attrs}>{escape(str(row[c]))}</td>")
+        parts.append("</tr>")
+    parts.append("</table>")
+    return "".join(parts)
+
+
+def open_zip_safely(data: bytes) -> zipfile.ZipFile:
+    """按 NFR-LIM-6/7 检查 ZIP 预算后再交给 OOXML 部件读取。"""
+    try:
+        archive = zipfile.ZipFile(BytesIO(data))
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise ParseError("corrupt", "压缩容器无法解析") from exc
+    infos = archive.infolist()
+    if len(infos) > MAX_ZIP_MEMBERS:
+        archive.close()
+        raise ParseError("too_large", "ZIP 成员数超出上限")
+    total = sum(max(0, info.file_size) for info in infos)
+    compressed = sum(max(0, info.compress_size) for info in infos)
+    if total > MAX_ZIP_TOTAL_BYTES:
+        archive.close()
+        raise ParseError("too_large", "ZIP 解压后体积超出上限")
+    if compressed == 0 and total > 0:
+        archive.close()
+        raise ParseError("too_large", "ZIP 压缩比超出上限")
+    if compressed and total > compressed * MAX_ZIP_RATIO:
+        archive.close()
+        raise ParseError("too_large", "ZIP 压缩比超出上限")
+    return archive
+
+
+MAX_XML_PART_BYTES = 64 * 1024 * 1024
+MAX_XML_DEPTH = 100
+
+
+def parse_xml_bytes(raw: bytes) -> Any:
+    """禁用实体与网络访问解析 XML（NFR-LIM-8 / NFR-SEC-9）。"""
+    if len(raw) > MAX_XML_PART_BYTES:
+        raise ParseError("too_large", "XML 部件超出上限")
+    import lxml.etree as etree  # type: ignore[import-untyped]
+
+    if b"<!entity" in raw.lower() or b"<!doctype" in raw.lower():
+        raise ParseError("corrupt", "XML 实体声明不被允许")
+    parser = etree.XMLParser(
+        resolve_entities=False,
+        no_network=True,
+        huge_tree=False,
+        recover=False,
+    )
+    try:
+        root = etree.fromstring(raw, parser=parser)
+    except Exception as exc:  # noqa: BLE001 - XML 解析失败统一收敛
+        raise ParseError("corrupt", "XML 结构无法解析") from exc
+    _check_depth(root)
+    return root
+
+
+def _check_depth(root: Any) -> None:
+    stack = [(root, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > MAX_XML_DEPTH:
+            raise ParseError("corrupt", "XML 嵌套深度超出上限")
+        stack.extend((child, depth + 1) for child in node if isinstance(child.tag, str))
+
+
+def read_xml_part(archive: zipfile.ZipFile, name: str) -> Any | None:
+    """读取指定部件；不存在返回 None，存在则走安全解析。"""
+    try:
+        raw = read_zip_member(archive, name)
+    except KeyError:
+        return None
+    except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
+        raise ParseError("corrupt", "压缩容器部件无法读取") from exc
+    if raw is None:
+        return None
+    return parse_xml_bytes(raw)
+
+
+def read_zip_member(
+    archive: zipfile.ZipFile,
+    name: str,
+    limit: int = MAX_XML_PART_BYTES,
+) -> bytes | None:
+    """按真实解压字节上限读取成员，防止 ZIP header 谎报 file_size。"""
+    info = archive.getinfo(name)
+    if info.file_size > limit:
+        raise ParseError("too_large", "XML 部件超出上限")
+    chunks: list[bytes] = []
+    total = 0
+    with archive.open(info) as stream:
+        while True:
+            chunk = stream.read(min(1 << 20, limit + 1 - total))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise ParseError("too_large", "XML 部件超出上限")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def precheck_xml_parts(
+    archive: zipfile.ZipFile, prefixes: tuple[str, ...]
+) -> None:
+    """在交给 OOXML 库解析前，先按同一预算检查每个 XML 部件。
+
+    python-docx / python-pptx / calamine 各自内部用 lxml 或 Rust 解析 XML；
+    它们不保证 XMLEntity/深度预算与 Pumice 一致。这里先读一遍待处理部件：
+    实体声明、DOCTYPE、嵌套深度或单部件大小超限在进入引擎前拒绝
+    （NFR-LIM-8 / NFR-SEC-9）。
+    """
+    checked = 0
+    for info in archive.infolist():
+        name = info.filename
+        lowered = name.lower()
+        if not (lowered.endswith(".xml") or lowered.endswith(".rels")):
+            continue
+        if prefixes and not name.startswith(prefixes):
+            continue
+        checked += 1
+        if checked > MAX_ZIP_MEMBERS:
+            raise ParseError("too_large", "XML 部件数量超出上限")
+        try:
+            raw = read_zip_member(archive, name)
+        except (KeyError, zipfile.BadZipFile, OSError, RuntimeError) as exc:
+            raise ParseError("corrupt", "压缩容器部件无法读取") from exc
+        if raw is None:
+            raise ParseError("corrupt", "压缩容器部件无法读取")
+        parse_xml_bytes(raw)

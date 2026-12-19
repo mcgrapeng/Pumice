@@ -12,7 +12,7 @@ from typing import Any
 
 from pumice.errors import ParseError
 from pumice.plugins.base import EngineContext, PageResult
-from pumice.plugins.office_common import open_zip_safely, precheck_xml_parts, table_html
+from pumice.plugins.common import open_zip_safely, precheck_xml_parts, table_html
 from pumice.plugins.office_xlsx_xml import (
     MAX_DECLARED_CELLS,
     chart_summaries,

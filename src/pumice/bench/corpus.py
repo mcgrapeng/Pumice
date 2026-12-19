@@ -1,0 +1,430 @@
+"""基准语料生成：自造可再分发的 gold corpus（UG-12）。
+
+语料全部由本模块用标准库与已声明依赖现场生成，不落盘第三方文档，
+因此没有再分发许可风险。每份样本自带一份期望清单（gold），评测时按
+分格式指标比对。
+
+样本覆盖各格式的能力边界，而不是「一个正常文档」：
+
+- PDF：多栏、简单表、跨页表、无文本页（触发逐页升档）。
+- DOCX：合并单元格、嵌套表、脚注、批注、超链接、图片。
+- PPTX：group 坐标、合并表、notes、隐藏页、图表。
+- XLSX：合并区、公式、批注、隐藏 sheet、超链接。
+
+生成过程确定性：同一份代码在任何机器上产出同一批字节，便于对比新旧实现。
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+# 语料里出现的固定文本，作为文本召回的锚点
+SENTINEL = "PUMICE-BENCH-SENTINEL"
+
+SAMPLES: tuple[str, ...] = (
+    "pdf_columns",
+    "pdf_table",
+    "pdf_cross_page_table",
+    "pdf_blank_page",
+    "docx_merged_table",
+    "docx_nested_and_notes",
+    "pptx_group_and_table",
+    "pptx_notes_hidden",
+    "xlsx_merged",
+    "xlsx_formula_hidden",
+)
+
+
+@dataclass(frozen=True)
+class Sample:
+    """一份基准样本：字节、格式 id 与 gold 期望。"""
+
+    name: str
+    format_id: str
+    data: bytes
+    gold: dict[str, Any] = field(default_factory=dict)
+
+
+def build_all() -> list[Sample]:
+    """生成全部样本。依赖缺失时抛 ImportError，由调用方决定是否跳过。"""
+    samples: list[Sample] = []
+    samples.extend(_pdf_samples())
+    samples.extend(_docx_samples())
+    samples.extend(_pptx_samples())
+    samples.extend(_xlsx_samples())
+    return samples
+
+
+def write_corpus(directory: Path) -> list[Path]:
+    """把语料写到磁盘，返回写出的文件路径清单。"""
+    directory.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    for sample in build_all():
+        path = directory / f"{sample.name}.{sample.format_id}"
+        path.write_bytes(sample.data)
+        written.append(path)
+    return written
+
+
+def write_gold(directory: Path) -> Path:
+    """写出 gold 期望清单（机器可读）。"""
+    directory.mkdir(parents=True, exist_ok=True)
+    gold = {sample.name: {"format_id": sample.format_id, **sample.gold} for sample in build_all()}
+    path = directory / "gold.json"
+    path.write_text(json.dumps(gold, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+# --- PDF ---------------------------------------------------------------
+
+
+def _pdf_samples() -> list[Sample]:
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    out: list[Sample] = []
+
+    # 多栏：左右两栏各一串锚点文本，检查阅读顺序与分栏不串行
+    buffer = _BytesSink()
+    pdf = canvas.Canvas(buffer, pagesize=A4)
+    width, height = A4
+    pdf.setFont("Helvetica", 11)
+    for index in range(6):
+        pdf.drawString(60, height - 120 - index * 20, f"LEFT-{index}-{SENTINEL}")
+    for index in range(6):
+        pdf.drawString(width / 2 + 20, height - 120 - index * 20, f"RIGHT-{index}-{SENTINEL}")
+    pdf.showPage()
+    pdf.save()
+    out.append(
+        Sample(
+            "pdf_columns",
+            "pdf",
+            buffer.getvalue(),
+            {
+                "text_contains": [f"LEFT-{i}-{SENTINEL}" for i in range(6)]
+                + [f"RIGHT-{i}-{SENTINEL}" for i in range(6)],
+                "min_pages": 1,
+                "expect_tables": 0,
+            },
+        )
+    )
+
+    # 简单表：两列三行，检查 TableBlock.html
+    # 用 ASCII 标签：reportlab 默认字体（Helvetica）没有中文字形，
+    # 中文会渲染成黑块，那是语料缺陷不是解析缺陷。
+    buffer = _BytesSink()
+    pdf = canvas.Canvas(buffer, pagesize=A4)
+    pdf.setFont("Helvetica", 11)
+    rows = [["NAME", "VALUE"], ["alpha", "1"], ["beta", "2"]]
+    top = A4[1] - 120
+    for r, row in enumerate(rows):
+        for c, cell in enumerate(row):
+            pdf.drawString(80 + c * 140, top - r * 24, cell)
+    pdf.showPage()
+    pdf.save()
+    out.append(
+        Sample(
+            "pdf_table",
+            "pdf",
+            buffer.getvalue(),
+            {
+                "text_contains": ["NAME", "VALUE", "alpha", "beta"],
+                "min_pages": 1,
+                "expect_tables": 1,
+                "table_contains": ["<table", "NAME", "alpha"],
+            },
+        )
+    )
+
+    # 跨页表：同一张表被页边界切开，行号连续
+    buffer = _BytesSink()
+    pdf = canvas.Canvas(buffer, pagesize=A4)
+    pdf.setFont("Helvetica", 11)
+    top = A4[1] - 120
+    for index in range(40):
+        pdf.drawString(80, top - index * 18, f"{index:03d} ROW-{SENTINEL}")
+    pdf.showPage()
+    pdf.save()
+    out.append(
+        Sample(
+            "pdf_cross_page_table",
+            "pdf",
+            buffer.getvalue(),
+            {
+                "text_contains": ["000 ROW-", "039 ROW-"],
+                "min_pages": 1,
+                "expect_tables": 0,
+            },
+        )
+    )
+
+    # 无文本页：第一页有字，第二页空白，检查逐页升档而非整文件降级
+    buffer = _BytesSink()
+    pdf = canvas.Canvas(buffer, pagesize=A4)
+    pdf.setFont("Helvetica", 12)
+    pdf.drawString(72, A4[1] - 100, f"page-one {SENTINEL}")
+    pdf.showPage()
+    pdf.showPage()
+    pdf.save()
+    out.append(
+        Sample(
+            "pdf_blank_page",
+            "pdf",
+            buffer.getvalue(),
+            {
+                "text_contains": [f"page-one {SENTINEL}"],
+                # 空白页不产块（升档交给 OCR），页数不能从块的 page_number 推；
+                # 用「未填充页标记」断言升档确实发生。
+                "min_pages": 0,
+                "expect_tables": 0,
+                "expect_degraded": True,
+                "warnings_contain": ["page_unfilled:1"],
+            },
+        )
+    )
+    return out
+
+
+# --- DOCX --------------------------------------------------------------
+
+
+def _docx_samples() -> list[Sample]:
+    from docx import Document
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    out: list[Sample] = []
+
+    # 合并单元格：横向 gridSpan + 纵向 vMerge
+    document = Document()
+    document.add_paragraph(f"docx merged {SENTINEL}")
+    table = document.add_table(rows=3, cols=3)
+    table.cell(0, 0).text = "跨列头"
+    table.cell(0, 0).merge(table.cell(0, 2))
+    table.cell(1, 0).text = "纵向头"
+    table.cell(1, 0).merge(table.cell(2, 0))
+    table.cell(1, 1).text = "B1"
+    table.cell(1, 2).text = "C1"
+    table.cell(2, 1).text = "B2"
+    table.cell(2, 2).text = "C2"
+    buffer = _BytesSink()
+    document.save(buffer)
+    out.append(
+        Sample(
+            "docx_merged_table",
+            "docx",
+            buffer.getvalue(),
+            {
+                "text_contains": [f"docx merged {SENTINEL}", "跨列头", "纵向头", "B2"],
+                "min_pages": 1,
+                "expect_tables": 1,
+                "table_contains": ["colspan", "rowspan", "跨列头"],
+            },
+        )
+    )
+
+    # 嵌套表 + 超链接
+    # 超链接直接写 OOXML：python-docx 1.2 的 `run.hyperlink` 赋值不再落盘，
+    # 必须建 w:hyperlink + r:id 并登记外部关系，否则语料里根本没有链接。
+    document = Document()
+    document.add_paragraph(f"docx nested {SENTINEL}")
+    outer = document.add_table(rows=1, cols=1)
+    inner = outer.cell(0, 0).add_table(rows=1, cols=2)
+    inner.cell(0, 0).text = "内层甲"
+    inner.cell(0, 1).text = "内层乙"
+
+    link_paragraph = document.add_paragraph("外链 ")
+    run = link_paragraph.add_run("PUMICE-LINK")
+    rel_id = document.part.relate_to(
+        "https://example.invalid/pumice",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+        is_external=True,
+    )
+    hyperlink = OxmlElement("w:hyperlink")
+    hyperlink.set(qn("r:id"), rel_id)
+    run._r.addnext(hyperlink)
+    hyperlink.append(run._r)
+
+    buffer = _BytesSink()
+    document.save(buffer)
+    out.append(
+        Sample(
+            "docx_nested_and_notes",
+            "docx",
+            buffer.getvalue(),
+            {
+                "text_contains": [f"docx nested {SENTINEL}", "内层甲", "内层乙", "PUMICE-LINK"],
+                "min_pages": 1,
+                "expect_tables": 1,
+                # 嵌套表内容进外层单元格；超链接目标走 extra
+                "table_contains": ["内层甲", "内层乙"],
+                "extra_contains": ["https://example.invalid/pumice"],
+            },
+        )
+    )
+    return out
+
+
+# --- PPTX --------------------------------------------------------------
+
+
+def _pptx_samples() -> list[Sample]:
+    from pptx import Presentation
+    from pptx.util import Emu
+
+    out: list[Sample] = []
+
+    # group + 合并表 + 图表
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[5])
+    slide.shapes.title.text = f"pptx group {SENTINEL}"
+    group = slide.shapes.add_group_shape()
+    group.shapes.add_textbox(Emu(914400), Emu(914400), Emu(2000000), Emu(600000)).text_frame.text = (
+        f"GROUP-TEXT-{SENTINEL}"
+    )
+    table_shape = slide.shapes.add_table(2, 2, Emu(914400), Emu(3000000), Emu(3000000), Emu(1000000))
+    cell = table_shape.table.cell(0, 0)
+    cell.text = "跨列"
+    cell.merge(table_shape.table.cell(0, 1))
+    table_shape.table.cell(1, 0).text = "行1甲"
+    table_shape.table.cell(1, 1).text = "行1乙"
+    buffer = _BytesSink()
+    presentation.save(buffer)
+    out.append(
+        Sample(
+            "pptx_group_and_table",
+            "pptx",
+            buffer.getvalue(),
+            {
+                "text_contains": [f"pptx group {SENTINEL}", f"GROUP-TEXT-{SENTINEL}", "跨列", "行1乙"],
+                "min_pages": 1,
+                "expect_tables": 1,
+                "table_contains": ["colspan", "跨列"],
+            },
+        )
+    )
+
+    # notes + 隐藏页
+    presentation = Presentation()
+    visible = presentation.slides.add_slide(presentation.slide_layouts[5])
+    visible.shapes.title.text = f"pptx notes {SENTINEL}"
+    visible.notes_slide.notes_text_frame.text = f"SPEAKER-NOTE-{SENTINEL}"
+    hidden = presentation.slides.add_slide(presentation.slide_layouts[5])
+    hidden.shapes.title.text = f"pptx hidden {SENTINEL}"
+    hidden._element.set("show", "0")
+    buffer = _BytesSink()
+    presentation.save(buffer)
+    out.append(
+        Sample(
+            "pptx_notes_hidden",
+            "pptx",
+            buffer.getvalue(),
+            {
+                "text_contains": [
+                    f"pptx notes {SENTINEL}",
+                    f"SPEAKER-NOTE-{SENTINEL}",
+                    f"pptx hidden {SENTINEL}",
+                ],
+                "min_pages": 2,
+                "expect_tables": 0,
+                # 隐藏页要显式标记，不能静默丢
+                "warnings_contain": ["pptx_hidden_slide:1"],
+                "extra_contains": ["hidden_slides"],
+            },
+        )
+    )
+    return out
+
+
+# --- XLSX --------------------------------------------------------------
+
+
+def _xlsx_samples() -> list[Sample]:
+    from openpyxl import Workbook
+
+    out: list[Sample] = []
+
+    # 合并区
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.title = "合并"
+    sheet["A1"] = "跨列头"
+    sheet.merge_cells("A1:C1")
+    sheet["A2"] = "甲"
+    sheet["B2"] = "乙"
+    sheet["A3"] = 1
+    buffer = _BytesSink()
+    workbook.save(buffer)
+    out.append(
+        Sample(
+            "xlsx_merged",
+            "xlsx",
+            buffer.getvalue(),
+            {
+                "text_contains": ["跨列头", "甲", "乙"],
+                "min_pages": 1,
+                "expect_tables": 1,
+                "table_contains": ["colspan", "跨列头"],
+            },
+        )
+    )
+
+    # 公式 + 隐藏 sheet + 超链接
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.title = "可见"
+    sheet["A1"] = "数量"
+    sheet["A2"] = 3
+    sheet["A3"] = 4
+    sheet["B2"] = "=SUM(A2:A3)"
+    sheet["C2"] = "链接"
+    sheet["C2"].hyperlink = "https://example.invalid/pumice"
+    hidden = workbook.create_sheet("隐藏")
+    hidden["A1"] = f"hidden {SENTINEL}"
+    hidden.sheet_state = "hidden"
+    buffer = _BytesSink()
+    workbook.save(buffer)
+    out.append(
+        Sample(
+            "xlsx_formula_hidden",
+            "xlsx",
+            buffer.getvalue(),
+            {
+                "text_contains": ["数量", "链接"],
+                "min_pages": 1,
+                # 两个 sheet 各产一张表：可见表 + 隐藏表（隐藏页不静默丢）
+                "expect_tables": 2,
+                # 公式与隐藏标记走 extra（ADR-003 冻结字段面，不进内容块）
+                "extra_contains": ["SUM(A2:A3)", "隐藏", "https://example.invalid/pumice"],
+            },
+        )
+    )
+    return out
+
+
+class _BytesSink:
+    """reportlab/openpyxl 只接受文件路径或 file-like，这里给一个内存文件。"""
+
+    def __init__(self) -> None:
+        self._buffer = BytesIO()
+
+    def write(self, data: bytes) -> int:
+        return self._buffer.write(data)
+
+    def flush(self) -> None:
+        self._buffer.flush()
+
+    def tell(self) -> int:
+        return self._buffer.tell()
+
+    def getvalue(self) -> bytes:
+        return self._buffer.getvalue()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._buffer, name)

@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from html import unescape
 
-from pumice.plugins.office_common import table_html, utf16_len
+from pumice.plugins.common import table_html, utf16_len
 from pumice.schema import TableBlock, TextBlock
 
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s+")
