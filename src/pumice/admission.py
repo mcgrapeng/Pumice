@@ -38,6 +38,7 @@ class Whitelist:
     system_binaries: dict[str, dict[str, str]]
     exception: dict[str, dict[str, str]]
     gpu_plugins: dict[str, dict[str, str]]
+    external_services: dict[str, dict[str, str]]
 
 
 def whitelist_path() -> Path:
@@ -69,6 +70,11 @@ def load_whitelist(path: str | Path | None = None) -> Whitelist:
         gpu_plugins={
             name: dict(entry)
             for name, entry in raw.get("gpu_plugins", {}).items()
+            if not name.startswith("_")
+        },
+        external_services={
+            name: dict(entry)
+            for name, entry in raw.get("external_services", {}).items()
             if not name.startswith("_")
         },
     )

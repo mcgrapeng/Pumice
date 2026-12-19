@@ -111,6 +111,15 @@
       "note": "转发到本机常驻的 GPU OCR 服务（OpenAI 兼容 /v1/chat/completions）；Pumice 侧不 import GPU 栈，服务端镜像与权重由客户另行离线导入"
     }
   },
+  "external_services": {
+    "_comment": "复用客户既有部署的外部服务插件。与 exception（许可例外通道）不同：这里登记的是服务依赖，不是许可问题；与 gpu_plugins（算力要求）也不同：这类插件不需要 GPU。插件自身只发 HTTP，不 import 服务端的库。",
+    "mineru": {
+      "license_id": "MIT",
+      "service_url_env": "PUMICE_MINERU_URL",
+      "service_protocol": "MinerU 3.2.3 POST /file_parse（multipart/form-data）",
+      "note": "复用客户既有的 MinerU 部署做 PDF 版面分析与表格识别。服务端依赖闭包含 PyMuPDF（AGPL-3.0 OR Artifex Commercial），整个留在服务端，不传染到 Pumice 交付的私有化镜像"
+    }
+  },
   "exception": {
     "soffice-pdf": {
       "license_id": "MPL-2.0",

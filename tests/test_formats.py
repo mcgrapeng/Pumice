@@ -98,25 +98,30 @@ def _chain(spec: FormatSpec) -> list[tuple[str | None, tuple[str, ...], str]]:
     ids=[cell[0] for cell in CELLS],
 )
 def test_matrix_cell_has_registered_chain(format_id, file_name, payload):
-    """每一格的降级链都指向可用引擎：默认栈里的、许可例外里的，或 GPU 登记过的。"""
+    """每一格的降级链都指向可用引擎。
+
+    合法成员有四类：默认栈里的、许可例外通道里的、GPU 登记过的、外部
+    服务登记过的（复用客户既有部署）。后三类默认都不进能力池——但必须
+    在白名单里登记在案，否则降级链上会挂着来路不明的插件名。
+    """
     spec: FormatSpec = FORMAT_BY_ID[format_id]
     assert spec.tiers, f"{format_id} 没有降级链"
     whitelist = load_whitelist()
-    exceptions = frozenset(whitelist.exception)
-    gpu_plugins = frozenset(whitelist.gpu_plugins)
+    registered = (
+        frozenset(whitelist.exception)
+        | frozenset(whitelist.gpu_plugins)
+        | frozenset(whitelist.external_services)
+    )
     for converter, plugins, target in _chain(spec):
         if converter:
-            assert converter in PLUGINS or converter in exceptions, (
-                f"{format_id} 的转换器 {converter} 既没进默认栈也没登记为例外组件"
+            assert converter in PLUGINS or converter in registered, (
+                f"{format_id} 的转换器 {converter} 既没进默认栈也没登记"
             )
         assert plugins, f"{format_id} 有空档位"
         for name in plugins:
             plugin = PLUGINS.get(name)
             if plugin is None:
-                # GPU 插件默认不进能力池（要显式开 GPU 开关），但必须登记在案。
-                assert name in exceptions or name in gpu_plugins, (
-                    f"{format_id} 的插件 {name} 既没进默认栈也没登记"
-                )
+                assert name in registered, f"{format_id} 的插件 {name} 既没进默认栈也没登记"
                 continue
             assert target in plugin.formats, f"{name} 不支持 {target}"
 

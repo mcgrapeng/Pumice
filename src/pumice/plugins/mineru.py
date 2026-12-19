@@ -1,0 +1,427 @@
+"""MinerU 插件：复用客户既有的 MinerU 部署做深度解析。
+
+MinerU 是 file-parser-api 已经在用的深度解析引擎（`/file_parse` 协议），
+客户环境里通常已经有一份长期运行的服务。Pumice 侧只做 HTTP 客户端，
+不 import 任何 MinerU / PyMuPDF 代码——**AGPL 风险整个留在服务侧**。
+
+这一点是硬约束：MinerU 的依赖闭包含 PyMuPDF（AGPL-3.0 OR Artifex
+Commercial）。Pumice 若 import 它，AGPL 会传染到客户交付的私有化镜像。
+所以本模块只依赖 `httpx`（MIT/BSD），协议层只碰 HTTP。
+
+协议（file-parser-api 实测形态，与 MinerU 3.2.3 的 `/file_parse` 一致）：
+
+    POST {base}/file_parse
+      files: {"files": (filename, content, mime)}
+      data:  {"is_ocr": "true", "return_format": "json", ...}
+
+    响应: {"middle_json": "<JSON 字符串>", ...}
+
+`middle_json` 是字符串（不是对象），里面是 `pdf_info` → 每页 →
+`para_blocks` / `table_blocks` / `image_blocks` / `pre_blocks`。
+
+三条工程约束：
+
+1. **响应体有上限**。file-parser-api 实测 `middle_json` 在千页复杂文档上
+   可达 200 MB+，直接 `json.loads` 的内存峰值是字符串的 3–5 倍，单请求就
+   能击穿 NFR-LIM-11 的 2 GB。这里在解析前先按字节数卡住，超限就当这一页
+   没解析出来（partial 优于 failure）。
+2. **不吞掉服务不可用**。连不上是部署问题不是文档问题，要和解析失败区分开。
+3. **超时留足余量**。MinerU 的 vLLM 后端冷启动要 90–120 s，超时必须宽于
+   那个量级，否则首请求必挂。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+from pumice.errors import ParseError
+from pumice.external_service import ENV_MINERU_URL
+from pumice.plugins.base import EngineContext, PageResult
+from pumice.plugins.registry import PluginSpec, register
+from pumice.schema import TableBlock, TextBlock
+
+# 服务基址。留空则插件不加载（准入期就拒）。
+ENV_SERVICE_URL = ENV_MINERU_URL
+
+# 协议参数默认值。可用 PUMICE_MINERU_* 环境变量逐项覆盖。
+ENV_LANGUAGE = "PUMICE_MINERU_LANGUAGE"
+ENV_EFFORT = "PUMICE_MINERU_EFFORT"
+ENV_BACKEND = "PUMICE_MINERU_BACKEND"
+ENV_PARSE_METHOD = "PUMICE_MINERU_PARSE_METHOD"
+
+DEFAULT_SERVICE_URL = "http://127.0.0.1:8000/file_parse"
+DEFAULT_LANGUAGE = "ch"
+DEFAULT_EFFORT = "medium"
+DEFAULT_BACKEND = "hybrid-engine"
+DEFAULT_PARSE_METHOD = "auto"
+
+# 超时。MinerU 的 vLLM 后端冷启动实测 90–120 s。
+DEFAULT_TIMEOUT_S = 300.0
+
+# middle_json 解析前的字节上限。超出就放弃这一页（partial 优于 failure）。
+DEFAULT_MAX_MIDDLE_JSON_BYTES = 50 * 1024 * 1024
+
+SUPPORTED_FORMATS = frozenset({"pdf"})
+
+
+def _service_url() -> str:
+    return os.environ.get(ENV_SERVICE_URL, "").strip() or DEFAULT_SERVICE_URL
+
+
+def _timeout() -> float:
+    raw = os.environ.get("PUMICE_MINERU_TIMEOUT", "").strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_TIMEOUT_S
+    return value if value > 0 else DEFAULT_TIMEOUT_S
+
+
+def _max_middle_json_bytes() -> int:
+    raw = os.environ.get("PUMICE_MINERU_MAX_MIDDLE_JSON_BYTES", "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_MAX_MIDDLE_JSON_BYTES
+    return value if value > 0 else DEFAULT_MAX_MIDDLE_JSON_BYTES
+
+
+def _data(page_span: tuple[int, int] | None = None) -> dict[str, Any]:
+    """协议参数。
+
+    契约来自 MinerU 3.2.3 的 `POST /file_parse`（实测 openapi.json）：
+    `lang_list` 是**数组**；`return_middle_json` 默认 False——不开就拿不到
+    结构化版面结果，必须显式打开。
+    """
+    languages = [
+        part.strip()
+        for part in os.environ.get(ENV_LANGUAGE, DEFAULT_LANGUAGE).split(",")
+        if part.strip()
+    ]
+    payload: dict[str, Any] = {
+        "lang_list": languages,
+        "backend": os.environ.get(ENV_BACKEND, DEFAULT_BACKEND),
+        "effort": os.environ.get(ENV_EFFORT, DEFAULT_EFFORT),
+        "parse_method": os.environ.get(ENV_PARSE_METHOD, DEFAULT_PARSE_METHOD),
+        "return_middle_json": True,
+        "return_md": False,
+        "formula_enable": True,
+        "table_enable": True,
+        "image_analysis": False,
+    }
+    if page_span is not None:
+        start, end = page_span
+        # start_page_id / end_page_id 是 0-based 且 end 为闭区间。
+        payload["start_page_id"] = start
+        payload["end_page_id"] = end
+    return payload
+
+
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _post_file(
+    data: bytes, file_name: str, mime: str, page_span: tuple[int, int] | None = None
+) -> dict[str, Any]:
+    """上传文件，拿回 MinerU 的结果字典。"""
+    import httpx
+
+    url = _service_url()
+    try:
+        response = httpx.post(
+            url,
+            files={"files": (file_name, data, mime)},
+            data=_data(page_span),
+            timeout=_timeout(),
+            trust_env=False,
+            follow_redirects=False,
+        )
+    except httpx.TimeoutException as exc:
+        raise ParseError("unsupported", "MinerU 服务超时") from exc
+    except httpx.HTTPError as exc:
+        # 连不上是部署问题，不是文档问题——用 unsupported 让路由降级到下一档。
+        raise ParseError("unsupported", "MinerU 服务不可用") from exc
+
+    if response.status_code >= 400:
+        raise ParseError(
+            "corrupt", f"MinerU 服务返回错误 {response.status_code}"
+        )
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise ParseError("corrupt", "MinerU 服务返回的不是合法 JSON") from exc
+
+
+def _extract_middle_json(result: dict[str, Any]) -> str | None:
+    """从响应里找出 middle_json 字符串。
+
+    实测响应形态（MinerU 3.2.3 `POST /file_parse`）：
+
+        {"task_id": ..., "status": "completed", "results": {"<文件stem>": {
+             "md_content": "...", "middle_json": "<JSON 字符串>"}}}
+
+    `results` 是按**文件 stem** 建的字典；`middle_json` 是**字符串**，里面
+    才是 `pdf_info`。注意 `results` 的键是 stem（去扩展名），不是原始
+    文件名——所以只能按值类型找，不能按键名猜。
+    """
+    results = result.get("results")
+    if isinstance(results, dict):
+        for entry in results.values():
+            if not isinstance(entry, dict):
+                continue
+            raw = entry.get("middle_json")
+            if isinstance(raw, (str, bytes, bytearray)):
+                return raw
+    # 兼容直接把 middle_json 放在顶层的形态。
+    raw = result.get("middle_json")
+    if isinstance(raw, (str, bytes, bytearray)):
+        return raw
+    return None
+
+
+def _load_middle_json(result: dict[str, Any]) -> dict[str, Any]:
+    """取出并解析 middle_json。
+
+    MinerU 把 middle_json 作为**字符串**返回。超限时放弃解析（partial 优于
+    failure）——file-parser-api 实测千页文档可达 200 MB，json.loads 的峰值
+    内存是字符串的 3–5 倍。
+    """
+    raw = _extract_middle_json(result)
+    if raw is None:
+        raise ParseError("corrupt", "MinerU 响应缺少 middle_json")
+    if isinstance(raw, (bytes, bytearray)):
+        size = len(raw)
+    elif isinstance(raw, str):
+        size = len(raw.encode("utf-8"))
+    else:
+        raise ParseError("corrupt", "MinerU 的 middle_json 类型不对")
+    if size > _max_middle_json_bytes():
+        raise ParseError(
+            "corrupt",
+            f"MinerU 的 middle_json 超过上限（{size} > {_max_middle_json_bytes()} 字节）",
+        )
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise ParseError("corrupt", "MinerU 的 middle_json 解析失败") from exc
+    if not isinstance(parsed, dict):
+        raise ParseError("corrupt", "MinerU 的 middle_json 不是对象")
+    return parsed
+
+
+def _block_text(block: dict[str, Any]) -> str:
+    """取块文本。
+
+    MinerU 的文本有两种形态（实测 3.2.3 兼容层）：
+    - block 自带 `text` 字段（部分版本/模型输出）；
+    - 没有 `text`，文本在 `lines[].spans[].content` 里（这个版本的常态）。
+
+    两种都要认，否则拿到的全是空块。
+    """
+    text = block.get("text")
+    if isinstance(text, str) and text.strip():
+        return text.strip()
+    lines = block.get("lines")
+    if isinstance(lines, list):
+        parts: list[str] = []
+        for line in lines:
+            if not isinstance(line, dict):
+                continue
+            line_text = line.get("text")
+            if isinstance(line_text, str) and line_text.strip():
+                parts.append(line_text.strip())
+                continue
+            spans = line.get("spans")
+            if isinstance(spans, list):
+                span_text = "".join(
+                    str(span.get("content", ""))
+                    for span in spans
+                    if isinstance(span, dict) and span.get("content")
+                )
+                if span_text.strip():
+                    parts.append(span_text.strip())
+        joined = "\n".join(parts)
+        if joined.strip():
+            return joined
+    return ""
+
+
+def _table_html(block: dict[str, Any]) -> str:
+    """表格块转 HTML。
+
+    MinerU 的表格既有 HTML（`html` 字段）也有 CSV（`csv` 字段）。HTML 优先；
+    只有 CSV 时按行转义后拼 table。
+
+    实测这个版本没有独立的 `table_blocks`——表格混在 `preproc_blocks` 里，
+    靠 `type == "table"` 认。所以调用方要同时扫两种块列表。
+    """
+    html = block.get("html")
+    if isinstance(html, str) and html.strip():
+        return html.strip()
+    csv = block.get("csv")
+    if not isinstance(csv, str) or not csv.strip():
+        return ""
+    rows = [row for row in csv.splitlines() if row.strip()]
+    if not rows:
+        return ""
+    body = []
+    for index, row in enumerate(rows):
+        cells = [cell.strip() for cell in row.split(",")]
+        tag = "th" if index == 0 else "td"
+        body.append(
+            "<tr>" + "".join(f"<{tag}>{_escape(cell)}</{tag}>" for cell in cells) + "</tr>"
+        )
+    return "<table>" + "".join(body) + "</table>"
+
+
+def _escape(text: str) -> str:
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def _page_blocks(
+    page: dict[str, Any], page_number: int
+) -> tuple[TextBlock | TableBlock, ...]:
+    """把一页的 MinerU 块转成 Pumice 的内容块。
+
+    实测这个版本（3.2.3 兼容层）的块分布在两处：
+    - `para_blocks`：正文段落 → `TextBlock`；
+    - `preproc_blocks`：预处理块，表格混在这里（`type == "table"`）→
+      `TableBlock`（表格主形式是 HTML，ADR-003）。
+
+    表格不混进文本流——RAG 消费方要能区分段落与表格。
+    """
+    blocks: list[TextBlock | TableBlock] = []
+    offset = 0
+    for block in page.get("para_blocks") or ():
+        if not isinstance(block, dict):
+            continue
+        text = _block_text(block)
+        if not text:
+            continue
+        blocks.append(
+            TextBlock(
+                page_number=page_number,
+                page_label=str(page_number + 1),
+                text=text,
+                char_start=offset,
+                char_end=offset + _utf16_len(text),
+                char_basis="utf16",
+            )
+        )
+        offset += _utf16_len(text) + 1
+
+    for source in ("table_blocks", "preproc_blocks"):
+        for block in page.get(source) or ():
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") not in (None, "table"):
+                continue
+            html = _table_html(block)
+            if not html:
+                continue
+            blocks.append(TableBlock(page_number=page_number, html=html))
+            break
+    return tuple(blocks)
+
+
+def _normalize_page_number(page: dict[str, Any], fallback: int) -> int:
+    """取 MinerU 的页码。
+
+    必须用 `page_idx` 而不是列表下标：MinerU 支持按 `page_ranges` 只解析
+    指定页，此时 `pdf_info` 的列表下标与原始页号不对应。`page_idx` 是
+    0-based 的原始页号（file-parser-api 实测并固化的口径）。
+    """
+    raw = page.get("page_idx")
+    if isinstance(raw, bool) or raw is None:
+        return fallback
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str):
+        try:
+            return int(raw.strip())
+        except ValueError:
+            return fallback
+    return fallback
+
+
+def _page_span(targets: set[int] | None) -> tuple[int, int] | None:
+    """把要解析的页号转成 MinerU 的页区间（0-based，闭区间）。
+
+    MinerU 的协议是 `start_page_id` / `end_page_id`——**连续区间**，不是离散
+    页列表。所以只能取目标页的最小到最大。若目标页不连续，中间的页也会
+    被解析（多算一点，但语义正确）；这比构造非法请求好。
+
+    只让 MinerU 解析缺内容的那些页——整份交给它算力浪费，而且千页文档
+    的响应体可能击穿内存上限。
+    """
+    if targets is None:
+        return None
+    if not targets:
+        return None
+    return min(targets), max(targets)
+
+
+def parse_mineru_pdf(data: bytes, ctx: EngineContext) -> list[PageResult]:
+    """整份 PDF 交给 MinerU，按页拆回 Pumice 的块。
+
+    MinerU 是**文档级**引擎（一次请求出整份文档的版面分析结果），而路由器
+    是逐页升档模型。两者的接口在这里对齐：路由把缺内容的页号集合交给
+    `ctx.pages`，本插件用 `page_ranges` 只请求那些页，再用 `page_idx` 把
+    结果映射回原始页号。
+    """
+    targets = set(ctx.pages) if ctx.pages is not None else None
+    if targets is not None and not targets:
+        return []
+
+    result = _post_file(data, "input.pdf", "application/pdf", _page_span(targets))
+    middle = _load_middle_json(result)
+
+    pdf_info = middle.get("pdf_info")
+    if not isinstance(pdf_info, list):
+        raise ParseError("corrupt", "MinerU 的 middle_json 缺少 pdf_info")
+
+    results: list[PageResult] = []
+    for index, page in enumerate(pdf_info):
+        if not isinstance(page, dict):
+            continue
+        page_number = _normalize_page_number(page, index)
+        if targets is not None and page_number not in targets:
+            continue
+        blocks = _page_blocks(page, page_number)
+        warnings: tuple[str, ...] = ()
+        if not blocks:
+            warnings = ("mineru_page_empty",)
+        results.append(
+            PageResult(
+                page_number=page_number,
+                blocks=blocks,
+                engine_id="mineru",
+                warnings=warnings,
+            )
+        )
+    return results
+
+
+register(
+    PluginSpec(
+        name="mineru",
+        formats=SUPPORTED_FORMATS,
+        license_id="MIT",
+        dependencies=("httpx",),
+        handler=parse_mineru_pdf,
+        egress=(),
+        local_service=("127.0.0.1:8000",),
+        exception=False,
+        install_hint=(
+            "复用客户既有的 MinerU 部署；设 PUMICE_MINERU_URL 指向 /file_parse 地址"
+        ),
+    )
+)

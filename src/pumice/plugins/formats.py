@@ -28,6 +28,9 @@ _OCR_PDF = Tier(plugins=("rapidocr-pdf", "tesseract-pdf"))
 # GPU OCR 层：转发到本机常驻的 GPU 服务（Tesseract 精度不够时的高保真档）。
 # 默认不加载——没开 PUMICE_ENABLE_GPU 时这一档整档跳过，退回 Tesseract。
 _OCR_GPU = Tier(plugins=("gpu-ocr",))
+# 深度解析层：MinerU 服务端做版面分析与表格识别。OCR 拿不到结构时的兜底。
+# 默认不加载——要显式设 PUMICE_MINERU_URL 指向客户既有的 MinerU 部署。
+_MINERU = Tier(plugins=("mineru",))
 # 渲染层：先经 LibreOffice 转 PDF，再走文本层
 _RENDER = Tier(plugins=("pdf-inspector", "pdf-text", "pdftotext"), converter="soffice-pdf")
 
@@ -96,7 +99,7 @@ FORMATS: tuple[FormatSpec, ...] = (
         "pdf",
         (".pdf",),
         ("application/pdf",),
-        (_TEXT, _OCR_PDF),
+        (_TEXT, _OCR_PDF, _MINERU),
         magic=(b"%PDF-",),
     ),
     FormatSpec(
