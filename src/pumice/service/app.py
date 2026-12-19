@@ -26,7 +26,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from pumice import __version__
 from pumice.api_models import HealthResponse, JobList, JobResponse, JobSummary
@@ -52,6 +52,7 @@ from pumice.queue import (
 from pumice.schema import SCHEMA_VERSION
 from pumice.service.uploads import Upload, read_upload
 from pumice.storage import ObjectStore, build_store, result_key, source_key
+from pumice.ui import index_html
 from pumice.worker import Worker
 
 router = APIRouter()
@@ -547,6 +548,7 @@ def create_app(
     app = FastAPI(title="Pumice", version=__version__, lifespan=lifespan)
     app.state.runtime = runtime
     app.include_router(router)
+    _mount_ui(app)
     _describe_contract(app)
 
     @app.exception_handler(ApiError)
@@ -572,6 +574,36 @@ def create_app(
         return await _with_request_id(response, request.state.request_id)
 
     return app
+
+
+def _mount_ui(app: FastAPI) -> None:
+    """挂上解析可视化界面。
+
+    零构建：单页 HTML + 内联 CSS/JS，pdf.js 从 `vendor/` 本地加载——
+    私有化环境没有外网，也不该为了看个界面引入 Node 工具链
+    （对照 docling-serve 的做法：它的构建产物进 wheel，但那条路要引入
+    React + Vite + Tailwind 的构建链）。
+
+    界面**不要求鉴权**：它只是个渲染壳，真正的数据仍走受保护的 API
+    端点——前端把 API Key 放在 localStorage 里自己带。
+    """
+    from starlette.staticfiles import StaticFiles
+
+    from pumice.ui import UI_DIR, VENDOR_DIR
+
+    if not (UI_DIR / "index.html").exists():
+        return
+    app.mount("/ui/vendor", StaticFiles(directory=str(VENDOR_DIR)), name="ui-vendor")
+
+    @app.get("/ui", include_in_schema=False)
+    async def ui_index() -> Response:
+        # 重定向到带尾斜杠的路径——页面里的相对引用以目录为基准，
+        # `/ui`（无尾斜杠）会把 `vendor/` 解析到站点根目录去。
+        return RedirectResponse(url="/ui/", status_code=307)
+
+    @app.get("/ui/", include_in_schema=False)
+    async def ui_index_slash() -> Response:
+        return Response(content=index_html(), media_type="text/html; charset=utf-8")
 
 
 def _describe_contract(app: FastAPI) -> None:

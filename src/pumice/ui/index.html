@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pumice 解析可视化</title>
+<style>
+  :root {
+    --fg: #1a1a1a;
+    --muted: #6b6b6b;
+    --border: #e2e2e2;
+    --surface: #ffffff;
+    --bg: #f7f7f8;
+    --accent: #2563eb;
+    --c1: #2563eb;
+    --c2: #d97706;
+    --c3: #059669;
+    --c4: #dc2626;
+    --good: #059669;
+    --fair: #d97706;
+    --poor: #dc2626;
+    --radius: 6px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fg: #e8e8e8; --muted: #9a9a9a; --border: #333; --surface: #1a1a1a;
+      --bg: #111; --accent: #60a5fa;
+      --c1: #60a5fa; --c2: #fbbf24; --c3: #34d399; --c4: #f87171;
+      --good: #34d399; --fair: #fbbf24; --poor: #f87171;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+          "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    color: var(--fg); background: var(--bg);
+    display: flex; flex-direction: column;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 10px 16px; background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: .01em; }
+  .spacer { flex: 1; }
+  button {
+    font: inherit; padding: 5px 12px; border-radius: var(--radius);
+    border: 1px solid var(--border); background: var(--surface); color: var(--fg);
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover:not(:disabled) { opacity: .88; color: #fff; }
+  input[type=text] {
+    font: inherit; padding: 5px 10px; border-radius: var(--radius);
+    border: 1px solid var(--border); background: var(--bg); color: var(--fg);
+    min-width: 320px;
+  }
+  main { flex: 1; display: flex; min-height: 0; }
+  #left, #right { overflow: auto; }
+  #left { flex: 1.15; padding: 16px; border-right: 1px solid var(--border); }
+  #right { flex: 1; padding: 16px; }
+  section { margin-bottom: 20px; }
+  section > h2 {
+    font-size: 12px; text-transform: uppercase; letter-spacing: .08em;
+    color: var(--muted); margin: 0 0 8px; font-weight: 600;
+  }
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 12px;
+  }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+  .stat { background: var(--surface); border: 1px solid var(--border);
+          border-radius: var(--radius); padding: 8px 10px; }
+  .stat .k { font-size: 11px; color: var(--muted); }
+  .stat .v { font-size: 15px; font-weight: 600; margin-top: 2px; }
+  .badge {
+    display: inline-block; padding: 1px 7px; border-radius: 10px;
+    font-size: 11px; font-weight: 600; border: 1px solid currentColor;
+  }
+  .badge.good { color: var(--good); }
+  .badge.fair { color: var(--fair); }
+  .badge.poor { color: var(--poor); }
+  .badge.excellent { color: var(--good); }
+  .badge.unspecified { color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  tbody tr:hover { background: var(--bg); cursor: pointer; }
+  .mono { font-family: var(--mono); font-size: 12px; }
+  .muted { color: var(--muted); }
+  #pages { display: flex; flex-direction: column; gap: 14px; align-items: center; }
+  .page-wrap { position: relative; background: var(--surface);
+               border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  .page-wrap canvas { display: block; }
+  .overlay { position: absolute; inset: 0; pointer-events: none; }
+  .overlay rect { fill: var(--c1); fill-opacity: .0001; stroke: var(--c1);
+                  stroke-width: 1; vector-effect: non-scaling-stroke; cursor: pointer; }
+  .overlay rect:hover { fill-opacity: .14; }
+  .overlay rect.sel { fill: var(--c2); fill-opacity: .18; stroke: var(--c2); stroke-width: 2; }
+  .overlay rect[data-kind="table"] { stroke: var(--c3); }
+  .overlay rect[data-kind="table"]:hover { fill: var(--c3); }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px;
+              margin-right: 4px; vertical-align: -1px; }
+  .block-item { padding: 7px 9px; border-bottom: 1px solid var(--border); cursor: pointer; }
+  .block-item:hover { background: var(--bg); }
+  .block-item.sel { background: var(--bg); box-shadow: inset 3px 0 0 var(--c2); }
+  .block-item .kind { font-size: 11px; color: var(--muted); }
+  .block-item .txt { font-size: 13px; margin-top: 2px;
+                     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+                     overflow: hidden; }
+  #status { font-size: 12px; color: var(--muted); }
+  #status.err { color: var(--poor); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pumice 解析可视化</h1>
+  <input type="text" id="jobId" placeholder="任务 ID" spellcheck="false">
+  <button id="load">载入</button>
+  <button id="toggleSource" class="primary">显示原文对照</button>
+  <span class="spacer"></span>
+  <span id="status">输入任务 ID，或从 API 提交任务后载入。</span>
+</header>
+
+<main>
+  <div id="left">
+    <div id="pages"></div>
+  </div>
+  <div id="right">
+    <section id="processSection" class="hidden">
+      <h2>解析过程</h2>
+      <div class="grid" id="processStats"></div>
+    </section>
+
+    <section id="qualitySection" class="hidden">
+      <h2>逐页结构健康度</h2>
+      <div class="card">
+        <table>
+          <thead><tr><th>页</th><th>等级</th><th>乱码率</th><th>边界断裂</th></tr></thead>
+          <tbody id="qualityRows"></tbody>
+        </table>
+      </div>
+      <p class="muted" style="font-size:12px;margin:8px 0 0">
+        这是结构健康度，不是解析准确率——准确率需要人工标注的基准答案，线上拿不到。
+      </p>
+    </section>
+
+    <section id="blocksSection" class="hidden">
+      <h2>解析结果</h2>
+      <div class="legend" style="margin-bottom:8px">
+        <span><i style="background:var(--c1)"></i>文本块</span>
+        <span><i style="background:var(--c3)"></i>表格块</span>
+        <span><i style="background:var(--c2)"></i>选中</span>
+      </div>
+      <div class="card" id="blocks"></div>
+    </section>
+  </div>
+</main>
+
+<script type="module">
+import * as pdfjsLib from "/ui/vendor/pdf.min.mjs";
+pdfjsLib.GlobalWorkerOptions.workerSrc = "/ui/vendor/pdf.worker.min.mjs";
+
+const $ = (id) => document.getElementById(id);
+const state = { job: null, result: null, pdf: null, selected: null };
+
+function setStatus(text, isError = false) {
+  const el = $("status");
+  el.textContent = text;
+  el.classList.toggle("err", isError);
+}
+
+const GRADES = ["excellent", "good", "fair", "poor"];
+function gradeBadge(grade) {
+  const cls = GRADES.includes(grade) ? grade : "unspecified";
+  return `<span class="badge ${cls}">${grade}</span>`;
+}
+
+async function api(path) {
+  const key = localStorage.getItem("pumice.apiKey") || "";
+  const res = await fetch(path, { headers: key ? { "X-Pumice-Api-Key": key } : {} });
+  if (!res.ok) {
+    let code = res.status;
+    try { code = (await res.json()).error?.code ?? res.status; } catch (_) {}
+    throw new Error(`${res.status} ${code}`);
+  }
+  return res;
+}
+
+async function loadJob(jobId) {
+  setStatus("载入中…");
+  try {
+    const res = await api(`/v1/jobs/${jobId}`);
+    const job = await res.json();
+    state.job = job;
+    if (job.status !== "succeeded") {
+      setStatus(`任务状态：${job.status}`, true);
+      return;
+    }
+    let result = job.result;
+    if (!result || typeof result !== "object" || !("content" in result)) {
+      // 结果外置：走引用取回
+      const r2 = await api(`/v1/jobs/${jobId}/result`);
+      const j2 = await r2.json();
+      result = j2.result;
+    }
+    state.result = result;
+    renderProcess(result);
+    renderQuality(result);
+    renderBlocks(result);
+    setStatus(`已载入 ${result.content.length} 个块。`);
+  } catch (err) {
+    setStatus(`载入失败：${err.message}`, true);
+  }
+}
+
+function renderProcess(result) {
+  const extra = result.extra || {};
+  const diag = result.diagnostics || {};
+  const engines = extra.engine__pages || {};
+  const perEngine = {};
+  for (const name of Object.values(engines)) perEngine[name] = (perEngine[name] || 0) + 1;
+  const engineRows = Object.entries(perEngine)
+    .map(([name, n]) => `<div class="stat"><div class="k">${esc(name)}</div><div class="v">${n} 页</div></div>`)
+    .join("");
+  const stats = [
+    `<div class="stat"><div class="k">主引擎</div><div class="v">${esc(extra.engine__primary || "—")}</div></div>`,
+    `<div class="stat"><div class="k">块总数</div><div class="v">${result.content.length}</div></div>`,
+    `<div class="stat"><div class="k">降级</div><div class="v">${diag.degraded ? "是" : "否"}</div></div>`,
+    `<div class="stat"><div class="k">截断</div><div class="v">${diag.truncated ? "是" : "否"}</div></div>`,
+    engineRows,
+  ].join("");
+  $("processStats").innerHTML = stats;
+  $("processSection").classList.remove("hidden");
+}
+
+function renderQuality(result) {
+  const pq = result.extra?.pumice__page_quality;
+  const rows = $("qualityRows");
+  if (!pq || !pq.pages?.length) {
+    $("qualitySection").classList.add("hidden");
+    return;
+  }
+  rows.innerHTML = pq.pages.map((p) => `
+    <tr>
+      <td class="mono">${p.page + 1}</td>
+      <td>${gradeBadge(p.grade)}</td>
+      <td class="mono">${(p.garbleRatio * 100).toFixed(2)}%</td>
+      <td class="muted">${(p.breaks || []).map(esc).join(", ") || "—"}</td>
+    </tr>`).join("");
+  $("qualitySection").classList.remove("hidden");
+}
+
+function renderBlocks(result) {
+  const box = $("blocks");
+  box.innerHTML = result.content.map((b, i) => {
+    const text = b.type === "table" ? b.html : b.text;
+    return `<div class="block-item" data-index="${i}">
+      <div class="kind">${esc(b.type)} · 第 ${b.page_number + 1} 页${b.bbox ? " · 有坐标" : " · 无坐标"}</div>
+      <div class="txt">${esc(stripHtml(text)).slice(0, 200)}</div>
+    </div>`;
+  }).join("");
+  box.querySelectorAll(".block-item").forEach((el) => {
+    el.addEventListener("click", () => selectBlock(Number(el.dataset.index)));
+  });
+  $("blocksSection").classList.remove("hidden");
+}
+
+function selectBlock(index) {
+  state.selected = index;
+  document.querySelectorAll(".block-item").forEach((el) => {
+    el.classList.toggle("sel", Number(el.dataset.index) === index);
+  });
+  document.querySelectorAll(".overlay rect").forEach((el) => {
+    el.classList.toggle("sel", Number(el.dataset.index) === index);
+  });
+  const block = state.result?.content?.[index];
+  if (block?.bbox) {
+    const wrap = document.querySelector(`.page-wrap[data-page="${block.page_number}"]`);
+    wrap?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+}
+
+function stripHtml(html) {
+  const div = document.createElement("div");
+  div.innerHTML = html;
+  return div.textContent || "";
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// ---- 原文渲染 + bbox 叠加 ----
+
+async function renderSource(jobId, result) {
+  const pages = $("pages");
+  pages.innerHTML = "";
+  let pdf;
+  try {
+    const res = await api(`/v1/jobs/${jobId}/source`);
+    const buf = await res.arrayBuffer();
+    pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+  } catch (err) {
+    pages.innerHTML = `<div class="card muted">原文不可用：${esc(err.message)}。
+      该任务提交时没有带 <code>retainSource=true</code>，或原文已过保留期。</div>`;
+    return;
+  }
+  state.pdf = pdf;
+
+  const byPage = new Map();
+  result.content.forEach((b, i) => {
+    if (!b.bbox) return;
+    if (!byPage.has(b.page_number)) byPage.set(b.page_number, []);
+    byPage.get(b.page_number).push({ block: b, index: i });
+  });
+
+  const scale = 1.4;
+  for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
+    const page = await pdf.getPage(pageNo);
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    const wrap = document.createElement("div");
+    wrap.className = "page-wrap";
+    wrap.dataset.page = pageNo - 1;
+    const overlay = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    overlay.setAttribute("class", "overlay");
+    overlay.setAttribute("width", canvas.width);
+    overlay.setAttribute("height", canvas.height);
+    wrap.append(canvas, overlay);
+    pages.append(wrap);
+    await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+
+    // 归一化 bbox → 像素。坐标与页面尺寸解耦：渲染时才乘当前 viewport。
+    const items = byPage.get(pageNo - 1) || [];
+    for (const { block, index } of items) {
+      const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      rect.setAttribute("x", block.bbox.x0 * canvas.width);
+      rect.setAttribute("y", block.bbox.y0 * canvas.height);
+      rect.setAttribute("width", (block.bbox.x1 - block.bbox.x0) * canvas.width);
+      rect.setAttribute("height", (block.bbox.y1 - block.bbox.y0) * canvas.height);
+      rect.setAttribute("data-kind", block.type);
+      rect.setAttribute("data-index", index);
+      rect.addEventListener("click", (e) => { e.stopPropagation(); selectBlock(index); });
+      overlay.append(rect);
+    }
+  }
+}
+
+$("load").addEventListener("click", () => loadJob($("jobId").value.trim()));
+$("jobId").addEventListener("keydown", (e) => { if (e.key === "Enter") $("load").click(); });
+$("toggleSource").addEventListener("click", async () => {
+  const btn = $("toggleSource");
+  if (state.pdf) {
+    $("pages").innerHTML = "";
+    state.pdf = null;
+    btn.textContent = "显示原文对照";
+    return;
+  }
+  if (!state.result) { setStatus("先载入任务。", true); return; }
+  btn.disabled = true;
+  btn.textContent = "渲染中…";
+  try {
+    await renderSource(state.job.jobId, state.result);
+    btn.textContent = "隐藏原文";
+  } catch (err) {
+    setStatus(`原文渲染失败：${err.message}`, true);
+    btn.textContent = "显示原文对照";
+  } finally {
+    btn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>

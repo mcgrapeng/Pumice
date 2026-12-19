@@ -45,6 +45,10 @@ pumice-bench = "pumice.bench.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"pumice.ui" = ["*.html"]
+"pumice.ui.vendor" = ["*.mjs", "LICENSE"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
