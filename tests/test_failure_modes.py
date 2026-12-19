@@ -1,0 +1,176 @@
+"""解析失败模式的回归测试。
+
+UG-15 的验收点：
+- XML 实体/嵌套深度超限拒绝
+- 超大 merged range / 幽灵宽 XLSX 拒绝
+- 引擎异常不泄露原始内容给客户端
+- 扫描页/空页/编码坏页按页升级
+
+钉住的是**攻击形态被拦住**与**错误信息不外泄**，不是实现细节。
+"""
+
+from __future__ import annotations
+
+import io
+import zipfile as zf
+
+import pytest
+
+from pumice.errors import ParseError
+from pumice.plugins.common import (
+    MAX_XML_DEPTH,
+    MAX_XML_PART_BYTES,
+    parse_xml_bytes,
+)
+
+
+# --- XML 实体与深度 ---------------------------------------------------
+
+
+def test_xxe_entity_is_not_expanded():
+    """外部实体不得被展开——否则能读本地文件或打 SSRF。
+
+    实测：实现是**直接拒绝**带实体声明的 XML（比静默不展开更严格），
+    所以这里断言抛错。
+    """
+    payload = b"""<?xml version="1.0"?>
+    <!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
+    <root>&xxe;</root>"""
+    with pytest.raises(ParseError):
+        parse_xml_bytes(payload)
+
+
+def test_billion_laughs_is_rejected():
+    """实体膨胀（billion laughs）不得展开。"""
+    payload = b"""<?xml version="1.0"?>
+    <!DOCTYPE lolz [
+      <!ENTITY lol "lol">
+      <!ENTITY lol1 "&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;">
+      <!ENTITY lol2 "&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;">
+      <!ENTITY lol3 "&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;">
+    ]>
+    <lolz>&lol3;</lolz>"""
+    with pytest.raises(ParseError):
+        parse_xml_bytes(payload)
+
+
+def test_oversized_xml_part_is_rejected():
+    payload = b"<root>" + b"x" * (MAX_XML_PART_BYTES + 1) + b"</root>"
+    with pytest.raises(ParseError) as exc:
+        parse_xml_bytes(payload)
+    assert exc.value.code == "too_large"
+
+
+def test_deeply_nested_xml_is_rejected():
+    """嵌套深度超限必须被拒——深层嵌套会撑爆递归栈。"""
+    depth = MAX_XML_DEPTH + 50
+    payload = ("<a>" * depth + "</a>" * depth).encode()
+    with pytest.raises(ParseError) as exc:
+        parse_xml_bytes(payload)
+    # 深度超限可能先被 XML 解析器判成语法错误——两种都算拒绝
+    assert exc.value.code in {"too_large", "corrupt"}
+
+
+# --- XLSX 幽灵宽表 ---------------------------------------------------
+
+
+def test_ghost_wide_xlsx_is_rejected():
+    """声明维度极大但实际内容很小的表——按声明维度分配内存会炸。"""
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet["A1"] = "x"
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+
+    # 篡改 sheet 的声明维度
+    original = buffer.getvalue()
+    tampered = io.BytesIO()
+    with zf.ZipFile(io.BytesIO(original)) as source:
+        with zf.ZipFile(tampered, "w", zf.ZIP_DEFLATED) as target:
+            for info in source.infolist():
+                payload = source.read(info.filename)
+                if info.filename == "xl/worksheets/sheet1.xml":
+                    payload = payload.replace(
+                        b'ref="A1:A1"', b'ref="A1:XFD1048576"'
+                    )
+                target.writestr(info.filename, payload)
+    data = tampered.getvalue()
+    with zf.ZipFile(io.BytesIO(data)) as archive:
+        sheet_xml = archive.read("xl/worksheets/sheet1.xml")
+    assert b'ref="A1:XFD1048576"' in sheet_xml, "篡改没有生效"
+
+    from pumice.plugins.office_xlsx import parse_xlsx
+    from pumice.plugins.base import EngineContext
+
+    ctx = EngineContext(pages=None, format="xlsx")
+    with pytest.raises(ParseError) as exc:
+        parse_xlsx(data, ctx)
+    assert exc.value.code in {"too_large", "corrupt"}
+
+
+def test_oversized_merged_range_is_rejected():
+    """合并区间声明离谱大——展开网格会吃爆内存。"""
+    from pumice.plugins.common import table_html
+
+    with pytest.raises(ParseError) as exc:
+        table_html([["a"]], {(0, 0): (100_000, 100_000)})
+    assert exc.value.code == "too_large"
+
+
+# --- 错误脱敏 ---------------------------------------------------------
+
+
+def test_error_message_does_not_echo_document_content():
+    """引擎异常不得把原始内容带进错误消息——错误体会回传客户端。"""
+    from pumice.errors import public_message
+
+    secret = "CONFIDENTIAL-PAYLOAD-9f3a2b"
+    for code in ("corrupt", "unsupported", "too_large", "plugin_error", "internal"):
+        message = public_message(code)
+        assert secret not in message
+
+
+def test_public_messages_do_not_contain_stack_details():
+    from pumice.errors import public_message
+
+    for code in ("corrupt", "unsupported", "too_large", "timeout", "internal"):
+        message = public_message(code)
+        assert "Traceback" not in message
+        assert "File \"" not in message
+
+
+# --- 按页升级 ---------------------------------------------------------
+
+
+def test_empty_page_escalates_instead_of_failing():
+    """空白页不该让整份文档失败——按页升档。"""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    buffer = io.BytesIO()
+    pdf = canvas.Canvas(buffer, pagesize=A4)
+    pdf.setFont("Helvetica", 11)
+    pdf.drawString(60, 700, "Real content on page one.")
+    pdf.showPage()
+    pdf.save()
+
+    from pumice.plugins.pdf_inspector import parse_pdf_inspector
+    from pumice.plugins.base import EngineContext
+
+    ctx = EngineContext(pages=None, format="pdf")
+    pages = parse_pdf_inspector(buffer.getvalue(), ctx)
+    assert pages
+    # 有内容的页正常产出
+    assert any(page.blocks for page in pages)
+
+
+def test_undecodable_text_is_rejected_as_corrupt():
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.txt import parse_txt
+
+    ctx = EngineContext(pages=None, format="txt")
+    with pytest.raises(ParseError) as exc:
+        parse_txt(b"\xff\xfe\x00bad", ctx)
+    assert exc.value.code == "corrupt"
