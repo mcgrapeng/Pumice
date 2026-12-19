@@ -153,6 +153,8 @@ class Worker:
         if result.diagnostics.truncated and not result.diagnostics.truncate_reasons:
             result.diagnostics.truncate_reasons = ["unknown"]
 
+        _attach_page_quality(result, report)
+
         self._record_metrics(task, result, report, duration)
         self._persist(task, result, warnings)
 
@@ -279,6 +281,32 @@ def _engine_label(task: Task, result: ParsedFile) -> str:
     if isinstance(primary, str) and primary:
         return primary
     return task.plugin or "auto"
+
+
+def _attach_page_quality(result: ParsedFile, report: QualityReport) -> None:
+    """把逐页结构健康度挂到 `extra` 的受控命名空间。
+
+    放在 `extra` 而不是 `Diagnostics`：ADR-003 冻结了 `Diagnostics` 的字段
+    面（降级/截断/告警/空结果），逐页质量是新增维度，走 `pumice__` 前缀
+    的扩展位。
+
+    对外只给四档等级与原始分数——客户界面按 Docling 的用词纪律显示等级
+    （分数会随算法演进变化，不适合当契约）。
+    """
+    if not report.pages:
+        return
+    result.extra["pumice__page_quality"] = {
+        "grade": report.grade,
+        "pages": [
+            {
+                "page": page.page_number,
+                "grade": page.grade,
+                "garbleRatio": round(page.garble_ratio, 6),
+                "breaks": list(page.breaks),
+            }
+            for page in report.pages
+        ],
+    }
 
 
 def _iso(timestamp: float) -> str:

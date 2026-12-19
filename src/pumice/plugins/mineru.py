@@ -39,8 +39,9 @@ from typing import Any
 from pumice.errors import ParseError
 from pumice.external_service import ENV_MINERU_URL
 from pumice.plugins.base import EngineContext, PageResult
+from pumice.plugins.common import clamp_bbox
 from pumice.plugins.registry import PluginSpec, register
-from pumice.schema import TableBlock, TextBlock
+from pumice.schema import BBox, TableBlock, TextBlock
 
 # 服务基址。留空则插件不加载（准入期就拒）。
 ENV_SERVICE_URL = ENV_MINERU_URL
@@ -319,36 +320,93 @@ def _escape(text: str) -> str:
     )
 
 
+def _page_size(page: dict[str, Any]) -> tuple[float, float] | None:
+    """取页面尺寸（PDF 点）。MinerU 给的是 `[宽, 高]`。
+
+    实测这个版本给的是绝对点值（A4 = `[595, 841]`），与 pdfplumber 读到的
+    595.28×841.89 一致——同一套 PDF 坐标系。
+    """
+    raw = page.get("page_size")
+    if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+        return None
+    try:
+        width, height = float(raw[0]), float(raw[1])
+    except (TypeError, ValueError):
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return width, height
+
+
+def _block_bbox(
+    block: dict[str, Any], page_size: tuple[float, float] | None
+) -> BBox | None:
+    """取块的坐标并归一化到 0..1。
+
+    MinerU 的 bbox 是 `[x0, y0, x1, y1]` **绝对点值**，原点左上（实测：
+    "NAME" 文字在 x=80/top=111，bbox 是 `[77, 108, 257, 169]`，正确包住）。
+
+    Middle JSON Schema 2.0 规定 PDF 路径给的是 `[0,1]` 归一化 bbox，
+    但实测这个 3.2.3 实例给的是绝对点值——**两种都要认**：按页面尺寸判断，
+    数值大于 1 就是绝对值。
+
+    归一化后与 Pumice 的 `BBox`（0..1 左上原点）天然对齐，无需坐标翻转。
+    """
+    raw = block.get("bbox")
+    if not isinstance(raw, (list, tuple)) or len(raw) < 4:
+        return None
+    try:
+        x0, y0, x1, y1 = (float(raw[0]), float(raw[1]), float(raw[2]), float(raw[3]))
+    except (TypeError, ValueError):
+        return None
+
+    if page_size is not None:
+        width, height = page_size
+        # 绝对点值 → 归一化。已归一化的（值都在 0..1）除完还是原值。
+        if max(x0, y0, x1, y1) > 1.0:
+            x0, x1 = x0 / width, x1 / width
+            y0, y1 = y0 / height, y1 / height
+    return clamp_bbox(x0, y0, x1, y1)
+
+
 def _page_blocks(
     page: dict[str, Any], page_number: int
 ) -> tuple[TextBlock | TableBlock, ...]:
     """把一页的 MinerU 块转成 Pumice 的内容块。
 
     实测这个版本（3.2.3 兼容层）的块分布在两处：`para_blocks` 与
-    `preproc_blocks`——**同一份内容会出现两次**（一次在「已排版」的块里，
-    一次在「预处理」的块里）。所以要去重，不能两个列表都收。
+    `preproc_blocks`——**同一份内容会出现两次**（一次在「已排版的块」里，
+    一次在「预处理块」里）。所以要去重，不能两个列表都收。
 
     分类靠块的 `type`：
     - `type == "table"` → `TableBlock`（表格主形式是 HTML，ADR-003）
     - 其他 → `TextBlock`
 
     表格不混进文本流——RAG 消费方要能区分段落与表格。
+
+    坐标：块自带 `bbox`（绝对点值），带页面尺寸归一化后填进 `BBox`——
+    这是「解析结果 ↔ 原文」对照的原料（见
+    docs/research/12-visualization-and-architecture-benchmark.md）。
     """
     blocks: list[TextBlock | TableBlock] = []
     offset = 0
     seen_tables: set[str] = set()
+    page_size = _page_size(page)
 
     def collect(source: str) -> None:
         nonlocal offset
         for block in page.get(source) or ():
             if not isinstance(block, dict):
                 continue
+            bbox = _block_bbox(block, page_size)
             if block.get("type") == "table":
                 html = _table_html(block)
                 if not html or html in seen_tables:
                     continue
                 seen_tables.add(html)
-                blocks.append(TableBlock(page_number=page_number, html=html))
+                blocks.append(
+                    TableBlock(page_number=page_number, html=html, bbox=bbox)
+                )
                 continue
             text = _block_text(block)
             if not text:
@@ -361,6 +419,7 @@ def _page_blocks(
                     char_start=offset,
                     char_end=offset + _utf16_len(text),
                     char_basis="utf16",
+                    bbox=bbox,
                 )
             )
             offset += _utf16_len(text) + 1
