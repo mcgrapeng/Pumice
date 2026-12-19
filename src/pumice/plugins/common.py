@@ -20,6 +20,16 @@ from pumice.schema import BBox
 MAX_ZIP_MEMBERS = 10_000
 MAX_ZIP_RATIO = 100
 MAX_ZIP_TOTAL_BYTES = 500 * 1024 * 1024
+# 单成员的压缩比上限与解压体积下限。
+#
+# **压缩比高本身不是炸弹信号**：合法的 EMF/WMF 与重复内容 XML 可达
+# 100~400x。只有「压缩比超阈值」**且**「解压体积达到绝对下限」的成员
+# 才判炸弹——解压峰值只与绝对体积相关，小体积成员即便 ratio 极高，
+# 解压峰值也有界。
+#
+# 抄 file-parser-api 的 `member_bomb_ratio`（同一设计，阈值取同量级）。
+MAX_ZIP_MEMBER_RATIO = 400
+MAX_ZIP_MEMBER_MIN_BYTES = 10 * 1024 * 1024
 MAX_SPAN_CELLS = 1_000_000
 MAX_TABLE_GRID_CELLS = 2_000_000
 
@@ -111,9 +121,31 @@ def open_zip_safely(data: bytes) -> zipfile.ZipFile:
     if compressed == 0 and total > 0:
         archive.close()
         raise ParseError("too_large", "ZIP 压缩比超出上限")
-    if compressed and total > compressed * MAX_ZIP_RATIO:
+    # 整体压缩比只在「解压体积达到绝对下限」时才判——小体积成员即便
+    # ratio 极高，解压峰值也有界（合法的 EMF/WMF 与重复内容 XML 能到
+    # 100~400x）。没有这层下限，整体检查会比成员级检查更严，
+    # 成员级闸就永远不会单独触发。
+    if (
+        compressed
+        and total > compressed * MAX_ZIP_RATIO
+        and total >= MAX_ZIP_MEMBER_MIN_BYTES
+    ):
         archive.close()
         raise ParseError("too_large", "ZIP 压缩比超出上限")
+    # 单成员级：总体压缩比合格，但某个成员可能是压缩炸弹。
+    # 典型形态是「1 KB 压缩 → 500 MB 解压」——总体积在 500 MB 闸内，
+    # 但解压瞬时吃爆内存。
+    for info in infos:
+        member_size = max(0, info.file_size)
+        member_compressed = max(0, info.compress_size)
+        if member_compressed <= 0:
+            continue
+        if (
+            member_size // member_compressed > MAX_ZIP_MEMBER_RATIO
+            and member_size >= MAX_ZIP_MEMBER_MIN_BYTES
+        ):
+            archive.close()
+            raise ParseError("too_large", "ZIP 单成员压缩比超出上限")
     return archive
 
 
