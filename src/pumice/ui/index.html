@@ -97,8 +97,11 @@
                border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
   .page-wrap canvas { display: block; }
   .overlay { position: absolute; inset: 0; pointer-events: none; }
+  /* pointer-events 是可继承属性——SVG 上的 none 会被 rect 继承，框就点不动了。
+     这里显式给 rect 开回来。 */
   .overlay rect { fill: var(--c1); fill-opacity: .0001; stroke: var(--c1);
-                  stroke-width: 1; vector-effect: non-scaling-stroke; cursor: pointer; }
+                  stroke-width: 1; vector-effect: non-scaling-stroke;
+                  cursor: pointer; pointer-events: all; }
   .overlay rect:hover { fill-opacity: .14; }
   .overlay rect.sel { fill: var(--c2); fill-opacity: .18; stroke: var(--c2); stroke-width: 2; }
   .overlay rect[data-kind="table"] { stroke: var(--c3); }
@@ -116,6 +119,45 @@
   #status { font-size: 12px; color: var(--muted); }
   #status.err { color: var(--poor); }
   .hidden { display: none !important; }
+
+  /* ---- 文档结构图：一眼看完整个文档的解析质量 ---- */
+  .structure { display: flex; flex-direction: column; gap: 3px; }
+  .srow { display: grid; grid-template-columns: 42px 1fr 76px; gap: 8px;
+          align-items: center; cursor: pointer; padding: 2px 0; border-radius: 3px; }
+  .srow:hover { background: var(--bg); }
+  .srow.sel { background: var(--bg); box-shadow: inset 2px 0 0 var(--c2); }
+  .srow .pno { font: 11px var(--mono); color: var(--muted); text-align: right; }
+  .sbar { height: 15px; background: var(--bg); border-radius: 3px; overflow: hidden;
+          display: flex; border: 1px solid var(--border); }
+  .sbar span { height: 100%; }
+  .sbar span.k-text { background: var(--c1); }
+  .sbar span.k-table { background: var(--c3); }
+  .sbar span.k-image { background: var(--c2); }
+  .sbar .empty { flex: 1; background: repeating-linear-gradient(
+      45deg, transparent, transparent 4px, var(--poor) 4px, var(--poor) 6px); opacity: .5; }
+  .srow .grade { font-size: 11px; text-align: right; }
+  .sflag { display: inline-block; margin-left: 4px; padding: 0 4px; border-radius: 3px;
+           font-size: 10px; font-weight: 700; color: #fff; vertical-align: 1px; }
+  .sflag.degraded { background: var(--fair); }
+  .sflag.truncated { background: var(--poor); }
+  .sflag.scanned { background: var(--c2); }
+
+  /* ---- 悬停信息卡 ---- */
+  #tip {
+    position: fixed; z-index: 40; max-width: 380px; pointer-events: none;
+    background: var(--fg); color: var(--surface); padding: 8px 10px;
+    border-radius: var(--radius); font-size: 12px; line-height: 1.5;
+    box-shadow: 0 6px 20px rgba(0,0,0,.22); opacity: 0; transition: opacity .1s;
+  }
+  #tip.on { opacity: 1; }
+  #tip .tt { font-weight: 600; margin-bottom: 3px; }
+  #tip .tm { color: #bbb; font-family: var(--mono); font-size: 11px; }
+  #tip .tx { margin-top: 4px; max-height: 140px; overflow: hidden; }
+
+  /* ---- 块序号（阅读顺序） ---- */
+  .overlay text { font: 10px var(--mono); fill: var(--c2); pointer-events: none;
+                  paint-order: stroke; stroke: rgba(255,255,255,.85); stroke-width: 2.5px; }
+  .overlay rect.dim { opacity: .25; }
 </style>
 </head>
 <body>
@@ -133,6 +175,23 @@
     <div id="pages"></div>
   </div>
   <div id="right">
+    <section id="structureSection" class="hidden">
+      <h2>文档结构总览</h2>
+      <div class="card">
+        <div class="structure" id="structure"></div>
+        <div class="legend" style="margin-top:10px">
+          <span><i style="background:var(--c1)"></i>文本</span>
+          <span><i style="background:var(--c3)"></i>表格</span>
+          <span><i style="background:var(--c2)"></i>图片</span>
+          <span><i style="background:var(--poor)"></i>空页</span>
+        </div>
+      </div>
+      <p class="muted" style="font-size:12px;margin:8px 0 0">
+        每行一页，条内分段是各内容块（宽度按内容量）。右侧是页级结构健康度，
+        角标标出降级 / 截断 / 扫描页。点行可定位到原文对应页。
+      </p>
+    </section>
+
     <section id="processSection" class="hidden">
       <h2>解析过程</h2>
       <div class="grid" id="processStats"></div>
@@ -163,6 +222,7 @@
   </div>
 </main>
 
+<div id="tip"></div>
 <script type="module">
 import * as pdfjsLib from "/ui/vendor/pdf.min.mjs";
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/ui/vendor/pdf.worker.min.mjs";
@@ -221,6 +281,7 @@ function renderJob(job) {
       .then((r2) => r2.json())
       .then((j2) => {
         state.result = j2.result;
+        renderStructure(j2.result);
         renderProcess(j2.result);
         renderQuality(j2.result);
         renderBlocks(j2.result);
@@ -228,6 +289,7 @@ function renderJob(job) {
       });
   }
   state.result = result;
+  renderStructure(result);
   renderProcess(result);
   renderQuality(result);
   renderBlocks(result);
@@ -275,6 +337,71 @@ async function subscribe(jobId) {
   }
 }
 
+// ---- 文档结构总览 ----
+
+function renderStructure(result) {
+  const box = $("structure");
+  const quality = result.extra?.pumice__page_quality?.pages || [];
+  const qByPage = new Map(quality.map((q) => [q.page, q]));
+  const engines = result.extra?.engine__pages || {};
+
+  // 按页归块。页号从 0 起，但文档可能没有页 0（引擎只解析了部分页），
+  // 所以页号集合取「块里的页」与「质量报告里的页」的并集。
+  const byPage = new Map();
+  for (const block of result.content) {
+    if (!byPage.has(block.page_number)) byPage.set(block.page_number, []);
+    byPage.get(block.page_number).push(block);
+  }
+  const pages = [...new Set([...byPage.keys(), ...qByPage.keys()])].sort((a, b) => a - b);
+  if (!pages.length) {
+    $("structureSection").classList.add("hidden");
+    return;
+  }
+
+  const rows = pages.map((pageNo) => {
+    const blocks = byPage.get(pageNo) || [];
+    const q = qByPage.get(pageNo);
+    // 段宽按内容量（字符数）；本页最大块占满整条，其余按比例。
+    const sizes = blocks.map((b) => {
+      const raw = b.type === "table" ? (b.html || "").length : (b.text || "").length;
+      return Math.max(1, raw);
+    });
+    const total = sizes.reduce((a, b) => a + b, 0) || 1;
+    const segs = blocks.map((b, i) => {
+      const pct = (sizes[i] / total) * 100;
+      const title = b.type === "table" ? "表格" : (b.type === "image" ? "图片" : "文本");
+      const label = b.type === "table" ? stripHtml(b.html) : (b.text || "");
+      return `<span class="k-${b.type}" style="width:${pct.toFixed(2)}%"
+        data-tip="${esc(title)}|${esc(label.slice(0, 120))}|${esc(
+          b.bbox ? `x ${b.bbox.x0.toFixed(3)}–${b.bbox.x1.toFixed(3)} · y ${b.bbox.y0.toFixed(3)}–${b.bbox.y1.toFixed(3)}` : "无坐标"
+        )}"></span>`;
+    }).join("");
+
+    const flags = [];
+    if (engines[pageNo]) flags.push(`<span class="sflag degraded" title="本页引擎">${esc(engines[pageNo])}</span>`);
+    if (!blocks.length) flags.push('<span class="sflag scanned" title="本页没有内容块">空</span>');
+    const grade = q?.grade || "unspecified";
+    const garble = q ? ` · ${(q.garbleRatio * 100).toFixed(1)}%` : "";
+
+    return `<div class="srow" data-page="${pageNo}">
+      <div class="pno">${pageNo + 1}</div>
+      <div class="sbar">${segs || '<span class="empty"></span>'}</div>
+      <div class="grade">${gradeBadge(grade)}${garble}${flags.join("")}</div>
+    </div>`;
+  }).join("");
+
+  box.innerHTML = rows;
+  box.querySelectorAll(".srow").forEach((el) => {
+    el.addEventListener("click", () => {
+      const pageNo = Number(el.dataset.page);
+      document.querySelectorAll(".srow").forEach((r) => r.classList.toggle("sel", r === el));
+      const wrap = document.querySelector(`.page-wrap[data-page="${pageNo}"]`);
+      wrap?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  });
+  $("structureSection").classList.remove("hidden");
+}
+
 function renderProcess(result) {
   const extra = result.extra || {};
   const diag = result.diagnostics || {};
@@ -316,8 +443,14 @@ function renderBlocks(result) {
   const box = $("blocks");
   box.innerHTML = result.content.map((b, i) => {
     const text = b.type === "table" ? b.html : b.text;
-    return `<div class="block-item" data-index="${i}">
-      <div class="kind">${esc(b.type)} · 第 ${b.page_number + 1} 页${b.bbox ? " · 有坐标" : " · 无坐标"}</div>
+    const origin = b.content_origin ? ` · ${b.content_origin}` : "";
+    const head = b.heading_level ? ` · H${b.heading_level}` : "";
+    const tip = (b.type === "table" ? stripHtml(text) : (b.text || "")).slice(0, 400);
+    return `<div class="block-item" data-index="${i}"
+      data-tip="${esc(b.type + origin + head)}|${esc(tip)}|${esc(
+        b.bbox ? `x ${b.bbox.x0.toFixed(3)}–${b.bbox.x1.toFixed(3)} · y ${b.bbox.y0.toFixed(3)}–${b.bbox.y1.toFixed(3)}` : "无坐标"
+      )}">
+      <div class="kind">${esc(b.type)} · 第 ${b.page_number + 1} 页${origin}${head}${b.bbox ? " · 有坐标" : " · 无坐标"}</div>
       <div class="txt">${esc(stripHtml(text)).slice(0, 200)}</div>
     </div>`;
   }).join("");
@@ -333,7 +466,13 @@ function selectBlock(index) {
     el.classList.toggle("sel", Number(el.dataset.index) === index);
   });
   document.querySelectorAll(".overlay rect").forEach((el) => {
-    el.classList.toggle("sel", Number(el.dataset.index) === index);
+    const hit = Number(el.dataset.index) === index;
+    el.classList.toggle("sel", hit);
+    // 选中一个块时其余变暗——聚焦到当前关注的那块
+    el.classList.toggle("dim", index !== null && !hit);
+  });
+  document.querySelectorAll(".overlay text").forEach((el) => {
+    el.style.opacity = index === null ? "1" : ".25";
   });
   const block = state.result?.content?.[index];
   if (block?.bbox) {
@@ -341,6 +480,57 @@ function selectBlock(index) {
     wrap?.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 }
+
+// ---- 悬停提示 ----
+
+function showTip(event, title, meta, text) {
+  const tip = $("tip");
+  tip.innerHTML = `<div class="tt">${esc(title)}</div>` +
+    (meta ? `<div class="tm">${esc(meta)}</div>` : "") +
+    (text ? `<div class="tx">${esc(text)}</div>` : "");
+  tip.classList.add("on");
+  const pad = 14;
+  const rect = tip.getBoundingClientRect();
+  let left = event.clientX + pad;
+  let top = event.clientY + pad;
+  if (left + rect.width > window.innerWidth - 8) left = event.clientX - rect.width - pad;
+  if (top + rect.height > window.innerHeight - 8) top = event.clientY - rect.height - pad;
+  tip.style.left = `${Math.max(8, left)}px`;
+  tip.style.top = `${Math.max(8, top)}px`;
+}
+
+function hideTip() {
+  $("tip").classList.remove("on");
+}
+
+// 结构图分段与块列表都带 data-tip，事件委托一次绑定。
+document.addEventListener("mouseover", (e) => {
+  const target = e.target.closest?.("[data-tip]");
+  if (!target) return;
+  const [title, text, meta] = (target.dataset.tip || "").split("|");
+  showTip(e, title || "", meta || "", text || "");
+});
+
+document.addEventListener("mousemove", (e) => {
+  if (!$("tip").classList.contains("on")) return;
+  const target = e.target.closest?.("[data-tip]");
+  if (!target) {
+    hideTip();
+    return;
+  }
+  const tip = $("tip");
+  const rect = tip.getBoundingClientRect();
+  let left = e.clientX + 14;
+  let top = e.clientY + 14;
+  if (left + rect.width > window.innerWidth - 8) left = e.clientX - rect.width - 14;
+  if (top + rect.height > window.innerHeight - 8) top = e.clientY - rect.height - 14;
+  tip.style.left = `${Math.max(8, left)}px`;
+  tip.style.top = `${Math.max(8, top)}px`;
+});
+
+document.addEventListener("mouseout", (e) => {
+  if (e.target.closest?.("[data-tip]")) hideTip();
+});
 
 function stripHtml(html) {
   const div = document.createElement("div");
@@ -405,8 +595,19 @@ async function renderSource(jobId, result) {
       rect.setAttribute("height", (block.bbox.y1 - block.bbox.y0) * canvas.height);
       rect.setAttribute("data-kind", block.type);
       rect.setAttribute("data-index", index);
+      const tipText = block.type === "table" ? stripHtml(block.html) : (block.text || "");
+      rect.dataset.tip = `${block.type}${block.content_origin ? " · " + block.content_origin : ""}` +
+        `|${tipText.slice(0, 300)}|#${index + 1} · 第 ${block.page_number + 1} 页` +
+        ` · x ${block.bbox.x0.toFixed(3)}–${block.bbox.x1.toFixed(3)} · y ${block.bbox.y0.toFixed(3)}–${block.bbox.y1.toFixed(3)}`;
       rect.addEventListener("click", (e) => { e.stopPropagation(); selectBlock(index); });
       overlay.append(rect);
+
+      // 阅读顺序序号：序号乱序就说明引擎的阅读顺序有问题——这是肉眼可见的质量信号。
+      const label = document.createElementNS("http://www.w3.org/2000/svg", "text");
+      label.setAttribute("x", block.bbox.x0 * canvas.width + 2);
+      label.setAttribute("y", block.bbox.y0 * canvas.height + 9);
+      label.textContent = String(index + 1);
+      overlay.append(label);
     }
   }
 }
