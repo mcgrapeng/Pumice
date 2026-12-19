@@ -11,6 +11,7 @@ from pathlib import Path
 from pumice.circuit import OPEN, CircuitBreaker
 from pumice.kernel.runner import Kernel
 from pumice.queue import DbTaskQueue, Task
+from pumice.schema import SCHEMA_VERSION
 from pumice.schema import ParsedFile, TextBlock
 from pumice.storage import FsObjectStore
 from pumice.worker import Worker
@@ -34,7 +35,7 @@ class _StubKernel(Kernel):
     ) -> tuple[ParsedFile, list[dict[str, str]]]:
         self.skips.append(tuple(skip_engines))
         result = ParsedFile(
-            schema_version="1.0.0",
+            schema_version=SCHEMA_VERSION,
             content=[TextBlock(page_number=0, text="内容")],
         )
         return result, list(self.events)

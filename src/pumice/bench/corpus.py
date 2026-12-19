@@ -36,6 +36,7 @@ SAMPLES: tuple[str, ...] = (
     "pptx_notes_hidden",
     "xlsx_merged",
     "xlsx_formula_hidden",
+    "markdown_structure",
 )
 
 
@@ -56,6 +57,7 @@ def build_all() -> list[Sample]:
     samples.extend(_docx_samples())
     samples.extend(_pptx_samples())
     samples.extend(_xlsx_samples())
+    samples.extend(_markdown_samples())
     return samples
 
 
@@ -406,6 +408,57 @@ def _xlsx_samples() -> list[Sample]:
         )
     )
     return out
+
+
+# --- Markdown ------------------------------------------------------------
+
+
+def _markdown_samples() -> list[Sample]:
+    """Markdown 样本：检查结构保真（标题层级、列表、表格、代码块）。
+
+    这是 `.md` 从纯文本管道拆出来后的守门样本——之前 `.md` 走 txt 管道，
+    标题与表格全被压成散行，这套期望就是防它退回去的。
+    """
+    text = (
+        f"# {SENTINEL} 标题\n"
+        "\n"
+        "正文段落，带 **粗体** 与 `行内代码`。\n"
+        "\n"
+        "## 二级标题\n"
+        "\n"
+        "- 列表项甲\n"
+        "- 列表项乙\n"
+        "\n"
+        "1. 有序一\n"
+        "2. 有序二\n"
+        "\n"
+        "```python\n"
+        "print('bench')\n"
+        "```\n"
+        "\n"
+        "| 列甲 | 列乙 |\n"
+        "| --- | --- |\n"
+        "| 值一 | 值二 |\n"
+    )
+    return [
+        Sample(
+            "markdown_structure",
+            "markdown",
+            text.encode("utf-8"),
+            {
+                "text_contains": [
+                    f"{SENTINEL} 标题",
+                    "正文段落",
+                    "列表项甲",
+                    "有序一",
+                    "print('bench')",
+                ],
+                "min_pages": 1,
+                "expect_tables": 1,
+                "table_contains": ["列甲", "值二"],
+            },
+        )
+    ]
 
 
 class _BytesSink:

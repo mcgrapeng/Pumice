@@ -12,9 +12,42 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-SCHEMA_VERSION = "1.0.0"
+SCHEMA_VERSION = "1.1.0"
+
+# 变更史（ADR-003 §3.5：与 schema 定义同处）。
+# semver 语义：major = 改语义/删字段/改坐标或页码口径；minor = 只增可选
+# 字段、带默认值；patch = 文档与描述修正，不改 wire 形状。
+SCHEMA_HISTORY: tuple[dict[str, object], ...] = (
+    {
+        "version": "1.0.0",
+        "date": "2026-12-05",
+        "changes": "首版冻结：content / diagnostics / extra 三段结构与 text/table/image 三种块类型。",
+    },
+    {
+        "version": "1.1.0",
+        "date": "2026-12-20",
+        "changes": (
+            "只增可选字段：TextBlock 与 TableBlock 补 heading_level 与 content_origin"
+            "（ADR-003 字段表早已把这两项列为核心字段，此前是实现落后）。"
+            "为支持 Markdown 结构保真：标题层级、列表项、代码块、表格分类。"
+        ),
+    },
+)
 
 _SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
+
+# 内容来源分类（ADR-003 核心字段 `content_origin`）。
+# 标题与正文分开，是 RAG chunk 切分与「跳过导航区」的基本判据（X9）。
+ContentOrigin = Literal[
+    "body",
+    "title",
+    "list",
+    "table",
+    "header",
+    "footer",
+    "footnote",
+    "code",
+]
 
 
 class BBox(BaseModel):
@@ -48,6 +81,16 @@ class TextBlock(Block):
     char_basis: Literal["utf16"] | None = Field(
         default=None, description="字符偏移的计量基准"
     )
+    heading_level: int | None = Field(
+        default=None,
+        ge=1,
+        le=6,
+        description="标题层级（1=一级标题）；非标题块为 None。ADR-003 核心字段。",
+    )
+    content_origin: ContentOrigin = Field(
+        default="body",
+        description="内容来源分类。ADR-003 核心字段，RAG chunk 切分的基本判据。",
+    )
 
     @model_validator(mode="after")
     def _span(self) -> TextBlock:
@@ -59,12 +102,25 @@ class TextBlock(Block):
             and self.char_end < self.char_start
         ):
             raise ValueError("char_end 不得小于 char_start")
+        if self.heading_level is not None and self.content_origin != "title":
+            # 标题层级与「是标题」必须一致——否则消费方按 content_origin
+            # 过滤导航区时会漏掉标题，或按 heading_level 误判正文。
+            raise ValueError("给了 heading_level 就必须是 content_origin='title'")
         return self
 
 
 class TableBlock(Block):
     type: Literal["table"] = "table"
     html: str = Field(description="表格的无损主表示（ADR-003）")
+    char_start: int | None = Field(default=None, ge=0)
+    char_end: int | None = Field(default=None, ge=0)
+    char_basis: Literal["utf16"] | None = Field(
+        default=None, description="字符偏移的计量基准"
+    )
+    content_origin: ContentOrigin = Field(
+        default="table",
+        description="内容来源分类。ADR-003 核心字段，RAG chunk 切分的基本判据。",
+    )
 
 
 class ImageBlock(Block):

@@ -11,11 +11,11 @@ from pumice.quality import (
     check_result,
     detect_continuity_breaks,
 )
-from pumice.schema import ParsedFile, TextBlock
+from pumice.schema import SCHEMA_VERSION, ParsedFile, TextBlock
 
 
 def _parsed(*blocks: TextBlock) -> ParsedFile:
-    return ParsedFile(schema_version="1.0.0", content=list(blocks))
+    return ParsedFile(schema_version=SCHEMA_VERSION, content=list(blocks))
 
 
 # --------------------------------------------------------------------------
@@ -114,7 +114,7 @@ def test_table_only_page_still_gets_a_grade():
     from pumice.schema import TableBlock
 
     result = ParsedFile(
-        schema_version="1.0.0",
+        schema_version=SCHEMA_VERSION,
         content=[TableBlock(page_number=0, html="<table><tr><td>值</td></tr></table>")],
     )
     report = check_result(result, duration_s=0.1)

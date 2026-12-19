@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from pumice.client import AsyncPumice, Job, JobFailed, Pumice, PumiceError
+from pumice.schema import SCHEMA_VERSION
 
 KEY_A = "key-a"
 TXT = b"hello\nworld\n"
@@ -80,7 +81,7 @@ def test_parse_returns_parsed_file(client, doc):
     job = _sdk(client).parse(doc)
 
     assert job.status == "succeeded"
-    assert job.result["schema_version"] == "1.0.0"
+    assert job.result["schema_version"] == SCHEMA_VERSION
     assert [block["text"] for block in job.result["content"]] == ["hello", "world"]
 
 
@@ -132,7 +133,7 @@ def test_result_endpoint_fetches_the_parsed_file(client, doc):
 
     fetched = sdk.result(job.job_id)
 
-    assert fetched.result["schema_version"] == "1.0.0"
+    assert fetched.result["schema_version"] == SCHEMA_VERSION
 
 
 def test_cancel_returns_the_refreshed_job(client, doc):
@@ -159,7 +160,7 @@ def test_health_and_version_are_reachable(client):
     sdk = _sdk(client)
 
     assert sdk.health()["status"] == "ok"
-    assert sdk.version()["schemaVersion"] == "1.0.0"
+    assert sdk.version()["schemaVersion"] == SCHEMA_VERSION
 
 
 def test_error_body_becomes_pumice_error(client):
@@ -226,7 +227,7 @@ def test_external_result_ref_is_fetched(client, doc, monkeypatch):
     finished = sdk._finish(ref)
 
     assert calls == [done.job_id]
-    assert finished.result["schema_version"] == "1.0.0"
+    assert finished.result["schema_version"] == SCHEMA_VERSION
 
 
 def test_async_parse_returns_parsed_file(client, doc):
@@ -237,7 +238,7 @@ def test_async_parse_returns_parsed_file(client, doc):
     job = asyncio.run(run())
 
     assert job.status == "succeeded"
-    assert job.result["schema_version"] == "1.0.0"
+    assert job.result["schema_version"] == SCHEMA_VERSION
 
 
 def test_async_submit_and_wait(client, doc):

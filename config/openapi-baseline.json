@@ -477,6 +477,59 @@
               }
             ]
           },
+          "char_basis": {
+            "anyOf": [
+              {
+                "const": "utf16",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "字符偏移的计量基准",
+            "title": "Char Basis"
+          },
+          "char_end": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Char End"
+          },
+          "char_start": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Char Start"
+          },
+          "content_origin": {
+            "default": "table",
+            "description": "内容来源分类。ADR-003 核心字段，RAG chunk 切分的基本判据。",
+            "enum": [
+              "body",
+              "title",
+              "list",
+              "table",
+              "header",
+              "footer",
+              "footnote",
+              "code"
+            ],
+            "title": "Content Origin",
+            "type": "string"
+          },
           "html": {
             "description": "表格的无损主表示（ADR-003）",
             "title": "Html",
@@ -562,6 +615,36 @@
               }
             ],
             "title": "Char Start"
+          },
+          "content_origin": {
+            "default": "body",
+            "description": "内容来源分类。ADR-003 核心字段，RAG chunk 切分的基本判据。",
+            "enum": [
+              "body",
+              "title",
+              "list",
+              "table",
+              "header",
+              "footer",
+              "footnote",
+              "code"
+            ],
+            "title": "Content Origin",
+            "type": "string"
+          },
+          "heading_level": {
+            "anyOf": [
+              {
+                "maximum": 6.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "标题层级（1=一级标题）；非标题块为 None。ADR-003 核心字段。",
+            "title": "Heading Level"
           },
           "page_label": {
             "anyOf": [

@@ -58,6 +58,7 @@
 | UG-14 | P2 | PaddleOCR-VL / Unlimited-OCR GPU 可选插件 | GPU 镜像层、权重预置、许可清单 | 独立插件包/镜像层 | 否（**已决定删除**：客户已有 MinerU 服务，自建是重复投资；GPU 插件位保留在契约里） |
 | UG-16 | P1 | **MinerU 插件：复用客户既有 MinerU 部署** | 客户侧 MinerU 实例可达 | `src/pumice/plugins/mineru.py` | 是（已落地并对真实实例联调） |
 | UG-17 | P1 | **进度推送（SSE）+ 原文取回 + 解析可视化** | 客户界面要实时看到解析过程 | `src/pumice/service/app.py`、`src/pumice/ui/` | 是（浏览器实测通过） |
+| UG-18 | P1 | **Markdown 结构化解析**（此前 `.md` 走 txt 管道，结构全丢） | 无 | `src/pumice/plugins/markdown.py` | 是（已落地，schema 升 1.1.0） |
 | UG-15 | P2 | 工程防护对照：借用 kensaku 的预算/截断/回退模式补安全测试 | 无 | ZIP/XML/页数/资源预算测试；`tests/` | 是 |
 
 ## P0：PDF 快路径立即可做
@@ -351,6 +352,30 @@
 > "You will not be able obtain bounding box and page information for `.docx` files, since internally `.docx` files do not track these information, they are simply a tree of text elements. Page information result from rendering `.docx` files through a viewer (e.g., MS Word). If you require these information, you should convert to `pdf` before ingestion."
 
 Pumice 现状：PDF 有 bbox（pdf-inspector + MinerU），PPTX 有（EMU 换算），**DOCX/XLSX 没有**（OOXML 里没有页面概念）。要给坐标只能先 `soffice` 转 PDF 再定位——那是**可选的渲染视图**，不是降级路径（LibreOffice 启动慢、渲染与 Word 不完全一致、无边框表格可能变形）。**待定**：是否提供 `view=rendered` 这条显式路径。
+
+### UG-18 Markdown 结构化解析
+
+**已落地（2026-12-20）**：`.md` 此前被塞在 `txt` 格式里走纯文本管道——标题、列表、表格、代码块**全部压成散行**，消费方拿不到结构。现在独立成 `markdown` 格式，走结构化插件。
+
+- **选型：markdown-it-py**（MIT，Python 侧事实标准——683M 月下载，是 mistune 的 8.3 倍；CommonMark 合规，token 结构与 JS 生态的 markdown-it 一致）。运行期依赖只有 `mdurl`（MIT，URL 规范化）。两者都已进许可白名单。
+- **方言**：`commonmark` + `table`（GFM 扩展）。CommonMark 是事实标准方言，表格是 GFM 的标配。
+- **输出映射**（用 ADR-003 的 `content_origin` + `heading_level` 核心字段）：
+
+  | Markdown | 产出块 | content_origin | heading_level |
+  |---|---|---|---|
+  | `# 标题` | TextBlock | `title` | 1..6 |
+  | 段落 | TextBlock | `body` | — |
+  | 列表项 | TextBlock | `list` | — |
+  | 代码块 | TextBlock | `code` | — |
+  | 表格 | **TableBlock**（HTML 主形式） | `table` | — |
+  | 引用 | TextBlock | `body` | — |
+
+- **表格走 HTML 主形式**（ADR-003 定的唯一无损中间格式；Markdown 管道表会丢合并单元格）。链接目标另记到 `extra.pumice__md__links`——链接文字是正文，URL 不是。
+- **schema 升 1.1.0（minor）**：补 `heading_level` 与 `content_origin`。这两个字段**ADR-003 的字段表早就列为核心字段**（依据 X9「结构保真对 RAG 的边际收益大于单字识别率」），此前是实现落后于 ADR，不是新设计。minor 的语义是「只增可选字段、带默认值」，不破坏既有消费方。
+- **两个字段的耦合约束**：`heading_level` 给了就必须 `content_origin='title'`——否则消费方按 `content_origin` 过滤导航区时会漏标题，按 `heading_level` 切 chunk 时又会把正文当标题。
+- **`SCHEMA_HISTORY`**：ADR-003 §3.5 要求「变更史与 schema 定义同处」，一并补上，并加测试钉住「版本号必须落在变更史里」。
+- **降级**：同档第二实现是 `plain-text`——`markdown-it` 不可用时退到纯文本管道，不会整份文档解析失败。
+- **基准**：新增 `markdown_structure` 样本（标题层级 / 列表 / 代码块 / 表格），防它退回纯文本管道。
 
 ### UG-15 安全防护与失败模式回归
 

@@ -11,6 +11,8 @@ import time
 
 from fastapi.testclient import TestClient
 
+from pumice.schema import SCHEMA_VERSION
+
 KEY_A = "key-a"
 KEY_B = "key-b"
 TXT = b"hello\nworld\n"
@@ -75,7 +77,7 @@ def test_sync_parse_returns_result_envelope(client):
     payload = response.json()
     assert payload["status"] == "succeeded"
     assert payload["requestId"]
-    assert payload["result"]["schema_version"] == "1.0.0"
+    assert payload["result"]["schema_version"] == SCHEMA_VERSION
     assert [block["text"] for block in payload["result"]["content"]] == ["hello", "world"]
 
 
@@ -89,7 +91,7 @@ def test_async_job_returns_202_then_succeeds(client):
 
     payload = _wait_terminal(client, job_id)
     assert payload["status"] == "succeeded"
-    assert payload["result"]["schema_version"] == "1.0.0"
+    assert payload["result"]["schema_version"] == SCHEMA_VERSION
 
 
 def test_idempotency_key_returns_same_job(client):
@@ -241,4 +243,4 @@ def test_oversized_result_is_externalized(client_factory):
             f"/v1/jobs/{job_id}/result", headers={"X-Pumice-Api-Key": KEY_A}
         )
         assert fetched.status_code == 200
-        assert fetched.json()["result"]["schema_version"] == "1.0.0"
+        assert fetched.json()["result"]["schema_version"] == SCHEMA_VERSION

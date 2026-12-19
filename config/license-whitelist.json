@@ -49,6 +49,8 @@
     "uvicorn": "BSD-3-Clause",
     "et-xmlfile": "MIT",
     "lxml": "BSD-3-Clause",
+    "markdown-it-py": "MIT",
+    "mdurl": "MIT",
     "openpyxl": "MIT",
     "Pillow": "MIT-CMU",
     "pypdf": "BSD-3-Clause",

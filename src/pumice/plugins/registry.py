@@ -29,6 +29,7 @@ logger = logging.getLogger("pumice.registry")
 
 BUILTIN_MODULES = (
     "pumice.plugins.txt",
+    "pumice.plugins.markdown",
     "pumice.plugins.pdf",
     "pumice.plugins.pdf_inspector",
     "pumice.plugins.ocr",

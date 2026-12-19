@@ -21,6 +21,7 @@ from pumice.cli import (
     main,
 )
 from pumice.client import Pumice
+from pumice.schema import SCHEMA_VERSION
 
 KEY_A = "key-a"
 TXT = b"hello\nworld\n"
@@ -82,7 +83,7 @@ def test_parse_prints_the_job(cli, doc):
 
     assert code == EXIT_OK
     assert payload["status"] == "succeeded"
-    assert payload["result"]["schema_version"] == "1.0.0"
+    assert payload["result"]["schema_version"] == SCHEMA_VERSION
 
 
 def test_parse_writes_result_to_file(cli, doc, tmp_path):
@@ -92,7 +93,7 @@ def test_parse_writes_result_to_file(cli, doc, tmp_path):
 
     assert code == EXIT_OK
     assert payload["written"] == str(out)
-    assert json.loads(out.read_text(encoding="utf-8"))["schema_version"] == "1.0.0"
+    assert json.loads(out.read_text(encoding="utf-8"))["schema_version"] == SCHEMA_VERSION
 
 
 def test_submit_then_get_and_result(cli, doc):
@@ -104,7 +105,7 @@ def test_submit_then_get_and_result(cli, doc):
 
     cli("wait", submitted["jobId"], "--poll", "0.02")
     _, result = cli("result", submitted["jobId"])
-    assert result["result"]["schema_version"] == "1.0.0"
+    assert result["result"]["schema_version"] == SCHEMA_VERSION
 
 
 def test_wait_reaches_terminal_state(cli, doc):
@@ -152,7 +153,7 @@ def test_jobs_lists_the_tenant_tasks(cli, doc):
 
 def test_health_and_version(cli):
     assert cli("health")[1]["status"] == "ok"
-    assert cli("version")[1]["schemaVersion"] == "1.0.0"
+    assert cli("version")[1]["schemaVersion"] == SCHEMA_VERSION
 
 
 def test_failed_job_exits_1_with_parse_code(cli, tmp_path):

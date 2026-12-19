@@ -186,9 +186,15 @@ FORMATS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         "txt",
-        (".txt", ".md", ".markdown", ".text", ".log", ".csv"),
-        ("text/plain", "text/markdown", "text/csv"),
+        (".txt", ".text", ".log", ".csv"),
+        ("text/plain", "text/csv"),
         (Tier(plugins=("plain-text",)),),
+    ),
+    FormatSpec(
+        "markdown",
+        (".md", ".markdown", ".mdown", ".mkd"),
+        ("text/markdown",),
+        (Tier(plugins=("markdown", "plain-text")),),
     ),
     FormatSpec(
         "png",

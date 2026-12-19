@@ -10,6 +10,7 @@ import pytest
 
 from pumice.errors import ParseError
 from pumice.kernel.protocol import ParseRequest
+from pumice.schema import SCHEMA_VERSION
 from pumice.kernel.runner import Kernel, KernelConfig
 
 SLOW_PLUGIN = '''
@@ -65,7 +66,7 @@ def test_kernel_roundtrip(tmp_path):
 
     result, events = Kernel().parse("txt", "", source)
 
-    assert result.schema_version == "1.0.0"
+    assert result.schema_version == SCHEMA_VERSION
     assert [block.text for block in result.content] == ["第一行", "第二行"]
     assert all(block.page_number == 0 for block in result.content)
     assert all(block.char_basis == "utf16" for block in result.content)
