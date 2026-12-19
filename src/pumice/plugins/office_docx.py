@@ -14,6 +14,7 @@ from typing import Any
 from pumice.errors import ParseError
 from pumice.plugins.base import EngineContext, PageResult
 from pumice.plugins.common import (
+    apply_render_locations,
     image_id,
     open_zip_safely,
     precheck_xml_parts,
@@ -360,6 +361,7 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
             add_text(merged, {"kind": "furniture", "source": source})
     archive.close()
 
+    apply_render_locations(data, blocks, ctx, warnings)
     extra = {
         "pumice__blocks": meta,
         "engine__docx": {

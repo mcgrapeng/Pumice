@@ -216,3 +216,44 @@ def precheck_xml_parts(
         if raw is None:
             raise ParseError("corrupt", "压缩容器部件无法读取")
         parse_xml_bytes(raw)
+
+
+def apply_render_locations(
+    data: bytes,
+    blocks: list[Any],
+    ctx: Any,
+    warnings: list[str],
+) -> None:
+    """给流式文档的块补上渲染坐标（可选增强）。
+
+    DOCX/XLSX 是流式文档，OOXML 里没有页面概念——段落只有文档流位置。
+    Docling 维护者的正式答复是「先转 PDF 再摄入」（discussion #997）。
+    这里走同一条路：渲染成 PDF，在渲染结果上定位块的文字。
+
+    **默认关闭**：渲染要起 LibreOffice（约 3 秒/份），每次解析都付这个
+    成本不值。需要坐标的调用方显式开 `renderLocate` 选项。
+
+    **失败不阻断**：渲染或定位失败只记 warning——坐标是增强，不是必需。
+    """
+    options = getattr(ctx, "options", None) or {}
+    if not options.get("renderLocate"):
+        return
+
+    from pumice.plugins.render_locate import locate_blocks
+    from pumice.plugins.soffice import convert_to_pdf
+
+    try:
+        rendered = convert_to_pdf(data, ctx)
+    except Exception:  # noqa: BLE001 - 渲染失败不该让解析失败
+        warnings.append("render_locate_failed")
+        return
+
+    located = locate_blocks(blocks, rendered)
+    if not located:
+        warnings.append("render_locate_no_match")
+        return
+    for index, (page_number, bbox) in located.items():
+        blocks[index] = blocks[index].model_copy(
+            update={"bbox": bbox, "page_number": page_number}
+        )
+    warnings.append(f"render_locate_ok:{len(located)}")

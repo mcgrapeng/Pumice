@@ -140,6 +140,7 @@ def parse_xlsx(data: bytes, ctx: EngineContext) -> list[PageResult]:
                 workbook.close()
             except Exception:  # noqa: BLE001 - close 失败不影响已产出的结果
                 pass
+        _apply_xlsx_render_locations(data, result, ctx)
         return result
     finally:
         archive.close()
@@ -251,6 +252,52 @@ def _read_workbook(
             extra=meta_extra,
         )
     return results
+
+
+def _apply_xlsx_render_locations(
+    data: bytes,
+    results: list[PageResult],
+    ctx: EngineContext,
+) -> None:
+    """给 XLSX 的表格块补渲染坐标。
+
+    XLSX 的结构单元是**表格**（TableBlock），不是段落——渲染后是一个
+    矩形区域，定位方式与 DOCX 的逐词匹配不同：取表格里**所有单元格文字**
+    在渲染页上的并集框。
+
+    多个 sheet 会渲染成多页，sheet 顺序与渲染页顺序一致。
+    """
+    options = getattr(ctx, "options", None) or {}
+    if not options.get("renderLocate"):
+        return
+
+    from pumice.plugins.render_locate import locate_tables
+    from pumice.plugins.soffice import convert_to_pdf
+
+    try:
+        rendered = convert_to_pdf(data, ctx)
+    except Exception:  # noqa: BLE001 - 渲染失败不该让解析失败
+        return
+
+    located = locate_tables(results, rendered)
+    if not located:
+        return
+    for sheet_index, (page_number, bbox) in located.items():
+        blocks = list(results[sheet_index].blocks)
+        for block_index, block in enumerate(blocks):
+            if getattr(block, "type", "") != "table":
+                continue
+            blocks[block_index] = block.model_copy(
+                update={"bbox": bbox, "page_number": page_number}
+            )
+            break
+        results[sheet_index] = PageResult(
+            page_number=results[sheet_index].page_number,
+            blocks=tuple(blocks),
+            engine_id=results[sheet_index].engine_id,
+            warnings=results[sheet_index].warnings,
+            extra=results[sheet_index].extra,
+        )
 
 
 register(
