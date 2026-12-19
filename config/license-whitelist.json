@@ -20,7 +20,8 @@
     "OFL-1.1",
     "MIT-CMU",
     "0BSD",
-    "CC0-1.0"
+    "CC0-1.0",
+    "CC-BY-4.0"
   ],
   "components": {
     "annotated-doc": "MIT",
@@ -51,6 +52,9 @@
     "lxml": "BSD-3-Clause",
     "markdown-it-py": "MIT",
     "mdurl": "MIT",
+    "pdfplumber": "MIT",
+    "pdfminer.six": "MIT",
+    "pypdfium2": "BSD-3-Clause AND Apache-2.0 AND CC-BY-4.0",
     "openpyxl": "MIT",
     "Pillow": "MIT-CMU",
     "pypdf": "BSD-3-Clause",

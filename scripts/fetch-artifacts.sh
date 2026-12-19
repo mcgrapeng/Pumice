@@ -37,10 +37,14 @@ docker run --rm --platform "$PLATFORM" -v "$ROOT:/work" -w /work "$BASE_IMAGE" \
 
 if [ "$EXTRA" = "exception" ]; then
   echo "==> 例外组件 debs: $PLATFORM"
+  # **必须带格式包**：libreoffice-core 只有框架，没有 Writer/Calc/Impress——
+  # 装上它 soffice 也能启动，但任何文档都报 "source file could not be loaded"
+  # （实测：docx/odt 全失败）。三个格式包对应 docx/xlsx/pptx 的导入导出。
   docker run --rm --platform "$PLATFORM" -v "$ROOT:/work" -w /work "$BASE_IMAGE" \
     sh -c "apt-get update && apt-get install -y --download-only --no-install-recommends \
       -o Dir::Cache::archives=/work/dist/debs-exception/$ARCH \
-      libreoffice-core poppler-utils"
+      libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \
+      libreoffice-java-common poppler-utils"
 fi
 
 echo "==> 产物清单"

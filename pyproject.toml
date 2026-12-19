@@ -24,6 +24,10 @@ dependencies = [
     "python-pptx>=1.0",
     "openpyxl>=3.1",
     "markdown-it-py>=3.0",
+    # 渲染定位用：Office 文档没有页面坐标，靠渲染成 PDF 后在渲染结果上定位
+    # 块的位置（ADR-003 的归一化坐标口径）。pdfplumber 的依赖闭包
+    # （pdfminer.six / Pillow / pypdfium2）都是宽松许可。
+    "pdfplumber>=0.11",
 ]
 
 [project.optional-dependencies]

@@ -41,6 +41,23 @@ _CLASSIFIER_LICENSES = {
     "License :: OSI Approved :: BSD License": "BSD-3-Clause",
 }
 
+# wheel 里随包分发的许可文件名 → SPDX id。只认**文件名精确匹配**的
+# SPDX 标识（`Apache-2.0.txt`、`BSD-3-Clause.txt`），不靠模糊推断——
+# 许可文件名有各种写法，猜错比查不到更危险。
+_LICENSE_FILE_IDS = {
+    "Apache-2.0.txt": "Apache-2.0",
+    "BSD-3-Clause.txt": "BSD-3-Clause",
+    "BSD-2-Clause.txt": "BSD-2-Clause",
+    "CC-BY-4.0.txt": "CC-BY-4.0",
+    "CC0-1.0.txt": "CC0-1.0",
+    "MIT.txt": "MIT",
+    "ISC.txt": "ISC",
+    "MPL-2.0.txt": "MPL-2.0",
+    "Zlib.txt": "Zlib",
+    "PSF-2.0.txt": "PSF-2.0",
+    "0BSD.txt": "0BSD",
+}
+
 
 @dataclass(frozen=True)
 class Package:
@@ -56,11 +73,40 @@ class Violation:
     reason: str
 
 
+def license_from_files(dist: metadata.Distribution) -> str:
+    """从随包分发的许可文件推导 SPDX 表达式。
+
+    有些包的元数据既没有 PEP 639 的 `License-Expression`，旧 `License`
+    字段也不是合法表达式（例：`BSD-3-Clause, Apache-2.0, dependency
+    licenses`——逗号分隔还带尾随散文），分类器也没有。这时唯一的可靠
+    依据是 **wheel 里实际分发的许可文件**。
+
+    只认文件名精确等于 SPDX 标识的（`Apache-2.0.txt` 等）；多个许可文件
+    用 AND 连起来——它们是**并列**关系（wheel 同时含 Apache-2.0 与
+    BSD-3-Clause 的原文，说明两者都适用）。
+    """
+    names = dist.metadata.get_all("License-File") or []
+    ids: set[str] = set()
+    for raw in names:
+        path = str(raw).strip().replace("\\", "/")
+        if not path:
+            continue
+        filename = path.rsplit("/", 1)[-1]
+        mapped = _LICENSE_FILE_IDS.get(filename)
+        if mapped:
+            ids.add(mapped)
+    if not ids:
+        return ""
+    if len(ids) == 1:
+        return next(iter(ids))
+    return " AND ".join(sorted(ids))
+
+
 def license_expression(dist: metadata.Distribution) -> str:
     """发行包的 SPDX 许可表达式。查不到就是 NOASSERTION。
 
     取值顺序：PEP 639 的 `License-Expression` → 旧 `License` 字段（仅当它
-    本身就是表达式）→ 分类器。
+    本身就是表达式）→ 分类器 → **随包分发的许可文件**。
     """
     meta = dist.metadata
     expression = (meta.get("License-Expression") or "").strip()
@@ -73,6 +119,9 @@ def license_expression(dist: metadata.Distribution) -> str:
         mapped = _CLASSIFIER_LICENSES.get(classifier)
         if mapped:
             return mapped
+    from_files = license_from_files(dist)
+    if from_files:
+        return from_files
     return NOASSERTION
 
 
