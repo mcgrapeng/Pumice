@@ -13,7 +13,7 @@
 - **交叉结论 X2**：表格是全行业共同短板，必须单独看 TEDS 分项——05 结论要点 3（OmniDocBench v1.6 上 Marker TableTEDS 仅 65.77，Youtu-Parsing-Omni 5B 可到 97.13）、04 §一（TSR 是独立模型任务）。
 - **交叉结论 X10**：0.9B–3B 专用文档模型已够用（05 §五：PaddleOCR-VL 0.9B OmniDocBench v1.6 达 97.44%，L0+L1 档覆盖绝大多数企业负载），与 NFR §0「无 GPU 硬依赖」不冲突——降级链末端的 VLM 层不必绑 7B。
 - **交叉结论 X4**：「成功但无内容」是跨引擎通病，形态一致（HTTP 200 / exit 0 + 空输出），只能在出口拦截（06 §三、01 §1.7）。
-- **上游降级链参考**：01 §四给出 Pumice 的降级顺序建议（快路径文本层 → Docling standard → OCR 插件 → 可选 MinerU/Marker/VLM → 格式原生纯文本）与插件位清单；05「留扩展点」要求 v1 做降级链、对齐 MinerU 4.x flash→layout 伪置信回退（约 7% 页），完整 verify-and-rollback 留 v2。
+- **上游降级链参考**：01 §四给出 Pumice 的降级顺序建议（快路径文本层 → 专用 layout/TSR（当前不引入 Docling/TableFormer）→ OCR 插件 → 可选 MinerU/Marker/VLM → 格式原生纯文本）与插件位清单；05「留扩展点」要求 v1 做降级链、对齐 MinerU 4.x flash→layout 伪置信回退（约 7% 页），完整 verify-and-rollback 留 v2。
 - **表格与版面的落地含义**：04「对 Pumice 的含义」给出表格抽取路线图（Office 结构直读 → 失败才显式降级渲染；数字 PDF 走 layout 检测 + TableFormer 出 HTML；扫描 PDF 走 OCR + TSR，高复杂表可选 VLM 兜底并打标）、15 条必须防的失败模式清单与评测门禁（TEDS + `baseline.json` 硬地板与 `*_max_drop_pp` 分离）。
 - **基线缺口**：baseline §2.3 的 `register_engine` / `select_engine` / `parse_with_fallback` / `_filter_circuit_breaker` 组合是应保留的骨架，但只覆盖 PDF 引擎，且 §3.3 记录了 `select_engine` 与 `parse_with_fallback` 双路径重复导致的 REGRESSION——Pumice 只允许一条选择路径。
 - **观测约束**：NFR-OBS-4 要求计数器含降级次数、熔断状态；NFR-OBS-6/8 把空结果率、乱码率列为一等指标；NFR-CMP-5 要求降级/截断信息结构化暴露。
@@ -75,7 +75,7 @@
 
 链条与判定细则（本 ADR 的交付物）：
 
-- **路由顺序**：文本层（pypdf/pdfplumber 探测，干净 born-digital 直接抽文本）→ layout 模型（Docling standard，TABLE 区域进 TSR 出 HTML）→ OCR（Tesseract/PaddleOCR CPU 插槽）→ VLM（0.9B 级可选插件，`requires_gpu` 声明）→ 格式原生纯文本（NFR-AVL-3 兜底）。Office 一律结构直读为第一跳，渲染识别只作显式降级并打 `degraded`（04 §七、NFR-EXT-5 与 ADR-002 的 Office 约束）。
+- **路由顺序**：文本层（`pdf-inspector` / pypdf 探测，干净 born-digital 直接抽文本并产简单表 HTML）→ 复杂表/版面专用 TSR（当前不引入 Docling/TableFormer，待基准证明必要后单独评估）→ OCR（Tesseract/PaddleOCR CPU 插槽）→ VLM（0.9B 级可选插件，`requires_gpu` 声明）→ 格式原生纯文本（NFR-AVL-3 兜底）。Office 一律结构直读为第一跳，渲染识别只作显式降级并打 `degraded`（04 §七、NFR-EXT-5 与 ADR-002 的 Office 约束）。Docling 已由用户决定不引入。
 - **判定粒度**：按页判定难度与升档；同一文件不同页允许不同 `engine_id`；整文件级只保留两件事——引擎整体故障后的熔断切换，与格式原生兜底。
 - **熔断**：维度 = 引擎 × 格式；连续 N 次失败打开、半开探测恢复（NFR-AVL-4）；状态计入 NFR-OBS-4 指标；打开期间该引擎×格式从能力池剔除，路由直接跳到下一档。
 - **出口断言**：四件套（NFR-AVL-7）任一不过则降级或标记失败；错误四分类（NFR-AVL-8）在适配层统一映射，禁止 HTTP 200 + 空 body 表达失败；掐杀含解析库 enrichment 阶段（NFR-AVL-9，docling `document_timeout` 不覆盖 enrichment 的教训）。

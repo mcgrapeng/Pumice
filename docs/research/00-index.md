@@ -2,6 +2,8 @@
 
 调研日期：2026-12-05。11 份调研，每份各自去一手来源取证（上游仓库源码与 LICENSE 原文、官方文档、模型卡元数据、GitHub API 统计、公开 issue 与 PR、arXiv 摘要、OSV 公告）。二手对比文章一律未采信；厂商自测数据在原文处标注为「自测」。
 
+2026-12-19 增补 [11-capability-upgrade-recheck](11-capability-upgrade-recheck.md)：围绕 PDF / DOCX / PPTX / XLSX 的免费、活跃开源项目做复审，补充 `pdf-inspector`、`Docling`、`Unlimited-OCR`、`kensaku` 等候选，并给出可直接拆解的改造任务（见 [../plans/capability-upgrade-tasks.md](../plans/capability-upgrade-tasks.md)）。
+
 本文件只做三件事：列出各调研的主结论、指出多份调研独立指向同一结论的地方、列出会改变架构的分歧点。具体证据在单篇调研里，ADR 引用单篇而不是复述本文件。
 
 ## 一、调研清单
@@ -19,6 +21,7 @@
 | [09-existing-contract](09-existing-contract.md) | 既有系统的输出契约 | 250 平铺字段是平铺式 schema 的典型样本；chunk 阶段只读约 28 个；`extra` 被引用 149 次——反面教材与口径参照 | 003 |
 | [10-language-stack](10-language-stack.md) | 实现语言与服务框架 | 内核语言已被生态锁死在 Python；服务层选 Python+FastAPI，Rust/Go 因双运行时税落选 | 004 |
 | [licenses](licenses.md) | 许可与权重准入 | 雷区在模型权重不在代码；存在一条全 permissive 默认栈 | 009 |
+| [11-capability-upgrade-recheck](11-capability-upgrade-recheck.md) | 2026-12-19 能力升级复审 | `pdf-inspector` + calamine/自研 OOXML 为落地主线；**Docling 已决定不引入**；OCRia/Unlimited-OCR 仅可选 | 002 / 003 / 005 / 009 |
 
 配套的前置文档（非调研）：[../baseline-file-parser-api.md](../baseline-file-parser-api.md) 是对标基线，[../non-functional-requirements.md](../non-functional-requirements.md) 是 76 条可验证 NFR，分 10 个硬需求域加性能目标域。
 

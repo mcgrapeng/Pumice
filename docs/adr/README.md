@@ -7,7 +7,7 @@
 
 - [../baseline-file-parser-api.md](../baseline-file-parser-api.md) — 对标基线的能力、缺陷与生产事故
 - [../non-functional-requirements.md](../non-functional-requirements.md) — 可验证的非功能需求，ADR 的验收依据
-- [../research/00-index.md](../research/00-index.md) — 开源生态调研汇总（11 份调研的索引与交叉结论）
+- [../research/00-index.md](../research/00-index.md) — 开源生态调研汇总（12 份调研的索引与交叉结论）
 
 各 ADR 可直接引用单篇调研，不必经过汇总：
 
@@ -24,6 +24,7 @@
 | [09-existing-contract](../research/09-existing-contract.md) | 既有系统的输出契约（反面参照与口径参照） | 003 |
 | [10-language-stack](../research/10-language-stack.md) | 实现语言与服务框架选型 | 004 |
 | [licenses](../research/licenses.md) | 许可证与权重准入 | 009 |
+| [11-capability-upgrade-recheck](../research/11-capability-upgrade-recheck.md) | 2026-12-19 四格式能力升级复审 | 002 / 003 / 005 / 009 |
 
 ## 决策清单
 

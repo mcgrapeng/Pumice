@@ -183,6 +183,19 @@ Docling 官方文档还显示其 VLM 后端支持 Transformers / MLX / vLLM / Op
 4b. **准入清单要多一维：运行期遥测外呼。** 许可干净不等于能进默认栈。07 号调研实测：unstructured 在 `import` 阶段就向 `packages.unstructured.io` 发 library-load ping（`DO_NOT_TRACK` 任意非空值才关）；MinerU 新装默认开遥测（`MINERU_TELEMETRY_DISABLED=1`）；vLLM 默认上报 `stats.vllm.ai`（三重开关）。Pumice 的「无遥测」硬约束要求**逐依赖核对运行期外呼面**，不能只看 LICENSE。
 5. **Pumice 自身的 LICENSE 应选 MIT 或 Apache-2.0**，以最大化下游客户的商用自由度，避免客户因 Pumice 的许可而无法在其产品中使用解析结果。
 
+## 七之二、2026-12-19 增补核验
+
+| 组件 | 许可事实 | 准入判断 |
+|---|---|---|
+| firecrawl/pdf-inspector 1.27.2 | MIT；Python wheel 的 `requires_dist=[]`；可选 OCR 运行时需外部 PDFium/ONNX Runtime/PP-OCRv6 模型 | 代码可进默认白名单；默认只走 native 路径，OCR 运行时单独声明 |
+| python-calamine 0.11.0 | MIT；wheel 覆盖 cp311–cp313 manylinux x86_64/aarch64 与 macOS | 可进默认白名单/锁文件 |
+| docling / docling-slim 2.159.1 | 代码 MIT；`docling-slim` 基础依赖含 `certifi>=2024.7.4`（MPL-2.0）、`requests` | **用户 2026-12-19 已决定不引入 Docling**；`certifi` 仍只在 exception；不再作为默认栈待裁决项 |
+| `llamaindex/OCRia-nano`（LiteParse） | 改版 OpenRAIL-M：年营收/融资 > $2M 限制；Competing Service 明确覆盖 document parsing/OCR/extraction；条款覆盖 Licensed Code 与 Output；原文称 Licensed Code is not open-source | 默认不引入；LiteParse 只可按 Apache-2.0 代码部分评估且不得预置 OCRia 权重 |
+| baidu/Unlimited-OCR | 仓库 MIT，HF 模型卡 `license: mit`；权重约 6.69GB，GPU 要求高 | 仅可选 GPU 插件/独立权重包 |
+| RapidOCR 3.10.1 | Apache-2.0；依赖 `requests`（会带入 certifi）；默认有模型下载路径 | 预置模型、禁网、补依赖白名单后，作可选插件 |
+
+`docs/research/11-capability-upgrade-recheck.md` 为本次复审的完整证据来源；SBOM 的 SPDX 事实源仍以本文件 §五 + 本节增补为准。
+
 ## 八、待办
 
 - [ ] 复核 Granite-Docling-v2-**2B** 与 SmolDocling 的权重许可（HF API 返回 401，未取到元数据）。

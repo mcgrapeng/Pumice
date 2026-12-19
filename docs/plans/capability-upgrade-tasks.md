@@ -1,0 +1,235 @@
+# 能力升级改造任务（2026-12-19）
+
+来源：[11-capability-upgrade-recheck.md](../research/11-capability-upgrade-recheck.md)。
+目标：在 PDF / DOCX / PPTX / XLSX 上补齐并超过 `file-parser-api` 的结构解析能力；保持 Pumice 的离线、许可、逐页降级与单文件职责约束。
+
+## 实现进度（2026-12-19）
+
+已完成并落地代码的部分（默认栈，无 ONNX Runtime / 模型下载 / 网络外呼）：
+
+- **UG-01–UG-05**：`pdf-inspector` 已进依赖/白名单/锁文件；PDF 第一档为 `pdf-inspector`，逐页 `needs_ocr` 返回 `escalate + fallback_blocks`，路由器按页升档并在 OCR 不可用时回退；Markdown 简单表转 `TableBlock.html`，定位文本补归一化 `BBox`。
+- **UG-06–UG-08**：`office.py` 已拆为 `office_common/docx/pptx/xlsx`；DOCX 直读标题/列表元数据、合并表 `gridSpan`/`vMerge`/嵌套表、脚注尾注/批注/页眉页脚/超链接/图片；PPTX 直读 group 坐标、阅读顺序、合并表、notes/comments/hidden/chart/SmartArt/OLE/图片/超链接。
+- **UG-09–UG-10**：XLSX 已切 `python-calamine` 快路径（合并区/隐藏 sheet/工作簿属性/单元格预算），并用 raw XML 精细层读取公式/批注/超链接/数字格式/定义名称/数据验证/条件格式/图表缓存。
+- **UG-15（部分）**：ZIP/XML 实体/深度/单部件预算/表格网格上限与 XLSX 声明维度限制已接入，并有回归测试。
+
+尚未推进/待裁决：
+
+- **UG-11 Docling/TableFormer**：**已决定不引入**（包括默认栈与可选插件均不新增 Docling 依赖）；不再作为待裁决阻塞项。复杂 PDF 表格后续先由现有 `pdf-inspector` + 基准评测驱动，确需 TSR 时只评估无 Docling 依赖的专用方案。
+- **UG-12 基准语料**：尚未建最小 gold corpus 与同机指标报告。
+- **UG-13 RapidOCR / UG-14 PaddleOCR-VL、Unlimited-OCR**：可选插件，暂不接入默认镜像；未启用 `ort`/ONNX Runtime 或权重下载。
+
+## 任务总表
+
+| ID | 优先级 | 任务 | 依赖 | 主要落点 | 可立即开工 |
+|---|---|---|---|---|---|
+| UG-01 | P0 | 引入 `pdf-inspector` 依赖、白名单与锁文件 | 无（MIT，可先核 wheel 许可元数据） | `pyproject.toml`、`config/requirements.lock.txt`、`config/license-whitelist.json` | 是 |
+| UG-02 | P0 | 实现 `pdf-inspector` PDF 快路径插件与逐页 OCR 路由 | UG-01 | `src/pumice/plugins/pdf.py` 或新 `pdf_inspector.py`；`formats.py` 的 PDF `_TEXT` 档 | 是 |
+| UG-03 | P0 | PDF Markdown → Pumice 块；简单表转 `TableBlock.html` | UG-02 | `src/pumice/plugins/pdf_blocks.py`（新） | 是 |
+| UG-04 | P0 | 定位文本 `TextBlock.bbox` 归一化 | UG-02 | PDF 插件/独立转换 helper | 是 |
+| UG-05 | P0 | PDF 能力回归样例与测试 | UG-02/03/04 | `tests/conftest.py`、`tests/test_parse_real.py` 或新 `tests/test_pdf_structured.py` | 是 |
+| UG-06 | P1 | 将 `office.py` 拆分为公共 HTML 层与 docx/pptx/xlsx 模块 | 无 | `src/pumice/plugins/office*.py` | 是 |
+| UG-07 | P1 | DOCX 结构直读：标题/列表/合并表/嵌套表/脚注尾注/批注/超链接/图片 | UG-06 | `src/pumice/plugins/office_docx.py`（新） | 是 |
+| UG-08 | P1 | PPTX 结构直读：group 坐标、阅读顺序、合并表、notes/comments/hidden/chart/SmartArt/OLE | UG-06 | `src/pumice/plugins/office_pptx.py`（新） | 是 |
+| UG-09 | P1 | XLSX `python-calamine` 快路径：合并区、隐藏 sheet、工作簿属性、配额 | UG-06 | `src/pumice/plugins/office_xlsx.py`（新）；白名单/锁文件 | 是 |
+| UG-10 | P1 | XLSX 精细层：公式/批注/数字格式/defined names/数据验证/条件格式/超链接/图表 | UG-09 | `office_xlsx.py` + raw XML helper | 是（先做 raw XML，避免 openpyxl 幽灵宽） |
+| UG-11 | P1 | **不引入 Docling / TableFormer**（原候选方案已否决） | 用户决定 | 不新增依赖、不新增插件 | 否（已否决） |
+| UG-12 | P1 | 基准语料与评测门禁 | 无（可先建最小集） | `docs` / `tests` / 基准脚本 | 是 |
+| UG-13 | P2 | RapidOCR 可选 CPU OCR 插件 | 依赖许可 closure（`requests`/`certifi`）与模型预置 | 新 OCR 插件、权重目录、离线开关 | 否（先核依赖） |
+| UG-14 | P2 | PaddleOCR-VL / Unlimited-OCR GPU 可选插件 | GPU 镜像层、权重预置、许可清单 | 独立插件包/镜像层 | 否（先做权重与运行时方案） |
+| UG-15 | P2 | 工程防护对照：借用 kensaku 的预算/截断/回退模式补安全测试 | 无 | ZIP/XML/页数/资源预算测试；`tests/` | 是 |
+
+## P0：PDF 快路径立即可做
+
+### UG-01 引入 `pdf-inspector` 依赖与准入
+
+**做什么**
+- 把 `pdf-inspector==1.27.2`（或实际锁定的 1.27.x）加入 `pyproject.toml` 与 `config/requirements.lock.txt`。
+- 把发行包名 `pdf-inspector` 与许可 `MIT` 写入 `config/license-whitelist.json` 的 `components`；核对 wheel 中的 license 元数据，不凭 README 概括。
+- 保持 `requires_dist=[]` 的事实；确认目标平台 wheel：linux x86_64/aarch64、macOS x86_64/arm64。
+
+**验收**
+- `pumice-sbom generate` 后 `pumice-sbom check` 无 violation。
+- 离线 wheelhouse 同时包含 linux/amd64 与 linux/arm64 wheel。
+- 不改变现有 `pypdf` 默认依赖；`pdf-inspector` 是新快路径的优先档，pypdf 仍作为降级/互备。
+
+### UG-02 `pdf-inspector` 插件与逐页 OCR 路由
+
+**做什么**
+- 新增插件 `pdf-inspector`，`license_id="MIT"`、`dependencies=("pdf_inspector",)`、`egress=()`。
+- 先调用 `extract_pages_markdown_bytes(data, pages=list(ctx.pages) if ctx.pages else None)`：
+  - `needs_ocr=False` 且 `markdown` 非空 → 产该页 `PageResult`；
+  - `needs_ocr=True` 或 `markdown` 为空 → 返回空 `blocks`，让 `router.py` 按页升到 `tesseract-pdf`；
+  - 记录 `ocr_reason` 到 page/extra 诊断（不把引擎原始异常直接暴露给客户端）。
+- **不要**在默认路径调用 `process_pdf_with_ocr`：它需要外部 PDFium/ONNX Runtime/PP-OCRv6 模型，属于可选 OCR 运行时；如需接入，必须走单独插件并设置 `offline=True` + `model_directory` + `egress` 声明。
+- 把该插件加入 `plugins/formats.py` 的 PDF `_TEXT` 档首位（`("pdf-inspector", "pdf-text", "pdftotext")`），保持 `pypdf` 为同档互备。
+
+**验收**
+- 多页 PDF 中「文本页 + 扫描页」的用例：文本页由 `pdf-inspector` 产出；扫描页 `blocks=()` 并升到 OCR；`diagnostics.degraded=True` 且 `degraded_reason="page_escalated"`。
+- 无 `pdf_inspector` 包时插件 `available()` 为 false，现有 `pypdf` 路径仍工作；不出现请求期 ImportError。
+
+### UG-03 Markdown 块转换与简单表 HTML
+
+**做什么**
+- 新增纯转换模块：把 `PageMarkdown.markdown` 转为 Pumice 块：
+  - 标题/段落/列表/代码块/文本 → `TextBlock`（页级 `char_start/char_end` 按 UTF-16 重新计算）；
+  - Markdown pipe table → 确定性 HTML `<table>` → `TableBlock.html`；
+  - 为 `TableBlock` 保留单元格文本；明确知道 pipe table 不携带 rowspan/colspan，不能伪造合并信息。
+- 保持 `packages/page_label`：`page_number` 0 基；`page_label=str(page_number+1)`（遵循现有 Pumice 行为）。
+
+**验收**
+- 简单表样例产出 `TableBlock`，HTML 含 `<table>`/`<tr>`/`<td>`；不含 Markdown 管道符作为唯一输出。
+- 无表格页仅产出 `TextBlock`；空页不产空块，交给路由升档。
+
+### UG-04 定位文本 BBox 归一化
+
+**做什么**
+- 使用 `extract_text_with_positions_bytes(data, pages=...)` 或 `extract_text_with_positions_and_rotations_bytes` 取 `TextItem`。
+- `TextItem.x/y/width/height` 是 PDF points、相对 visible page box（CropBox ∩ MediaBox），左下原点、y 向上；转换为 Pumice 的 0..1、左上原点：
+  - 需要页级 visible page box 尺寸（宽高）；用 PDFium/pypdfium2 或从页面对象读取 MediaBox/CropBox；
+  - `x0 = (item.x) / page_w`，`x1 = (item.x + item.width) / page_w`；
+  - `y0 = 1 - (item.y + item.height) / page_h`，`y1 = 1 - item.y / page_h`（与 stub 的 glyph band 说明一致）；
+  - clamp 到 0..1，防止字体度量造成的轻微越界。
+- 旋转页：检测 `page_rotations` 并标记/选择正确页面框；无法可靠换算时不要输出误导性 bbox，改为 `bbox=None` + warning。
+
+**验收**
+- 测试用已知坐标的 reportlab 文本，断言 bbox 近似等于预期（允许浮点误差）；y 方向正确。
+- bbox 全部落 0..1，`BBox` 校验通过；无效/越界被 clamp 或降级为 None 且有 warning。
+
+### UG-05 PDF 回归样例
+
+**做什么**
+- 在 `tests/conftest.py` 或新 fixture 增加真实 PDF：
+  - 两页文本（已有）；
+  - 多栏布局；
+  - 简单两列表格；
+  - 扫描页/无文本页（至少验证路由，不依赖本机 OCR 可用）；
+  - 有 ToUnicode CMap 缺口或 `(cid:` 风险的页（若 reportlab 能构造）。
+- `test_parse_real.py` 增加 `pdf-inspector` 路径断言；若包未安装则跳过测试并明确 `install_hint`，不让测试假绿。
+
+**验收**
+- `python3 -m pytest tests/test_parse_real.py tests/test_router.py tests/test_formats.py -q` 通过。
+- 至少一个用例验证 `pages_needing_ocr`/`needs_ocr` 驱动逐页降级，而非整文件降级。
+
+## P1：Office 结构直读立即可做
+
+### UG-06 拆分 Office 插件
+
+**做什么**
+- 将 `src/pumice/plugins/office.py` 拆为：
+  - `office_common.py`：表格 HTML 构造（支持 `rowspan`/`colspan`）、UTF-16 长度、block 顺序、公共防路径泄漏；
+  - `office_docx.py`、`office_pptx.py`、`office_xlsx.py`；
+  - `office.py` 只保留注册入口或直接删除后更新 `registry.BUILTIN_MODULES`。
+- 每个文件 ≤500 行；工具函数复用，不复制三份 `_utf16_len`。
+- 更新插件名称保持兼容：`office-docx`、`office-pptx`、`office-xlsx` 的 `engine_id` 不变，避免契约漂移。
+
+**验收**
+- 现有 `tests/test_parse_real.py`、`tests/test_formats.py` 全过；`load_modules()` 后三个插件仍可用。
+- `grep`/代码评审确认没有 `office.py` 巨石与重复 helper。
+
+### UG-07 DOCX 结构直读
+
+**做什么**
+- 用 python-docx/lxml 直接读 WordprocessingML：
+  - 标题层级：从 `w:pPr/w:pStyle`（标题样式）或 outlineLvl 映射 `heading` 语义；输出仍用 `TextBlock`，标题信息写入 `extra` 白名单前缀或块顺序中可识别结构（需与 schema 约定一致，不擅自改 `1.0.0` 字段面）。
+  - 列表：`w:numPr`（numId/ilvl）解析为列表前缀或语义标记。
+  - 表格：读 `w:tblGrid`、`gridBefore/gridAfter`、`gridSpan`、`vMerge`、嵌套 `w:tbl`；生成含 `rowspan`/`colspan` 的 `TableBlock.html`，不把省略格当空字符串。
+  - 附属内容：headers/footers、footnotes/endnotes、comments、超链接、tracked changes、SDT/TOC、textbox、OLE、图表按其可提取文本/结构产出块或 `extra` 标记；不静默丢弃。
+  - 图片：产出 `ImageBlock`（`image_id` 可用关系 id/哈希；绝不输出本地路径）。
+  - OMML 公式：保留为文本/公式标记，不静默丢；如能稳定转 LaTeX 则放 `extra`（需 schema 约定）。
+- 安全：XML 实体禁用/预算、嵌套深度、表格 cell 上限、ZIP 成员预算。
+
+**验收**
+- fixture 含合并表（横向 `gridSpan` + 纵向 `vMerge`）、嵌套表、脚注/尾注、批注、超链接、图片；断言 HTML 有 `colspan`/`rowspan`、脚注/批注文本存在、图片块存在。
+- 不出现 `.local` 路径；无表头/空表不崩溃。
+
+### UG-08 PPTX 结构直读
+
+**做什么**
+- 递归 `GroupShape`，用 group 变换计算子 shape 的 slide 坐标；按位置/阅读顺序排序并输出 `BBox`（0..1，基于 slide 宽高）。
+- 表格：读取 `a:tbl` 的 `gridSpan`/`rowSpan`，仅以 merge origin 输出内容；HTML 保留 span。
+- 读取 notes slide（speaker notes）、comments、hidden slide（`show="0"` 显式标记）、chart 数据、SmartArt/OLE 文本、图片/媒体、超链接、placeholder/layout/master 文本。
+- 文本块：保留段落/run 与列表层级；图片：`ImageBlock`。
+
+**验收**
+- fixture 含合并表、group、notes、隐藏页；断言 span、notes 文本、hidden 标记与 slide 顺序。
+- 表格合并后的 HTML 不出现被 span 的更格重复内容。
+
+### UG-09 XLSX calamine 快路径
+
+**做什么**
+- 引入 `python-calamine`（MIT，0.11.x）并加入白名单/锁文件；wheel 核验 linux amd64/arm64 与 macOS。
+- 用 `CalamineWorkbook.from_filelike(BytesIO(data))`；按 `sheets_metadata` 保留 `visible`（Visible/Hidden/VeryHidden）与 sheet `typ`。
+- 用 `sheet.iter_rows()` 读值（限定 `ctx.pages` 页/sheet 语义）；`merged_cell_ranges` 转 HTML `rowspan`/`colspan`。
+- 保留工作簿属性（`workbook_properties`）到 `extra` 可用位置。
+- 强制 NFR-LIM-4/5：声明维度与实际读取单元格配额；触限抛 `ParseError` 或显式失败，不静默截断。
+
+**验收**
+- fixture 含合并区、隐藏 sheet、空 sheet；断言 `rowspan`/`colspan` 与 hidden 标记（不丢失/不误当可见）。
+- 超限夹具（伪造大 dimension/多 cell）在进入/读取过程中被拒绝；无内存爆炸。
+
+### UG-10 XLSX 精细层
+
+**做什么**
+- 使用 raw XML（首选，避免 openpyxl 幽灵宽）或受控 openpyxl：
+  - 公式：`<f>` 原文；值/显示值分离（`data_only` 的值仅作值）。
+  - 批注/线程批注：`comments*.xml`。
+  - 数字格式：`styles.xml` 的 numFmt + 单元格 `s` 样式索引。
+  - 定义名称、数据验证、条件格式、超链接、图表/透视表缓存数据与引用关系。
+  - 保留合并区已在 UG-09 处理，不重复造。
+- 所有 XML 解析设置深度/实体/ZIP 预算；外部链接只记录存在与关系，不访问网络。
+
+**验收**
+- fixture 含公式、批注、隐藏 sheet、数字格式、超链接；断言各字段以结构化形式出现（字段名需在任务实现时按 schema/extra 约定冻结并写测试）。
+- 不使用 openpyxl 全量 load 的路径；若使用，必须有维度/单元格上限测试。
+
+## P1：基准与后续（Docling 已否决）
+
+### UG-11 **已否决：不引入 Docling / TableFormer**
+
+**决定**：用户明确决定不引入 Docling。Pumice 不新增 `docling`、`docling-slim` 或 `docling-layout.py`，不把 `certifi`（MPL-2.0）或布局/TableFormer 权重带进默认栈或可选插件清单。本轮已有的 PDF 与 Office 能力保持现状，不依赖 Docling：
+
+- PDF 使用 `pdf-inspector`（MIT）做文本层快路径、逐页 OCR 路由、简单表 HTML 与定位文本 `BBox`；`pypdf`/`pdftotext` 保留为同档备份。
+- Office 使用自研 OOXML 直读与 `python-calamine`；XLSX 精细层直接读 raw XML。
+- 复杂 PDF 表格/版面若后续基准评测证明现有路径不足，再单独评估不依赖 Docling 的专用 TSR 方案，不在本计划中预埋重模型或 GPU 依赖。
+
+**验收**：仓库、默认依赖与插件注册表中不存在 Docling 依赖/插件；后续提交不得把 Docling 重新加回计划或默认镜像。
+
+### UG-12 基准语料与评测门禁
+
+**做什么**
+- 建最小 gold corpus（可再分发许可的公开样本 + 自造 fixture）：PDF 多栏/表/扫描，DOCX 合并表/脚注/图片，PPTX group/合并表/notes/hidden，XLSX 合并/公式/批注/隐藏 sheet。
+- 指标：PDF 文本召回/阅读顺序/表 TEDS/bbox 误差/逐页 OCR 路由准确率；DOCX 合并表/标题/脚注/批注召回；PPTX 顺序/span/notes/隐藏页；XLSX span/公式/批注/隐藏 sheet。
+- 输出机器可读报告；阈值先报告不设硬门槛，标定后再进门禁。
+
+**验收**
+- 一条命令在本地跑出分格式指标；新实现与旧实现对比可复现。
+- 语料来源与许可记录在 docs；不把不可再分发样本入仓。
+
+## P2：可选 OCR / GPU / 工程防护
+
+### UG-13 RapidOCR 可选 CPU OCR
+
+- 依赖 `rapidocr`（Apache-2.0）但有 `requests`/`certifi` 依赖闭包；先核白名单与离线模型目录，设置 `egress` 与禁网开关。
+- 仅在 Tesseract 精度不足或客户点名时启用；不进默认镜像。
+
+### UG-14 PaddleOCR-VL / Unlimited-OCR GPU 可选插件
+
+- 独立 `requires_gpu` 插件包，不进默认镜像；预置模型目录（Unlimited-OCR 约 6.69GB，需确认 GPU 与定制 SGLang wheel 的离线交付）。
+- 先产 POC 与权重清单，再决定是否进入产品插件目录。
+
+### UG-15 安全防护与失败模式回归
+
+- 参照 kensaku 的 ZIP/XML 预算、扫描检测、OCR 回退工程模式，补 Pumice 边界测试：
+  - ZIP bomb/成员数/压缩比超限拒绝；
+  - XML 实体/嵌套深度超限拒绝；
+  - 超大 merged range / 幽灵宽 XLSX 拒绝；
+  - 引擎异常不泄露原始内容给客户端（已有错误脱敏路径，补新插件断言）；
+  - 扫描页/空页/编码坏页按页升级。
+- 不把 kensaku 作为解析依赖；只借鉴工程模式。
+
+## 建议的首批提交顺序
+
+1. **UG-01 + UG-02 + UG-03 + UG-04 + UG-05**：一条可验收的 PDF 快路径升级。
+2. **UG-06 + UG-07 + UG-08**：Office 拆薄与 DOCX/PPTX 结构直读。
+3. **UG-09 + UG-10**：XLSX calamine 快路径与精细层。
+4. **UG-12**：基准与回归门禁；随后用数据决定 OCR/TSR 插件；**Docling 已否决，不进入后续路线**。

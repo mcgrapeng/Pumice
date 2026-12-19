@@ -2,6 +2,8 @@
 
 > 调研日期：2026-12-05。一手来源：论文 arXiv abs 页、官方文档、源码、官方 issue、HF 权重元数据。
 > 许可证交叉结论见 `docs/research/licenses.md`；基线与事故背景见 `docs/baseline-file-parser-api.md`。
+>
+> **2026-12-19 增补**：[11-capability-upgrade-recheck.md](11-capability-upgrade-recheck.md) 明确：`pdf-inspector` 的 Markdown 表格**不保留 rowspan/colspan**，不能反推合并信息；复杂表由专用 TSR 产 HTML；XLSX 以 `python-calamine` 的 `merged_cell_ranges` 补合并区（本机 openpyxl 3.1.5 `ReadOnlyWorksheet` 无 `.merged_cells`）。**用户已决定不引入 Docling/TableFormer**，本文 Docling/TableFormer 相关段落仅保留调研记录，不是实现路线。
 
 ## 结论要点
 

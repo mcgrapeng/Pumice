@@ -17,7 +17,7 @@ Pumice 是私有化交付的商业产品，交付物建立在大量第三方代�
 
 - **X6：许可雷区在模型权重，不在代码。** [../research/licenses.md](../research/licenses.md) 逐条对照 LICENSE 原文核实：Marker/Surya 权重是 modified OpenRAIL-M，带 $5M 营收/融资门槛、竞业条款与 Output 的 Share-a-Like 传染；MinerU2.5 与 PDF-Extract-Kit 权重是 AGPL-3.0；PyMuPDF 代码本身 AGPL-3.0。代码许可干净不代表能商用。
 - **X7：气隙可行但必须预置 + 逐依赖核对遥测。** [../research/07-airgap-readiness.md](../research/07-airgap-readiness.md) 实测：unstructured 在 import 阶段就向 `packages.unstructured.io` 发 library-load ping；MinerU 新装默认开遥测（`MINERU_TELEMETRY_DISABLED=1` 关）；vLLM 默认上报 `stats.vllm.ai`。许可干净不等于能进默认栈（licenses §七.4b）。
-- licenses §五给出一条全 permissive 默认栈候选（Docling + docling-layout-heron + TableFormer + Granite-Docling + PaddleOCR/RapidOCR + Tesseract），并声明**该表是 SBOM 的 SPDX 事实源**——逐模型准确 license_id 以此为准，不得沿用「MIT 系」这类概括（01-engines 对 Docling 系的概括只对 `docling-ibm-models` 成立）。
+- licenses §五给出一条全 permissive 默认栈候选（Docling + docling-layout-heron + TableFormer + Granite-Docling + PaddleOCR/RapidOCR + Tesseract），并声明**该表是 SBOM 的 SPDX 事实源**——逐模型准确 license_id 以此为准，不得沿用「MIT 系」这类概括（01-engines 对 Docling 系的概括只对 `docling-ibm-models` 成立）。**2026-12-19 用户决定不引入 Docling，该候选不再作为默认栈路线；`certifi` 仍留在 exception 通道，不因 Docling 修改默认许可策略。**
 
 遗留未核实项（licenses §八，如实保留）：Granite-Docling-v2-2B、SmolDocling、DeepSeek-OCR-3B、PP-DocLayoutV2、RapidOCR 的权重许可因 HF API 返回 401 未取到元数据；MinerU2.5-Pro-2604 权重模型卡标 apache-2.0 但未核正文，按 AGPL 保守处理；Apache POI、docx4j、LibreOffice 的代码许可未取到 LICENSE 原文，核实前进白名单；MinerU「基于 MinerU 提供在线服务」的法务定性未复核；最终依赖树的 SPDX 扫描尚未跑过。
 
@@ -57,12 +57,12 @@ Pumice 是私有化交付的商业产品，交付物建立在大量第三方代�
 
 细则：
 
-1. **白名单范围**：代码与模型权重的 SPDX `license_id` 均须在白名单内。初始白名单按 licenses §五默认栈候选的逐项 license_id 建立（该表是 SBOM 的 SPDX 事实源）：
+1. **白名单范围**：代码与模型权重的 SPDX `license_id` 均须在白名单内。初始白名单的 license_id 分类按 licenses §五候选清单建立（该表是 SBOM 的 SPDX 事实源），但默认栈组件以当前工程依赖清单为准；**2026-12-19 用户决定不引入 Docling/TableFormer，以下 Docling 权重条目仅保留作许可记录，不进默认镜像、不进默认依赖**：
 
    | 环节 | 候选 | SPDX `license_id` |
    |---|---|---|
-   | 版面分析 | docling-layout-heron | Apache-2.0 |
-   | 表格结构 | TableFormer（docling-ibm-models） | MIT / CDLA-Permissive-2.0 |
+   | 版面分析 | docling-layout-heron（历史候选，不引入） | Apache-2.0 |
+   | 表格结构 | TableFormer（docling-ibm-models；历史候选，不引入） | MIT / CDLA-Permissive-2.0 |
    | 图片分类 | DocumentFigureClassifier-v2.5 | CDLA-Permissive-2.0 |
    | 代码/公式 | CodeFormulaV2 | Apache-2.0 |
    | 端到端 VLM | Granite-Docling-v2-500M | Apache-2.0 |

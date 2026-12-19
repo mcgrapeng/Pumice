@@ -285,7 +285,7 @@ ocrarena.ai 为匿名对战 Elo（README 引用其与自家 Elo 一致），但�
 | **marker `fast` / `no_ocr`** | **CPU/MPS 无 GPU**；~29MB ONNX | OPB 78.6 / 42.4（自报） | 代码 Apache、**权重 RAIL-M** | 仅代码集成需隔离权重许可 |
 | **Granite-Docling 258M** | 小卡/CPU 可行 | Docling 生态预设 | Apache-2.0 | 结构化 PDF 轻量 VLM |
 | **DeepSeek-OCR 3B MoE** | 激活 570M，单卡友好 | 压缩 <10× 时 97% 精度 | **MIT** | 高吞吐造数据 / 可试产 |
-| **OCRia-nano-1 8.1M**（arXiv:2611.38018） | **27.8 页/秒 CPU** | ParseBench-2 59.2 | 论文自报，权重许可待核 | 论文向，留观察 |
+| **OCRia-nano-1 8.1M**（arXiv:2611.38018） | **27.8 页/秒 CPU** | ParseBench-2 59.2 | 论文自报；**2026-12-19 核查：OCRia-nano 模型卡为改版 OpenRAIL-M，$2M 营收/融资门槛 + Competing Service + Output 条款** | 默认不引入；见 11 号复审与 licenses §七之二 |
 
 ### 5.2 成本模型含义
 

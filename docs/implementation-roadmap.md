@@ -52,7 +52,7 @@
 
 **做什么**
 
-- 按**格式族**收敛到 3 条默认路径（01 §1.9）：文本层快路径（pypdf/pdfplumber）、Docling 结构化、OCR（Tesseract/PaddleOCR），其余走插件
+- 按**格式族**收敛到默认路径（01 §1.9）：文本层快路径（`pdf-inspector`/pypdf）、OCR（Tesseract/PaddleOCR CPU 插槽）与专用 TSR 插槽（当前不引入 Docling/TableFormer，待基准证明必要后单独评估），其余走插件
 - ADR-005 分层路由：文本层 → layout 模型 → OCR → VLM，**降级按页判定而非按文件**；熔断按引擎×格式维度
 - 覆盖 file-parser-api 的九类格式（pdf / image / doc / docx / pptx / xlsx / txt / mhtml / 其余 rtf·odf·epub）
 
@@ -83,6 +83,16 @@
 **验收**：契约 diff 门禁能拦住 major 改动；SDK 与 CLI 覆盖同一套端点；MCP 两种传输都能列工具并调用。
 
 **卡在哪**：客户侧 Python 版本基线未定（ADR-004 要求 ≥3.11）；NFR-API-2 目前无 ADR 归属。
+
+## 解析能力升级（2026-12-19 复审）
+
+依据：[11-capability-upgrade-recheck.md](research/11-capability-upgrade-recheck.md)；可直接执行的任务拆分见 [plans/capability-upgrade-tasks.md](plans/capability-upgrade-tasks.md)。
+
+- **P0 立即做**：`pdf-inspector` 作为 PDF 第一档（MIT、无 Python 依赖），逐页 `needs_ocr` 驱动现有 OCR 升档；简单表转 `TableBlock.html`，定位文本补 `BBox`。
+- **P1 立即做**：拆分 `office.py`；DOCX/PPTX 自研 OOXML 结构直读（合并单元格、标题/列表、脚注/批注、notes、隐藏页、图表等）；XLSX 用 `python-calamine` 快路径 + raw XML 精细层。
+- **已决定不引入 Docling**：不使用 `docling`/`docling-slim`/TableFormer 权重，不把 `certifi`（MPL-2.0）带入默认栈；当前策略是 `pdf-inspector` + 自研 OOXML/calamine + Tesseract，保持无模型下载与气隙可用。
+- **P2 可选**：RapidOCR（CPU）、PaddleOCR-VL / Unlimited-OCR（GPU）作为独立插件；不进入默认镜像；暂未接入。
+- **基准**：先建最小 gold corpus 与分格式指标，再据数据决定是否推进任何增量插件；不得凭 star 或厂商自报分数拍板；Docling 不在评估/引入范围内。
 
 ## 必须由人拍板的事项
 

@@ -2,6 +2,8 @@
 
 盘点日期：2026-12-05。方法：GitHub REST（star / license / 近 30 日 commit / 近期 open issue 标题）、官方 README 与官方文档、arXiv 摘要、各仓 LICENSE 原文。二手对比文未采信；Marker 自报 benchmark 单独标注为「厂商自测」。许可条款细节以 [licenses.md](licenses.md) 为准，本文不重复。
 
+> **2026-12-19 增补**：见 [11-capability-upgrade-recheck.md](11-capability-upgrade-recheck.md)。新增结论：PDF 第一档改为 `pdf-inspector`（MIT、零 Python 依赖），Office 主路径为 `calamine`/自研 OOXML；`Unlimited-OCR` 仅作 GPU 可选；`LiteParse` 的 OCRia-nano 权重受改版 OpenRAIL-M 限制，不能默认引入。**用户已决定不引入 Docling/TableFormer**（保留调研与对照记录，不作为实现路线）；当前稳定运行时不依赖模型下载、ONNX Runtime 或 GPU。本文原结论中与增补冲突之处，以 11 号复审为准。
+
 ## 结论要点
 
 1. 格式覆盖最全的是 **Docling**（30+ 输入格式 + 统一 DoclingDocument），其次 **Tika**（1000+ MIME，但表格/版面浅）与 **MinerU**（PDF + Office + OFD/EPUB 等）；纯 PDF 库（pypdf/pdfplumber/pdfminer.six）只做文本层，不覆盖 Office。
