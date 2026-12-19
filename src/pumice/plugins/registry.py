@@ -38,6 +38,7 @@ BUILTIN_MODULES = (
     "pumice.plugins.mhtml",
     "pumice.plugins.soffice",
     "pumice.plugins.gpu_ocr",
+    "pumice.plugins.rapidocr",
 )
 
 ENV_PLUGIN_MODULES = "PUMICE_PLUGIN_MODULES"

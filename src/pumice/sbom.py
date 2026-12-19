@@ -35,6 +35,10 @@ _CLASSIFIER_LICENSES = {
     "License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0)": "MPL-2.0",
     "License :: OSI Approved :: The Unlicense (Unlicense)": "Unlicense",
     "License :: OSI Approved :: zlib/libpng License": "Zlib",
+    # BSD 的分类器分不清 2-clause 与 3-clause。多数发新版用 SPDX 表达式，
+    # 分类器只出现在旧版；这里按最常见的三条款映射，2-clause 的包需在
+    # components 里显式登记更精确的 id。
+    "License :: OSI Approved :: BSD License": "BSD-3-Clause",
 }
 
 

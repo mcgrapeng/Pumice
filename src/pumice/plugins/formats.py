@@ -20,8 +20,11 @@ from pumice.plugins.base import FormatSpec, Tier
 # 文本层：两个实现，先 pypdf 后 poppler
 _TEXT = Tier(plugins=("pdf-inspector", "pdf-text", "pdftotext"))
 # OCR 层：图片直识；PDF 要栅格化，栅格化依赖 poppler，单独成档
-_OCR = Tier(plugins=("tesseract",))
-_OCR_PDF = Tier(plugins=("tesseract-pdf",))
+# RapidOCR 排在前面：它的中文精度明显高于 Tesseract（OmniDocBench 编辑距离
+# 0.055 vs 0.551）。它是例外组件，默认不在能力池里，路由会直接跳过到
+# Tesseract——所以这个顺序在默认栈与例外栈下都对。
+_OCR = Tier(plugins=("rapidocr", "tesseract"))
+_OCR_PDF = Tier(plugins=("rapidocr-pdf", "tesseract-pdf"))
 # GPU OCR 层：转发到本机常驻的 GPU 服务（Tesseract 精度不够时的高保真档）。
 # 默认不加载——没开 PUMICE_ENABLE_GPU 时这一档整档跳过，退回 Tesseract。
 _OCR_GPU = Tier(plugins=("gpu-ocr",))

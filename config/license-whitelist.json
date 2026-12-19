@@ -18,7 +18,9 @@
     "Zlib",
     "Unicode-3.0",
     "OFL-1.1",
-    "MIT-CMU"
+    "MIT-CMU",
+    "0BSD",
+    "CC0-1.0"
   ],
   "components": {
     "annotated-doc": "MIT",
@@ -66,7 +68,21 @@
     "python-dotenv": "BSD-3-Clause",
     "referencing": "MIT",
     "rpds-py": "MIT",
-    "sse-starlette": "BSD-3-Clause"
+    "sse-starlette": "BSD-3-Clause",
+    "rapidocr": "Apache-2.0",
+    "onnxruntime": "MIT",
+    "opencv-python-headless": "Apache-2.0",
+    "pyclipper": "MIT",
+    "numpy": "BSD-3-Clause",
+    "six": "MIT",
+    "Shapely": "BSD-3-Clause",
+    "PyYAML": "MIT",
+    "omegaconf": "BSD-3-Clause",
+    "colorlog": "MIT",
+    "charset-normalizer": "MIT",
+    "urllib3": "MIT",
+    "flatbuffers": "Apache-2.0",
+    "protobuf": "BSD-3-Clause"
   },
   "system_binaries": {
     "tesseract": {
@@ -107,6 +123,30 @@
     "certifi": {
       "license_id": "MPL-2.0",
       "note": "httpx 的 CA 证书包；弱 copyleft，只在客户装了 client/mcp extra 时才进镜像，未改动分发，义务限于保留许可声明"
+    },
+    "rapidocr": {
+      "license_id": "Apache-2.0 AND MPL-2.0",
+      "note": "RapidOCR 代码与权重均 Apache-2.0；例外原因是依赖闭包含 MPL-2.0（certifi、tqdm、ORT 内 Eigen）、OpenCV wheel 内 LGPL 系、numpy/OpenCV wheel 内 GPL-3.0-with-GCC-exception。客户点名才装，仅子进程隔离使用"
+    },
+    "rapidocr-pdf": {
+      "license_id": "Apache-2.0 AND MPL-2.0",
+      "note": "同 rapidocr：PDF 档，栅格化依赖 poppler（GPL-2.0，已在 pdftotext 条目登记）"
+    },
+    "tqdm": {
+      "license_id": "MPL-2.0 AND MIT",
+      "note": "rapidocr 直接依赖；弱 copyleft，义务限于保留许可声明"
+    },
+    "numpy-libgfortran": {
+      "license_id": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "note": "numpy 与 opencv-python-headless 的 wheel 内置 libgfortran；GPL 系但带 GCC Runtime Library Exception，随二进制分发不传染本项目代码"
+    },
+    "opencv-third-party": {
+      "license_id": "LGPL-2.1-only AND LGPL-3.0-only AND MPL-2.0",
+      "note": "opencv-python-headless wheel 内置的 FFmpeg/GMP/idn2/unistring/srt 等第三方组件；需随镜像分发其 LICENSE-3RD-PARTY.txt"
+    },
+    "onnxruntime-third-party": {
+      "license_id": "MPL-2.0",
+      "note": "onnxruntime wheel 内置 Eigen；需随镜像分发其 ThirdPartyNotices.txt"
     }
   }
 }

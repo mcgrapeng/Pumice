@@ -191,8 +191,9 @@ Docling 官方文档还显示其 VLM 后端支持 Transformers / MLX / vLLM / Op
 | python-calamine 0.11.0 | MIT；wheel 覆盖 cp311–cp313 manylinux x86_64/aarch64 与 macOS | 可进默认白名单/锁文件 |
 | docling / docling-slim 2.159.1 | 代码 MIT；`docling-slim` 基础依赖含 `certifi>=2024.7.4`（MPL-2.0）、`requests` | **用户 2026-12-19 已决定不引入 Docling**；`certifi` 仍只在 exception；不再作为默认栈待裁决项 |
 | `llamaindex/OCRia-nano`（LiteParse） | 改版 OpenRAIL-M：年营收/融资 > $2M 限制；Competing Service 明确覆盖 document parsing/OCR/extraction；条款覆盖 Licensed Code 与 Output；原文称 Licensed Code is not open-source | 默认不引入；LiteParse 只可按 Apache-2.0 代码部分评估且不得预置 OCRia 权重 |
-| baidu/Unlimited-OCR | 仓库 MIT，HF 模型卡 `license: mit`；权重约 6.69GB，GPU 要求高 | 仅可选 GPU 插件/独立权重包 |
-| RapidOCR 3.10.1 | Apache-2.0；依赖 `requests`（会带入 certifi）；默认有模型下载路径 | 预置模型、禁网、补依赖白名单后，作可选插件 |
+| baidu/Unlimited-OCR | 代码 LICENSE 原文 = 标准 MIT（无营收门槛、无 Competing Service、无 Output 限制）；权重 LICENSE 原文同为 MIT；权重 6,688,559,630 B ≈ 6.69 GB；**闭包含 PyMuPDF = AGPL-3.0 OR Artifex Commercial（硬雷区）** | 代码与权重许可干净，但闭包 AGPL 使其**不能进默认栈**；仅可选 GPU 插件，且 PyMuPDF 必须替换为 Pumice 自有的 pdf-inspector 渲染路径 |
+| RapidOCR 3.10.1 | **代码 LICENSE 原文 = 标准 Apache-2.0**（无附加条款）；**权重许可已核实**——上游专发 `MODEL_LICENSES.md`，`default_models.yaml` 注册的全部模型（PP-OCRv3/v4/v5/v6 全代）一律 Apache-2.0，HF 官方模型卡 `license: apache-2.0` 交叉印证；默认三模型内置在 wheel 内（`PP-OCRv6_det_small.onnx` / `PP-OCRv6_rec_small.onnx` / `ch_ppocr_mobile_v2.0_cls_mobile.onnx`），sha256 自校验使其开箱即离线。**但闭包含 MPL-2.0（certifi、tqdm、ORT 内 Eigen）、OpenCV wheel 内 LGPL-2.1/3.0、numpy/OpenCV wheel 内 GPL-3.0-or-later WITH GCC-exception-3.1** | 代码与权重均可接受；**闭包不进默认栈**——走 exception 通道做独立可选 CPU OCR 插件（`rapidocr` / `rapidocr-pdf`），显式 `model_path` 让下载分支不可达 |
+| PaddlePaddle/PaddleOCR-VL | 代码 LICENSE 原文 = Apache-2.0；**v1 与 1.6 权重 LICENSE 原文 = Apache-2.0**；1.8 与 PP-DocLayoutV4 **权重仓无 LICENSE 文件**（仅模型卡 YAML 声明 apache-2.0），按「原文核实前不进白名单」应改用 1.6；权重 1,917,255,968 B ≈ 1.92 GB；闭包含 LGPL-3.0（python-bidi）、LGPL-2.1（crc32c）、MPL-2.0（certifi、tqdm） | 代码与权重（1.6）许可干净，权重体积是 Unlimited-OCR 的 1/3.2；闭包非 permissive → 独立可选 GPU 插件，不进默认镜像 |
 
 `docs/research/11-capability-upgrade-recheck.md` 为本次复审的完整证据来源；SBOM 的 SPDX 事实源仍以本文件 §五 + 本节增补为准。
 
@@ -202,7 +203,8 @@ Docling 官方文档还显示其 VLM 后端支持 Transformers / MLX / vLLM / Op
       注意与 §五 区分：默认栈候选是 **v2-500M**（许可已核为 Apache-2.0），v2-2B 是更大的变体，
       若要把它放进默认栈才需要先核实。同样待核的还有 Granite-Docling-v2-500M 的模型卡正文
       （§五 只核了 `license` 字段）。
-- [ ] 确认 DeepSeek-OCR-3B、PP-DocLayoutV2、RapidOCR 的权重许可（同样 401）
+- [ ] 确认 DeepSeek-OCR-3B、PP-DocLayoutV2 的权重许可（同样 401）。
+      **RapidOCR 已结案（2026-12-19）**：上游 `MODEL_LICENSES.md` 声明全部注册模型为 Apache-2.0，HF 官方模型卡交叉印证。
 - [ ] 核 `MinerU2.5-Pro-2604-1.2B` 的权重许可：拉模型卡正文与 LICENSE 原文，确认 apache-2.0 标注是否覆盖权重文件本体、
       以及它与 2509 是否属同一发布协议。确认前按 AGPL 处理，不写入白名单（05-frontier §存疑第 2 条）
 - [ ] 核 Apache POI、docx4j、LibreOffice 的 LICENSE 原文（POI 仓内 LICENSE 路径在 mirror 未命中；

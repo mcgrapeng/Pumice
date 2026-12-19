@@ -35,8 +35,8 @@
 | UG-10 | P1 | XLSX 精细层：公式/批注/数字格式/defined names/数据验证/条件格式/超链接/图表 | UG-09 | `office_xlsx.py` + raw XML helper | 是（先做 raw XML，避免 openpyxl 幽灵宽） |
 | UG-11 | P1 | **不引入 Docling / TableFormer**（原候选方案已否决） | 用户决定 | 不新增依赖、不新增插件 | 否（已否决） |
 | UG-12 | P1 | 基准语料与评测门禁 | 无（可先建最小集） | `src/pumice/bench/`、`bench/thresholds.json`、`tests/test_bench.py` | 是（已落地） |
-| UG-13 | P2 | RapidOCR 可选 CPU OCR 插件 | 依赖许可 closure（`requests`/`certifi`）与模型预置 | 新 OCR 插件、权重目录、离线开关 | 否（先核依赖） |
-| UG-14 | P2 | PaddleOCR-VL / Unlimited-OCR GPU 可选插件 | GPU 镜像层、权重预置、许可清单 | 独立插件包/镜像层 | 否（先做权重与运行时方案） |
+| UG-13 | P2 | RapidOCR 可选 CPU OCR 插件 | 依赖许可 closure（`requests`/`certifi`）与模型预置 | 新 OCR 插件、权重目录、离线开关 | 是（已落地，走 exception 通道） |
+| UG-14 | P2 | PaddleOCR-VL / Unlimited-OCR GPU 可选插件 | GPU 镜像层、权重预置、许可清单 | 独立插件包/镜像层 | 部分（准入闸门与插件形态已落地，服务端镜像与权重预置未产出） |
 | UG-15 | P2 | 工程防护对照：借用 kensaku 的预算/截断/回退模式补安全测试 | 无 | ZIP/XML/页数/资源预算测试；`tests/` | 是 |
 
 ## P0：PDF 快路径立即可做
@@ -219,15 +219,39 @@
 
 ## P2：可选 OCR / GPU / 工程防护
 
-### UG-13 RapidOCR 可选 CPU OCR
+### UG-13 RapidOCR 可选 CPU OCR 插件
 
-- 依赖 `rapidocr`（Apache-2.0）但有 `requests`/`certifi` 依赖闭包；先核白名单与离线模型目录，设置 `egress` 与禁网开关。
-- 仅在 Tesseract 精度不足或客户点名时启用；不进默认镜像。
+**已落地（2026-12-19）**：`src/pumice/plugins/rapidocr.py`，两个插件 `rapidocr`（图片）与 `rapidocr-pdf`（PDF 档）。
+
+- **许可事实（已核实）**：代码 LICENSE 原文 = 标准 Apache-2.0，无附加条款；权重许可上游专发 `MODEL_LICENSES.md` 声明全代模型为 Apache-2.0，HF 官方模型卡交叉印证。**但依赖闭包不 permissive**：MPL-2.0（certifi、tqdm、ORT 内 Eigen）、OpenCV wheel 内 LGPL-2.1/3.0、numpy/OpenCV wheel 内 GPL-3.0-or-later WITH GCC-exception-3.1 → **走 exception 通道，不进默认镜像**。
+- **三个硬约束**：① 惰性 import（ADR-001：顶层 import 会把 27 MB 模型 + onnxruntime + OpenCV 拖进服务进程，绕过子进程内存上限）；② 显式 `model_path` 指向预置模型（RapidOCR 在 model_path 非空时完全不去 ModelScope 下载，这是 `egress=()` 成立的前提）；③ 显式关掉 ONNX Runtime 的 `enable_cpu_mem_arena`（上游自测开启后内存 5.3 MiB → 5618.3 MiB，单这一项即可击穿 NFR-LIM-11 的 2 GB）。
+- **降级语义**：RapidOCR 排在 OCR 档**首位**——中文精度明显高于 Tesseract（OmniDocBench 归一化编辑距离 0.055 vs 0.551）。它是例外组件，默认不在能力池，路由会跳过它直接到 Tesseract；客户点名后自动成为首选，无需改格式表。
+- **踩过的坑**：引擎配置键名在 3.9 与 3.10 之间变过（`EngineConfig.onnxruntime.*` → `Global.*`），硬编码任一版本都会让另一个抛「not a valid key」——实现改为先读引擎自带 config.yaml 探测支持哪些键。返回形状也变了（3.9+ 是 `RapidOCROutput`，有 `txts` 属性、不可迭代），三种形状都要认。
+
+**未做**：RapidOCR 不在默认镜像里，客户需 `pip install rapidocr onnxruntime` 并设 `PUMICE_ALLOW_EXCEPTION_PLUGINS=rapidocr,rapidocr-pdf`；镜像体积净增约 140–160 MB/架构。CPU 页级耗时与内存量级**尚无一手实测**（上游只有基于老模型的厂商自测数据），需用 Pumice 自造基准语料补齐。
 
 ### UG-14 PaddleOCR-VL / Unlimited-OCR GPU 可选插件
 
-- 独立 `requires_gpu` 插件包，不进默认镜像；预置模型目录（Unlimited-OCR 约 6.69GB，需确认 GPU 与定制 SGLang wheel 的离线交付）。
-- 先产 POC 与权重清单，再决定是否进入产品插件目录。
+**架构底座已落地（2026-12-19）**：GPU 路径的准入闸门与插件形态。
+
+- **`src/pumice/gpu.py`**：`requires_gpu` 此前只是声明字段、没有任何行为。现在有三道闸——全局开关 `PUMICE_ENABLE_GPU`、点名 `PUMICE_GPU_PLUGINS`、架构闸 `PUMICE_ALLOW_GPU_ARM64`（arm64 默认关，ADR-008 明确要求）。没有可见 GPU 的机器在加载期就拒载，不留到请求期才发现。
+- **`src/pumice/plugins/gpu_ocr.py`**：GPU OCR 走「独立常驻服务 + Pumice 侧 HTTP 客户端」形态。**这是被 NFR-LIM-11 逼出来的**：解析进程内存上限 2 GB，而 GPU OCR 权重本身 1.92 GB（PaddleOCR-VL）至 6.69 GB（Unlimited-OCR），加 KV cache 与 CUDA 运行时缓冲远超该上限。所以 GPU OCR 不能像 Tesseract 那样在插件里 import 引擎，必须跑成独立常驻服务——Pumice 镜像因此不需要 CUDA 与 torch。插件只依赖 `httpx`（已在默认依赖里）。
+- **本机 IPC 不算出网**：`PluginSpec.local_service` 单独声明本机服务，与 `egress`（出网外呼）分开。气隙模式允许连本机服务，仍拒绝任何出网。
+- **服务协议**：OpenAI 兼容的 `/v1/chat/completions`——PaddleOCR-VL 官方 `paddleocr genai_server --backend vllm` 与 Unlimited-OCR 的 SGLang server 都是这个形状，插件因而能对接任意一个。
+
+**方案取舍（已核实一手事实）**：
+
+| | PaddleOCR-VL | Unlimited-OCR |
+|---|---|---|
+| 代码/权重许可 | Apache-2.0 / Apache-2.0（v1 与 1.6 有 LICENSE 原文；**1.8 与 PP-DocLayoutV4 权重仓无 LICENSE 文件**，按「原文核实前不进白名单」应改用 1.6） | MIT / MIT（权重 LICENSE 原文同为标准 MIT，无附加条款） |
+| 权重体积 | **1.92 GB** + 布局 0.14 GB | **6.69 GB** |
+| 依赖闭包雷区 | LGPL-3.0（python-bidi）、LGPL-2.1（crc32c）、MPL-2.0（certifi、tqdm） | **PyMuPDF = AGPL-3.0 OR Artifex Commercial（硬雷区）** |
+| 离线交付 | 官方已提供 `-offline` 镜像（约 10 GB）与 `docker save/load` 手册 | 需自行拼装 20+ 个 CUDA 13 预编译包 |
+| 架构 | `paddlepaddle-gpu` 只有 x86_64 wheel | aarch64 wheel 可用性未核实 |
+
+**结论：优先 PaddleOCR-VL**——许可链更干净、权重小 3.2 倍、官方已给离线交付流程。Unlimited-OCR 的 SR-SWA 无限视野在百页级长文档上有独特价值，保留为「客户点名 + 接受 AGPL 例外通道」时的备选。
+
+**未做**：GPU 插件的服务端镜像与权重预置脚本尚未产出（需联网机制作离线产物）；最低显存要求**官方文档未给出**（PaddleOCR-VL 只说「32 GB V100 验证过」，Unlimited-OCR 只说 A800-80GB 验证机）；`nvidia-*-cu13` wheel 内许可文本未核。
 
 ### UG-15 安全防护与失败模式回归
 
