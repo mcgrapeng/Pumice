@@ -98,10 +98,12 @@ def _chain(spec: FormatSpec) -> list[tuple[str | None, tuple[str, ...], str]]:
     ids=[cell[0] for cell in CELLS],
 )
 def test_matrix_cell_has_registered_chain(format_id, file_name, payload):
-    """每一格的降级链都指向可用引擎：默认栈里的，或登记在白名单里的例外组件。"""
+    """每一格的降级链都指向可用引擎：默认栈里的、许可例外里的，或 GPU 登记过的。"""
     spec: FormatSpec = FORMAT_BY_ID[format_id]
     assert spec.tiers, f"{format_id} 没有降级链"
-    exceptions = frozenset(load_whitelist().exception)
+    whitelist = load_whitelist()
+    exceptions = frozenset(whitelist.exception)
+    gpu_plugins = frozenset(whitelist.gpu_plugins)
     for converter, plugins, target in _chain(spec):
         if converter:
             assert converter in PLUGINS or converter in exceptions, (
@@ -111,7 +113,10 @@ def test_matrix_cell_has_registered_chain(format_id, file_name, payload):
         for name in plugins:
             plugin = PLUGINS.get(name)
             if plugin is None:
-                assert name in exceptions, f"{format_id} 的插件 {name} 既没进默认栈也没登记"
+                # GPU 插件默认不进能力池（要显式开 GPU 开关），但必须登记在案。
+                assert name in exceptions or name in gpu_plugins, (
+                    f"{format_id} 的插件 {name} 既没进默认栈也没登记"
+                )
                 continue
             assert target in plugin.formats, f"{name} 不支持 {target}"
 

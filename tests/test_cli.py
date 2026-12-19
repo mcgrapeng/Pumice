@@ -126,7 +126,10 @@ def test_wait_times_out(cli, doc, monkeypatch):
 
     assert code == EXIT_TIMEOUT
     assert payload["error"]["code"] == "client_timeout"
-    assert submitted["status"] in payload["error"]["message"]
+    # 报错带的是超时那一刻刷新的状态，不是提交时的快照——worker 可能
+    # 已经接手任务，提交时的 initialStatus 未必还是当前状态。
+    assert "未到终态" in payload["error"]["message"]
+    assert "当前" in payload["error"]["message"]
 
 
 def test_cancel_reports_the_refreshed_job(cli, doc):

@@ -60,6 +60,8 @@ class PluginSpec:
 
     `egress` 是运行期外呼面，None 表示没声明——加载点会拒收（NFR-SEC-12）。
     `exception` 标记这是非白名单组件，只能走例外通道（ADR-009）。
+    `local_service` 声明这个插件要连的本机常驻服务（如 GPU OCR 服务）。
+    本机 IPC 不是出网外呼，气隙模式下允许；`egress` 仍管真正的出网面。
     """
 
     name: str
@@ -72,6 +74,7 @@ class PluginSpec:
     requires_external: tuple[str, ...] = ()
     requires_gpu: bool = False
     egress: tuple[str, ...] | None = None
+    local_service: tuple[str, ...] = ()
     exception: bool = False
     encrypted: bool = False
     resource_limits: Mapping[str, int] = field(default_factory=dict)

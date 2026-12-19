@@ -20,7 +20,7 @@ from typing import Any
 from pumice.errors import ParseError
 from pumice.plugins.base import EngineContext, FormatSpec, PageResult, Tier
 from pumice.plugins.formats import FORMAT_BY_ID
-from pumice.plugins.registry import PLUGINS, available
+from pumice.plugins.registry import PLUGINS, REJECTED, available
 from pumice.schema import SCHEMA_VERSION, Diagnostics, ParsedFile
 
 logger = logging.getLogger("pumice.router")
@@ -87,7 +87,14 @@ def route(
         for plugin_name in tier.plugins:
             plugin = PLUGINS.get(plugin_name)
             if plugin is None:
-                warnings.append(f"plugin_missing:{plugin_name}")
+                # 被准入门禁拒掉的插件不是「缺失」——原因已经记在 REJECTED 里，
+                # 报 plugin_missing 会误导排障（尤其 GPU 插件默认就是被拒的）。
+                reason = REJECTED.get(plugin_name)
+                if reason is not None:
+                    events.append(_event(plugin_name, "rejected"))
+                    warnings.append(f"plugin_rejected:{plugin_name}:{reason}")
+                else:
+                    warnings.append(f"plugin_missing:{plugin_name}")
                 continue
             if plugin_name in skip:
                 events.append(_event(plugin_name, "skipped"))

@@ -22,6 +22,9 @@ _TEXT = Tier(plugins=("pdf-inspector", "pdf-text", "pdftotext"))
 # OCR 层：图片直识；PDF 要栅格化，栅格化依赖 poppler，单独成档
 _OCR = Tier(plugins=("tesseract",))
 _OCR_PDF = Tier(plugins=("tesseract-pdf",))
+# GPU OCR 层：转发到本机常驻的 GPU 服务（Tesseract 精度不够时的高保真档）。
+# 默认不加载——没开 PUMICE_ENABLE_GPU 时这一档整档跳过，退回 Tesseract。
+_OCR_GPU = Tier(plugins=("gpu-ocr",))
 # 渲染层：先经 LibreOffice 转 PDF，再走文本层
 _RENDER = Tier(plugins=("pdf-inspector", "pdf-text", "pdftotext"), converter="soffice-pdf")
 
@@ -174,42 +177,42 @@ FORMATS: tuple[FormatSpec, ...] = (
         "png",
         (".png",),
         ("image/png",),
-        (_OCR,),
+        (_OCR, _OCR_GPU),
         magic=(b"\x89PNG\r\n\x1a\n",),
     ),
     FormatSpec(
         "jpg",
         (".jpg", ".jpeg"),
         ("image/jpeg",),
-        (_OCR,),
+        (_OCR, _OCR_GPU),
         magic=(b"\xff\xd8\xff",),
     ),
     FormatSpec(
         "gif",
         (".gif",),
         ("image/gif",),
-        (_OCR,),
+        (_OCR, _OCR_GPU),
         magic=(b"GIF87a", b"GIF89a"),
     ),
     FormatSpec(
         "bmp",
         (".bmp",),
         ("image/bmp",),
-        (_OCR,),
+        (_OCR, _OCR_GPU),
         magic=(b"BM",),
     ),
     FormatSpec(
         "tiff",
         (".tiff", ".tif"),
         ("image/tiff",),
-        (_OCR,),
+        (_OCR, _OCR_GPU),
         magic=(b"II*\x00", b"MM\x00*"),
     ),
     FormatSpec(
         "webp",
         (".webp",),
         ("image/webp",),
-        (_OCR,),
+        (_OCR, _OCR_GPU),
         verify=_verify_webp,
     ),
 )
