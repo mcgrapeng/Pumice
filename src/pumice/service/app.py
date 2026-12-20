@@ -56,7 +56,13 @@ from pumice.queue import (
 )
 from pumice.schema import SCHEMA_VERSION
 from pumice.service.uploads import Upload, read_upload
-from pumice.storage import ObjectStore, build_store, result_key, source_key
+from pumice.storage import (
+    ObjectStore,
+    build_store,
+    render_key,
+    result_key,
+    source_key,
+)
 from pumice.ui import index_html
 from pumice.worker import Worker
 
@@ -258,6 +264,36 @@ def _source_media_type(format_id: str) -> str:
     return "application/octet-stream"
 
 
+@router.get("/v1/jobs/{job_id}/render")
+async def get_render_view(job_id: str, request: Request) -> Response:
+    """取回原文的渲染视图（PDF）。
+
+    Office 文档没有固定页面——pdf.js 打不开 docx/xlsx/pptx，坐标也就
+    没有对照物。服务端把原文渲染成 PDF，前端照常用 pdf.js 渲染它，
+    渲染定位算出的 bbox 就与页面一一对应了。
+
+    PDF 任务没有这个端点的内容（本身就能渲染，不需要转一遍）。
+    """
+    runtime = _runtime(request)
+    identity = await _authenticate(request, runtime)
+    task = _owned_task(runtime, identity, job_id)
+    if not task.retain_source:
+        raise ApiError(404, "render_not_retained", "该任务未请求保留原始文档")
+    key = render_key(task.tenant_id, task.task_id)
+    try:
+        payload = runtime.store.get(key)
+    except (FileNotFoundError, KeyError):
+        raise ApiError(410, "render_unavailable", "该任务的渲染视图不可用") from None
+    return Response(
+        content=payload,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{_safe_name(task.file_name)}.pdf"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @router.get("/v1/jobs/{job_id}/events", response_class=EventSourceResponse)
 async def get_events(
     job_id: str,
@@ -308,14 +344,17 @@ async def _event_stream(
         current = runtime.queue.get(task.task_id)
         if current is None:
             yield ServerSentEvent(
-                data={"seq": seq, "status": "canceled"},
+                data={"seq": task.status_seq, "status": "canceled"},
                 event="progress",
-                id=str(seq),
+                id=str(task.status_seq),
             )
             return
         if current.status != seen_status:
             seen_status = current.status
-            seq += 1
+            # 事件 id 用「状态序号」而不是连接内的本地计数器：同一个任务的
+            # 多次订阅（多个客户端、或断线重连）必须给出相同的 id，否则
+            # Last-Event-ID 的续传语义不成立（见 Task.status_seq）。
+            seq = current.status_seq
             if seq > last_event_id:
                 body = _job_body(current)
                 yield ServerSentEvent(
@@ -517,6 +556,7 @@ def _submit(
         idempotency_key=idempotency_key,
         created_at=time.time(),
         retain_source=upload.retain_source,
+        options=dict(upload.options),
     )
     task_dir = settings.work_dir / quote(identity.tenant_id, safe="") / task_id
     task_dir.mkdir(parents=True, exist_ok=True)

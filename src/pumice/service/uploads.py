@@ -10,12 +10,13 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from fastapi import Request
 from pydantic import ValidationError
-from starlette.datastructures import UploadFile
+from starlette.datastructures import FormData, UploadFile
 
 from pumice.api_models import JsonParseRequest
 from pumice.config import Settings
@@ -40,6 +41,7 @@ class Upload:
     plugin: str
     format: str
     retain_source: bool = False
+    options: dict[str, Any] = field(default_factory=dict)
 
 
 async def read_upload(request: Request, settings: Settings) -> Upload:
@@ -66,7 +68,13 @@ async def _from_multipart(request: Request, settings: Settings) -> Upload:
     data = await upload.read()
     plugin_hint = str(form.get("plugin") or "").strip() or None
     retain_source = _truthy(form.get("retainSource"))
-    return _build(upload.filename or "upload", data, plugin_hint, retain_source)
+    return _build(
+        upload.filename or "upload",
+        data,
+        plugin_hint,
+        retain_source,
+        _form_options(form),
+    )
 
 
 async def _from_json(request: Request, settings: Settings) -> Upload:
@@ -86,7 +94,11 @@ async def _from_json(request: Request, settings: Settings) -> Upload:
     if len(data) > settings.max_upload_bytes:
         raise ApiError(413, "too_large", f"上传内容超过 {settings.max_upload_bytes} 字节上限")
     return _build(
-        payload.fileName, data, payload.plugin, payload.retainSource
+        payload.fileName,
+        data,
+        payload.plugin,
+        payload.retainSource,
+        dict(payload.options),
     )
 
 
@@ -97,6 +109,25 @@ def _truthy(value: object) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in ("1", "true", "yes", "on")
     return False
+
+
+def _form_options(form: FormData) -> dict[str, Any]:
+    """从 multipart 表单里取解析选项。
+
+    表单只能送字符串，所以选项用 `options[键]=值` 的形式传。值一律当
+    字符串收——插件自己判断语义（`renderLocate` 是开关，字符串 "true"
+    由插件转成布尔）。这样新增选项不用改表单协议，也不会把不受控的值
+    塞进引擎。
+    """
+    options: dict[str, Any] = {}
+    for key, value in form.multi_items():
+        if not key.startswith("options[") or not key.endswith("]"):
+            continue
+        name = key[len("options[") : -1].strip()
+        if not name:
+            continue
+        options[name] = value if isinstance(value, str) else str(value)
+    return options
 
 
 def _fields(exc: Exception) -> str:
@@ -114,6 +145,7 @@ def _build(
     data: bytes,
     plugin_hint: str | None,
     retain_source: bool = False,
+    options: dict[str, Any] | None = None,
 ) -> Upload:
     """定格式、定引擎链。
 
@@ -126,6 +158,7 @@ def _build(
         raise ApiError(
             415, "unsupported", f"不支持的文件类型 {Path(file_name).suffix or file_name!r}"
         )
+    opts = dict(options or {})
     if plugin_hint:
         plugin = get_plugin(plugin_hint)  # 未注册的插件 → 415 unsupported
         if format_id not in plugin.formats:
@@ -138,6 +171,7 @@ def _build(
             plugin=plugin_hint,
             format=format_id,
             retain_source=retain_source,
+            options=opts,
         )
     if not format_available(format_id):
         raise ApiError(415, "unsupported", f"没有可用引擎处理 {format_id}")
@@ -147,4 +181,5 @@ def _build(
         plugin="",
         format=format_id,
         retain_source=retain_source,
+        options=opts,
     )

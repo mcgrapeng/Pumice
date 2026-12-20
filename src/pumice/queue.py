@@ -28,6 +28,16 @@ STATUSES = (
 )
 TERMINAL_STATUSES = frozenset({STATUS_SUCCEEDED, STATUS_FAILED, STATUS_CANCELED})
 
+# 状态在生命周期中的序号。任务只能沿 notStarted → running → 终态 单向
+# 前进，所以序号单调不减。SSE 用它当事件 id（见 Task.status_seq）。
+_STATUS_SEQ = {
+    STATUS_NOT_STARTED: 1,
+    STATUS_RUNNING: 2,
+    STATUS_SUCCEEDED: 3,
+    STATUS_FAILED: 3,
+    STATUS_CANCELED: 3,
+}
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
     task_id TEXT PRIMARY KEY,
@@ -52,7 +62,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_at REAL NOT NULL,
     started_at REAL,
     finished_at REAL,
-    retain_source INTEGER NOT NULL DEFAULT 0
+    retain_source INTEGER NOT NULL DEFAULT 0,
+    options TEXT NOT NULL DEFAULT '{}'
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_idempotency
     ON tasks (tenant_id, endpoint, idempotency_key)
@@ -66,8 +77,11 @@ _COLUMNS = (
     "task_id, tenant_id, request_id, endpoint, status, plugin, format, file_name, "
     "input_path, input_bytes, param_fingerprint, idempotency_key, result_inline, "
     "result_ref, error_code, error_message, warnings, lease_owner, lease_expires_at, "
-    "created_at, started_at, finished_at, retain_source"
+    "created_at, started_at, finished_at, retain_source, options"
 )
+
+
+_PLACEHOLDERS = ",".join("?" * len(_COLUMNS.split(",")))
 
 
 class DuplicateTask(Exception):
@@ -103,10 +117,26 @@ class Task:
     started_at: float | None = None
     finished_at: float | None = None
     retain_source: bool = False
+    options: dict[str, Any] = field(default_factory=dict)
 
     @property
     def terminal(self) -> bool:
         return self.status in TERMINAL_STATUSES
+
+    @property
+    def status_seq(self) -> int:
+        """状态在生命周期中的序号——用作 SSE 的事件 `id:`。
+
+        任务状态机是固定的五态（notStarted → running → 终态），状态序号在
+        同一任务内单调不减，且**与订阅次数无关**。SSE 的 `Last-Event-ID`
+        要能跨重连、跨订阅者地唯一定位「推到哪里了」；如果用连接内的本地
+        计数器，每次连接都从 0 开始，两个客户端会拿到相同的 id，断线重连
+        的续传语义就废了。
+
+        终态之间（succeeded/failed/canceled）序号相同——它们互斥，一个
+        任务只落一个终态。
+        """
+        return _STATUS_SEQ.get(self.status, 0)
 
 
 class TaskQueue(Protocol):
@@ -162,6 +192,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE tasks ADD COLUMN retain_source INTEGER NOT NULL DEFAULT 0"
         )
+    if "options" not in columns:
+        conn.execute("ALTER TABLE tasks ADD COLUMN options TEXT NOT NULL DEFAULT '{}'")
 
 
 class DbTaskQueue:
@@ -186,7 +218,7 @@ class DbTaskQueue:
         try:
             with self._connect() as conn:
                 conn.execute(
-                    f"INSERT INTO tasks ({_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    f"INSERT INTO tasks ({_COLUMNS}) VALUES ({_PLACEHOLDERS})",
                     _row_values(task),
                 )
         except sqlite3.IntegrityError:
@@ -372,6 +404,7 @@ def _row_values(task: Task) -> tuple[Any, ...]:
         task.started_at,
         task.finished_at,
         1 if task.retain_source else 0,
+        json.dumps(task.options, ensure_ascii=False),
     )
 
 
@@ -400,4 +433,5 @@ def _to_task(row: sqlite3.Row) -> Task:
         started_at=row["started_at"],
         finished_at=row["finished_at"],
         retain_source=bool(row["retain_source"]),
+        options=json.loads(row["options"] or "{}"),
     )

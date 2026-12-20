@@ -321,7 +321,7 @@
 **选 SSE 的理由**：解析进度是纯单向语义；FastAPI 已原生支持，无新依赖（对齐 ADR-004）；**ADR-006 已定「任务状态的权威存储始终是 DB」**，SSE 每轮从 DB 读即可，不引入 broker；与轮询端点共用同一份状态 schema，客户端一份类型。
 
 实现要点：
-- `GET /v1/jobs/{job_id}/events`，事件 `id:` 是单调递增 `seq`，支持 `Last-Event-ID` 续传（重连时跳过已推过的事件）。
+- `GET /v1/jobs/{job_id}/events`，事件 `id:` 是**状态序号**（`Task.status_seq`，由状态在生命周期中的位置派生：notStarted=1 → running=2 → 终态=3），支持 `Last-Event-ID` 续传（重连时跳过已推过的事件）。**不能用连接内的本地计数器**——每次连接从 0 开始的话，同一任务的两个订阅者会拿到相同的 id，`Last-Event-ID` 的续传定位就不成立了。UI 侧用 `fetch` + `ReadableStream` 读 SSE，断线自动重连并带 `Last-Event-ID`。
 - 轮询 DB 而非订阅通知：DB 是权威状态源，轮询的延迟是可预期的上限，也不引入 broker。间隔取 0.2s（比轮询端点的 0.05s 粗，避免 SSE 连接多时压 DB）。
 - **鉴权走依赖注入**：SSE handler 是 async generator，函数体到首次迭代才执行——在里面抛 `ApiError` 时 HTTP 状态码已经发出，改不了了。依赖 `_owned_job` 在响应开始前解析，404/401 能正常返回。
 - 客户端用 `fetch` + `ReadableStream` 而不是 `EventSource`：`EventSource` 不支持自定义 header，而鉴权走 `X-Pumice-Api-Key`（把 key 放 query 会进 access log，不做）。
@@ -359,6 +359,14 @@
 - **定位做法**：块文本切词后在渲染页的词序列里找连续匹配，取并集框。**找不到就不给坐标**——错的坐标会让可视化把内容对到错误位置，比没有更糟。
 - DOCX 按段落定位，XLSX 按表格（取所有单元格文字的并集框），多个 sheet 对应多个渲染页。
 - PPTX 已有 bbox（slide 归一化坐标），实测渲染后与页面归一化坐标一致（形状在 10×7.5 英寸的 1/0.5 英寸处 → 渲染后实测 0.110/0.082，差值是文本框内边距），无需额外处理。
+
+#### 17.6 渲染视图 + 解析选项透传（已落地）
+
+**渲染视图（`GET /v1/jobs/{job_id}/render`）**：Office 的 bbox 有了，但 pdf.js 打不开 docx/xlsx/pptx——「原文 ↔ 结果对照」没有对照物。服务端在保留原文时顺手把 Office 原文渲染成 PDF 存进对象存储（`inputs/{tenant}/{task_id}.render.pdf`，与原文同前缀同保留期），前端照常用 pdf.js 渲染它，渲染定位算出的 bbox 便与页面一一对应；PDF 任务本身就能渲染，不需要转。错误码沿用原文端点的三态约定：未请求保留 `render_not_retained`（404）、非可渲染格式或渲染缺失 `render_unavailable`（410）、跨租户仍是 `job_not_found`（404）。渲染失败只记日志、不阻断任务。
+
+**解析选项透传（`options`）**：`renderLocate=true` 这类插件选项此前只在内核里有，HTTP 这一层没把它接进来。现在 multipart 用 `options[键]=值`、JSON 用 `options: {...}`；落到 `Task.options`（队列加列 + 幂等迁移），由 worker 传给内核，内核跨子进程协议（`protocol.py`）再交给插件。表单只能送字符串，值的语义由插件自己判（`renderLocate` 由插件把 `"true"` 转成布尔）。
+
+**状态翻转竞态**：保留原文/渲染视图（含 soffice 渲染，数秒）原先发生在 `queue.complete` 之后——状态先翻成 `succeeded`，保留还没写完，客户端一看到 `succeeded` 就取 `/source`、`/render`，会撞上 404/410 的窗口。现在把保留动作移到状态翻转**之前**（`_fail` 同样处理），`succeeded` 一出现，原文与渲染视图必定可读。
 
 ### UG-18 Markdown 结构化解析
 

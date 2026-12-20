@@ -297,44 +297,79 @@ function renderJob(job) {
 }
 
 // 订阅 SSE 进度。解析中就实时更新状态，终态后拉结果渲染。
-async function subscribe(jobId) {
+// 断线自动重连：服务端按 Last-Event-ID 续传（id 是状态序号，见
+// Task.status_seq），所以重连不会漏事件也不会重复。
+async function subscribe(jobId, lastEventId) {
   const key = localStorage.getItem("pumice.apiKey") || "";
-  const res = await fetch(`/v1/jobs/${jobId}/events`, {
-    headers: key ? { "X-Pumice-Api-Key": key } : {},
-  });
-  if (!res.ok || !res.body) {
-    setStatus(`进度订阅失败：${res.status}`, true);
-    return;
-  }
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    // SSE 以空行分隔事件
-    let idx;
-    while ((idx = buffer.indexOf("\n\n")) >= 0) {
-      const raw = buffer.slice(0, idx);
-      buffer = buffer.slice(idx + 2);
-      const dataLine = raw.split("\n").find((l) => l.startsWith("data:"));
-      if (!dataLine) continue;
-      let evt;
-      try {
-        evt = JSON.parse(dataLine.slice(5).trim());
-      } catch (_) {
-        continue;
+  let cursor = lastEventId || 0;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const headers = key ? { "X-Pumice-Api-Key": key } : {};
+    if (cursor) headers["Last-Event-ID"] = String(cursor);
+    let res;
+    try {
+      res = await fetch(`/v1/jobs/${jobId}/events`, { headers });
+    } catch (err) {
+      res = null;
+    }
+    if (!res || !res.ok || !res.body) {
+      // 服务端返回非 2xx 时不重试——那是鉴权或任务不存在，重试无意义。
+      if (res && !res.ok) {
+        setStatus(`进度订阅失败：${res.status}`, true);
+        return;
       }
-      setStatus(`任务状态：${evt.status}`);
-      if (evt.status === "succeeded" || evt.status === "failed" || evt.status === "canceled") {
-        const job = await api(`/v1/jobs/${jobId}`).then((r) => r.json());
+      await sleep(1000 * (attempt + 1));
+      continue;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let done = false;
+    while (!done) {
+      const { value, done: streamDone } = await reader.read();
+      if (streamDone) {
+        done = true;
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      // SSE 以空行分隔事件
+      let idx;
+      while ((idx = buffer.indexOf("\n\n")) >= 0) {
+        const raw = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        const dataLine = raw.split("\n").find((l) => l.startsWith("data:"));
+        if (!dataLine) continue;
+        let evt;
+        try {
+          evt = JSON.parse(dataLine.slice(5).trim());
+        } catch (_) {
+          continue;
+        }
+        if (typeof evt.seq === "number") cursor = evt.seq;
+        setStatus(`任务状态：${evt.status}`);
+        if (evt.status === "succeeded" || evt.status === "failed" || evt.status === "canceled") {
+          const job = await api(`/v1/jobs/${jobId}`).then((r) => r.json());
+          if (job.status === "succeeded") renderJob(job);
+          else setStatus(`任务状态：${job.status}`, true);
+          return;
+        }
+      }
+    }
+    // 流自然结束但没收到终态：重连续传。
+    if (done) {
+      const job = await api(`/v1/jobs/${jobId}`).then((r) => r.json()).catch(() => null);
+      if (job && (job.status === "succeeded" || job.status === "failed" || job.status === "canceled")) {
         if (job.status === "succeeded") renderJob(job);
         else setStatus(`任务状态：${job.status}`, true);
         return;
       }
+      await sleep(1000);
     }
   }
+  setStatus("进度订阅中断，可重新载入查看结果。", true);
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
 }
 
 // ---- 文档结构总览 ----
@@ -549,13 +584,29 @@ async function renderSource(jobId, result) {
   const pages = $("pages");
   pages.innerHTML = "";
   let pdf;
-  try {
-    const res = await api(`/v1/jobs/${jobId}/source`);
-    const buf = await res.arrayBuffer();
-    pdf = await pdfjsLib.getDocument({ data: buf }).promise;
-  } catch (err) {
-    pages.innerHTML = `<div class="card muted">原文不可用：${esc(err.message)}。
-      该任务提交时没有带 <code>retainSource=true</code>，或原文已过保留期。</div>`;
+  // Office 文档 pdf.js 打不开，坐标就没有对照物——服务端会把原文渲染成
+  // PDF 作为「渲染视图」，前端照常用 pdf.js 渲染它。PDF 任务直接用原文。
+  const attempts = [
+    { url: `/v1/jobs/${jobId}/render`, label: "渲染视图" },
+    { url: `/v1/jobs/${jobId}/source`, label: "原文" },
+  ];
+  for (const attempt of attempts) {
+    try {
+      const res = await api(attempt.url);
+      const buf = await res.arrayBuffer();
+      pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+      state.renderKind = attempt.label;
+      break;
+    } catch (err) {
+      if (attempt.label === "原文") {
+        pages.innerHTML = `<div class="card muted">原文不可用：${esc(err.message)}。
+          该任务提交时没有带 <code>retainSource=true</code>，或原文已过保留期。</div>`;
+        return;
+      }
+    }
+  }
+  if (!pdf) {
+    pages.innerHTML = `<div class="card muted">原文不可用。</div>`;
     return;
   }
   state.pdf = pdf;

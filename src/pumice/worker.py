@@ -36,6 +36,7 @@ from pumice.observability import (
     text_cjk_garble_ratio,
     truncated_total,
 )
+from pumice.plugins.base import EngineContext
 from pumice.quality import (
     DEFAULT_TIME_BUDGET_S,
     QualityReport,
@@ -44,9 +45,15 @@ from pumice.quality import (
 )
 from pumice.queue import Task, TaskQueue
 from pumice.schema import ParsedFile
-from pumice.storage import ObjectStore, source_key
+from pumice.storage import ObjectStore, render_key, source_key
 
 logger = logging.getLogger("pumice.worker")
+
+# 能被 LibreOffice 渲染成 PDF 的格式——只有这些格式需要「渲染视图」
+# （PDF 本身就能在前端渲染，不需要再转一遍）。
+_RENDERABLE_FORMATS = frozenset(
+    {"doc", "docx", "rtf", "odt", "ods", "odp", "epub", "xlsx", "pptx"}
+)
 
 RESULT_RETENTION_S = 86400
 
@@ -126,7 +133,11 @@ class Worker:
         skip = self.breaker.skip_list(task.format)
         try:
             result, events = self.kernel.parse(
-                task.format, task.plugin, task.input_path, skip_engines=skip
+                task.format,
+                task.plugin,
+                task.input_path,
+                options=dict(task.options),
+                skip_engines=skip,
             )
         except ParseError as exc:
             # 内核已把引擎异常收敛成稳定错误码，这里直接沿用
@@ -195,8 +206,8 @@ class Worker:
                 "duration": round(duration, 3),
             },
         )
-        self.queue.fail(task.task_id, code, public_message(code))
         self._cleanup(task)
+        self.queue.fail(task.task_id, code, public_message(code))
 
     def _persist(self, task: Task, result: ParsedFile, warnings: list[str]) -> None:
         payload = result.model_dump_json().encode("utf-8")
@@ -212,6 +223,12 @@ class Worker:
             }
         else:
             result_inline = payload.decode("utf-8")
+
+        # 保留原文/渲染视图必须在状态翻成 succeeded 之前落盘——客户端
+        # 一看到 succeeded 就会去取 /source 与 /render。先翻状态再继续
+        # 写，取回会撞上竞态窗口（soffice 渲染要好几秒），拿到不该有的
+        # 404/410。
+        self._cleanup(task)
 
         self.queue.complete(
             task.task_id,
@@ -231,7 +248,6 @@ class Worker:
                 "request_id": task.request_id,
             },
         )
-        self._cleanup(task)
 
     def _record_metrics(
         self, task: Task, result: ParsedFile, report: QualityReport, duration: float
@@ -304,6 +320,7 @@ class Worker:
                 extra={"task_id": task.task_id, "reason": "store_unavailable"},
             )
             return
+        self._retain_render_view(task, data)
         logger.info(
             "source.retained",
             extra={
@@ -311,6 +328,44 @@ class Worker:
                 "tenant_id": task.tenant_id,
                 "bytes": len(data),
             },
+        )
+
+    def _retain_render_view(self, task: Task, data: bytes) -> None:
+        """把原文渲染成 PDF 存进对象存储，作为「原文对照」的视图。
+
+        Office 文档没有固定页面——docx/xlsx/pptx 的坐标只在渲染后才有
+        意义（Docling 维护者的说法：页码与 bbox 是渲染的产物，文件本身
+        不记录）。前端用 pdf.js 渲染原文做坐标叠加，Office 文件 pdf.js
+        打不开，所以要服务端给一份渲染 PDF。
+
+        失败不阻断——渲染视图只是「看得见对照」的附加能力，缺了只是
+        前端退回到纯文本列表。
+        """
+        if task.format not in _RENDERABLE_FORMATS:
+            return
+        try:
+            from pumice.plugins.soffice import convert_to_pdf
+
+            pdf = convert_to_pdf(
+                data, EngineContext(format=task.format, options={})
+            )
+        except Exception as exc:  # noqa: BLE001 — 附加能力，失败只记日志
+            logger.info(
+                "render_view.skipped",
+                extra={"task_id": task.task_id, "reason": type(exc).__name__},
+            )
+            return
+        try:
+            self.store.put(render_key(task.tenant_id, task.task_id), pdf)
+        except OSError:
+            logger.info(
+                "render_view.skipped",
+                extra={"task_id": task.task_id, "reason": "store_unavailable"},
+            )
+            return
+        logger.info(
+            "render_view.retained",
+            extra={"task_id": task.task_id, "bytes": len(pdf)},
         )
 
 

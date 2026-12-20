@@ -41,6 +41,18 @@ def source_key(tenant_id: str, task_id: str) -> str:
     return f"inputs/{quote(tenant_id, safe='')}/{task_id}"
 
 
+def render_key(tenant_id: str, task_id: str) -> str:
+    """渲染视图的 key——把原文渲染成的 PDF。
+
+    Office 文档（docx/xlsx/pptx）没有固定页面，原文无法像 PDF 那样在
+    浏览器里直接渲染，坐标也就无处对照。把原文渲染成 PDF 后，坐标与
+    页面就一一对应了：渲染页的归一化坐标 = 渲染定位算出的坐标。
+
+    与原文同前缀同保留期——它就是原文的一种视图，不该比原文活得久。
+    """
+    return f"inputs/{quote(tenant_id, safe='')}/{task_id}.render.pdf"
+
+
 def safe_key(key: str) -> str:
     """把 key 收敛到安全形状：拒绝穿越，段内特殊字符做百分号编码。
 

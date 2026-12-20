@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -91,6 +91,8 @@ class JsonParseRequest(BaseModel):
     fileName: str = "upload"
     contentBase64: str
     retainSource: bool = False
+    options: dict[str, Any] = Field(default_factory=dict)
+    """解析选项，按插件解释。取值都是字符串或布尔——引擎自己判语义。"""
 
 
 class ErrorResponse(BaseModel):
