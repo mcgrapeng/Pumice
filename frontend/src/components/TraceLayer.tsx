@@ -111,6 +111,27 @@ export const TraceLayer = memo(function TraceLayer({
   const dimmed = activeIndex !== null;
   const hasSelection = selectedIndex !== null;
 
+  /**
+   * 选中段的路径：选中节点 → 下一个节点。
+   *
+   * 交互时整条线压暗，但这一段恢复亮色——「现在读到哪」一眼可见。
+   */
+  const focusPath = useMemo(() => {
+    if (selectedIndex == null || boxes.length < 2) return "";
+    const sorted = [...boxes].sort((a, b) => a.index - b.index);
+    const pos = sorted.findIndex((b) => b.index === selectedIndex);
+    if (pos < 0 || pos >= sorted.length - 1) return "";
+    const gutter = 10;
+    const a = sorted[pos];
+    const b = sorted[pos + 1];
+    const ax = Math.max(4, a.x - gutter);
+    const ay = a.y + a.h / 2;
+    const bx = Math.max(4, b.x - gutter);
+    const by = b.y + b.h / 2;
+    const midY = (ay + by) / 2;
+    return `M ${ax.toFixed(1)} ${ay.toFixed(1)} C ${ax.toFixed(1)} ${midY.toFixed(1)}, ${bx.toFixed(1)} ${midY.toFixed(1)}, ${bx.toFixed(1)} ${by.toFixed(1)}`;
+  }, [boxes, selectedIndex]);
+
   return (
     <svg
       className="pointer-events-none absolute inset-0"
@@ -190,11 +211,40 @@ export const TraceLayer = memo(function TraceLayer({
           />
           {/* 隐藏的路径本体，供 animateMotion 引用 */}
           <path id={pathRef} d={tracePath} fill="none" stroke="none" />
-          {/* 辉光光点：只动 transform */}
-          {!dimmed && !reduce && (
-            <circle r={4} fill="white" filter={`url(#${gradId}-glow)`}>
-              <animateMotion dur="3.6s" repeatCount="indefinite" rotate="auto">
-                <mpath href={`#${pathRef}`} />
+          {focusPath && (
+            <path id={`${pathRef}-focus`} d={focusPath} fill="none" stroke="none" />
+          )}
+          {/* 选中段：压暗的底线上叠一条亮线，指明当前阅读位置 */}
+          {focusPath && dimmed && (
+            <>
+              <path
+                d={focusPath}
+                fill="none"
+                stroke={`url(#${gradId})`}
+                strokeWidth={2.5}
+                strokeLinecap="round"
+                opacity={0.95}
+              />
+              <path
+                d={focusPath}
+                fill="none"
+                stroke={`url(#${gradId})`}
+                strokeWidth={8}
+                strokeLinecap="round"
+                opacity={0.22}
+                filter={`url(#${gradId}-glow)`}
+              />
+            </>
+          )}
+          {/* 辉光光点：只动 transform。交互时沿选中段跑，速度翻倍。 */}
+          {!reduce && (
+            <circle r={dimmed ? 3.5 : 4} fill="white" filter={`url(#${gradId}-glow)`}>
+              <animateMotion
+                dur={dimmed ? "1.8s" : "3.6s"}
+                repeatCount="indefinite"
+                rotate="auto"
+              >
+                <mpath href={`#${focusPath && dimmed ? `${pathRef}-focus` : pathRef}`} />
               </animateMotion>
             </circle>
           )}
