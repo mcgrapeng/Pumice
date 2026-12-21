@@ -19,13 +19,18 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --prefix frontend
-      # 直接调二进制而不用 npm run：run-script 要 spawn 子进程，在受限
-      # 环境里会被拒（npm ci 本身不 spawn，所以没问题）。少一层 shell
-      # 包装，构建也更可复现。
+      # 构建步骤的 cwd 必须是 frontend/：rolldown 生成的 chunk 内容哈希会
+      # 受执行目录影响，从仓库根构建与从 frontend/ 构建产物不一致
+      # （drag-measure chunk 的哈希会变）。统一 cwd 才能保证「CI 构建的
+      # 产物」与「入库的产物」逐字节一致。
+      #
+      # 直接调 tsc / vite 二进制而不用 npm run：run-script 要 spawn
+      # 子进程，在受限环境里会被拒（npm ci 本身不 spawn，所以不受影响）。
       - name: 构建前端
+        working-directory: frontend
         run: |
-          node frontend/node_modules/typescript/bin/tsc -b frontend/tsconfig.json
-          node frontend/node_modules/vite/bin/vite.js build --config frontend/vite.config.ts
+          node node_modules/typescript/bin/tsc -b
+          node node_modules/vite/bin/vite.js build
       # 产物必须在库里：断网镜像构建只 COPY，不编译。
       - name: 校验构建产物已入库
         run: |
