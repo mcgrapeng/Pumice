@@ -51,6 +51,23 @@ class Check:
 
 
 @dataclass
+class Advisory:
+    """一条处置建议：缺了什么、影响什么、怎么补。
+
+    为什么要单独一段：客户看到「未执行」时不知道该做什么。缺依赖
+    不是客户的错（默认镜像按 ADR-009 就不装例外组件），但必须说清
+    后果与补救路径，否则报告只是罗列现象。
+    """
+
+    missing: str
+    impact: str
+    remedy: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"missing": self.missing, "impact": self.impact, "remedy": self.remedy}
+
+
+@dataclass
 class Report:
     """一次体检的完整结论。"""
 
@@ -58,6 +75,7 @@ class Report:
     environment: dict[str, Any] = field(default_factory=dict)
     checks: list[Check] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    advices: list[Advisory] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
@@ -70,6 +88,7 @@ class Report:
             "passed": self.passed,
             "checks": [check.to_dict() for check in self.checks],
             "skipped": list(self.skipped),
+            "advices": [advisory.to_dict() for advisory in self.advices],
         }
 
     def to_markdown(self) -> str:
@@ -110,6 +129,21 @@ class Report:
             for check in notes:
                 lines.append(f"- **{check.name}**：{check.note}")
             lines.append("")
+        if self.advices:
+            lines.append("## 处置建议")
+            lines.append("")
+            lines.append(
+                "以下依赖缺失会让相关检查项无法验证。"
+                "按 ADR-009，默认镜像不含例外组件，"
+                "需要这些能力时用 `--target render` 镜像。"
+            )
+            lines.append("")
+            for advisory in self.advices:
+                lines.append(f"### 缺 {advisory.missing}")
+                lines.append("")
+                lines.append(f"- **影响**：{advisory.impact}")
+                lines.append(f"- **处理**：{advisory.remedy}")
+                lines.append("")
         if self.skipped:
             lines.append("## 未执行")
             lines.append("")
@@ -151,6 +185,92 @@ def _mineru_configured() -> bool:
     import os
 
     return bool(os.environ.get("PUMICE_MINERU_URL"))
+
+
+def _advices(report: Report) -> None:
+    """按缺了什么给处置建议 —— 光说「未执行」客户不知道该做什么。
+
+    归因纪律：建议只陈述「哪些能力因此无法验证」，不把无关的失败算到
+    缺失依赖头上。比如 XLSX 因数据截断而未达标，与缺 soffice 无关，
+    不能写成「缺 soffice 导致 XLSX 未达标」—— 那是误导客户去查错方向。
+    """
+    env = report.environment
+    failed = [check for check in report.checks if check.passed is not True]
+
+    def _failed_mentioning(keywords: tuple[str, ...]) -> list[str]:
+        """只挑失败原因里明确提到这些词的检查项。"""
+        return [
+            check.name
+            for check in failed
+            if any(keyword in check.note for keyword in keywords)
+        ]
+
+    scan_failed = "延迟 perf_scan_10p" in {check.name for check in failed}
+
+    if env.get("PDF 栅格化 pdftoppm") == "未安装":
+        if scan_failed:
+            report.advices.append(
+                Advisory(
+                    missing="pdftoppm（poppler-utils）",
+                    impact="扫描版 PDF 无法栅格化，扫描件 OCR 延迟未验证",
+                    remedy=(
+                        "改用例外组件镜像："
+                        "`docker build --target render -t pumice:render .`"
+                        "（构建前先跑 "
+                        "`scripts/fetch-artifacts.sh linux/amd64 exception` 拉取产物）。"
+                        "该镜像含 poppler 与 LibreOffice，"
+                        "装好后重跑 `pumice-bench report` 即可补上这一项。"
+                    ),
+                )
+            )
+        else:
+            report.advices.append(
+                Advisory(
+                    missing="pdftoppm（poppler-utils）",
+                    impact="扫描版 PDF 的栅格化路径未验证（本次该项未产出失败记录）",
+                    remedy=(
+                        "需要验证扫描件 OCR 时改用 `--target render` 镜像"
+                        "（含 poppler）；默认镜像按 ADR-009 不含例外组件。"
+                    ),
+                )
+            )
+    if env.get("OCR 引擎 tesseract") == "未安装":
+        report.advices.append(
+            Advisory(
+                missing="tesseract（含 chi_sim 语言包）",
+                impact="扫描件与图片 OCR 不可用，OCR 相关延迟未验证",
+                remedy=(
+                    "默认镜像已含 tesseract；若客户自行精简过镜像，"
+                    "请装回 `tesseract-ocr` 与 `tesseract-ocr-chi-sim`。"
+                ),
+            )
+        )
+    if env.get("Office 渲染 soffice") == "未安装":
+        render_failed = _failed_mentioning(("soffice", "渲染"))
+        impact = "Office 渲染定位与格式回退路径未验证"
+        if render_failed:
+            impact += f"；直接影响：{'、'.join(render_failed)}"
+        report.advices.append(
+            Advisory(
+                missing="soffice（LibreOffice）",
+                impact=impact,
+                remedy=(
+                    "用 `--target render` 镜像（含 LibreOffice）；"
+                    "它同时提供 `soffice-pdf` 与 `pdftotext` 转换器。"
+                ),
+            )
+        )
+    if env.get("MinerU", "").startswith("未配置"):
+        report.advices.append(
+            Advisory(
+                missing="PUMICE_MINERU_URL（MinerU 服务地址）",
+                impact="PDF 走本地引擎：版面分析与表格结构保真度低于 MinerU",
+                remedy=(
+                    "若客户环境部署了 MinerU，设置 `PUMICE_MINERU_URL` 后重启服务，"
+                    "PDF 会优先走 MinerU；未配置时的实测数字只代表本地引擎路径。"
+                ),
+            )
+        )
 
 
 def _run_perf(report: Report) -> None:
@@ -318,6 +438,7 @@ def build_report() -> Report:
     _run_throughput(report)
     _run_soak(report)
     _run_fuzz(report)
+    _advices(report)
     return report
 
 

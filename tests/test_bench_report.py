@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pumice.bench.report import Check, Report, build_report, write_report
+from pumice.bench import report as report_module
+from pumice.bench.report import Advisory, Check, Report, build_report, write_report
 
 
 def test_check_records_measured_and_target() -> None:
@@ -91,3 +92,99 @@ def test_build_report_collects_environment_facts(monkeypatch) -> None:
     assert "Python" in report.environment
     assert "OCR 引擎 tesseract" in report.environment
     assert report.generated_at
+
+
+def test_advisory_states_missing_impact_and_remedy() -> None:
+    advisory = Advisory(missing="pdftoppm", impact="扫描件 OCR 未验证", remedy="用 render 镜像")
+    data = advisory.to_dict()
+    assert data["missing"] == "pdftoppm"
+    assert data["impact"] == "扫描件 OCR 未验证"
+    assert data["remedy"] == "用 render 镜像"
+
+
+def test_markdown_includes_advisories_with_remedy() -> None:
+    report = Report(
+        generated_at="2026-12-21T00:00:00+08:00",
+        environment={"平台": "Linux"},
+        checks=[Check(name="延迟 perf_scan_10p", target="P95", measured="—", passed=False)],
+        advices=[
+            Advisory(
+                missing="pdftoppm（poppler-utils）",
+                impact="扫描版 PDF 无法栅格化",
+                remedy="改用例外组件镜像 --target render",
+            )
+        ],
+    )
+    text = report.to_markdown()
+    assert "## 处置建议" in text
+    assert "缺 pdftoppm（poppler-utils）" in text
+    assert "扫描版 PDF 无法栅格化" in text
+    assert "--target render" in text
+
+
+def test_advisory_is_only_raised_when_the_related_check_failed() -> None:
+    """依赖齐全且扫描件达标时，不该给出 poppler 建议。"""
+    report = Report(
+        generated_at="2026-12-21T00:00:00+08:00",
+        environment={"PDF 栅格化 pdftoppm": "/usr/bin/pdftoppm"},
+        checks=[Check(name="延迟 perf_scan_10p", target="P95", measured="P95 5s", passed=True)],
+    )
+    report_module._advices(report)
+    assert report.advices == []
+
+
+def test_missing_pdftoppm_recommends_the_render_image() -> None:
+    report = Report(
+        generated_at="2026-12-21T00:00:00+08:00",
+        environment={"PDF 栅格化 pdftoppm": "未安装", "OCR 引擎 tesseract": "/usr/bin/tesseract"},
+        checks=[Check(name="延迟 perf_scan_10p", target="P95", measured="—", passed=False)],
+    )
+    report_module._advices(report)
+    assert len(report.advices) == 1
+    advice = report.advices[0]
+    assert "pdftoppm" in advice.missing
+    assert "--target render" in advice.remedy
+
+
+def test_missing_mineru_is_reported_as_an_advisory() -> None:
+    report = Report(
+        generated_at="2026-12-21T00:00:00+08:00",
+        environment={"MinerU": "未配置（PDF 走本地引擎）"},
+        checks=[],
+    )
+    report_module._advices(report)
+    assert any("PUMICE_MINERU_URL" in item.missing for item in report.advices)
+
+
+def test_advisory_does_not_blame_a_missing_binary_for_unrelated_failures() -> None:
+    """归因纪律：XLSX 因数据截断未达标，与缺 soffice 无关，不能这么归因。"""
+    report = Report(
+        generated_at="2026-12-21T00:00:00+08:00",
+        environment={"Office 渲染 soffice": "未安装"},
+        checks=[
+            Check(
+                name="延迟 perf_xlsx_100kx20",
+                target="P95 < 30000ms",
+                measured="P95 2590ms",
+                passed=False,
+                note="解析告警 xlsx_table_truncated_shape",
+            )
+        ],
+    )
+    report_module._advices(report)
+    advice = next(item for item in report.advices if "soffice" in item.missing)
+    assert "perf_xlsx_100kx20" not in advice.impact
+    assert "渲染定位" in advice.impact
+
+
+def test_missing_pdftoppm_still_gets_an_advisory_when_the_scan_check_passed() -> None:
+    """依赖缺失即使本次没触发失败，也要说明该路径未验证。"""
+    report = Report(
+        generated_at="2026-12-21T00:00:00+08:00",
+        environment={"PDF 栅格化 pdftoppm": "未安装"},
+        checks=[Check(name="延迟 perf_scan_10p", target="P95", measured="P95 5s", passed=True)],
+    )
+    report_module._advices(report)
+    advice = next(item for item in report.advices if "pdftoppm" in item.missing)
+    assert "未验证" in advice.impact
+    assert "--target render" in advice.remedy

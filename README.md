@@ -191,7 +191,14 @@ docker exec pumice pumice-bench report --output /tmp/pumice-report.md
 ```
 
 报告含：总体结论（全部通过 / 哪几项未达标）、环境事实（平台、OCR 栈、
-MinerU 是否配置）、逐项的目标与实测、告警与备注、未执行项清单。
+MinerU 是否配置）、逐项的目标与实测、告警与备注、未执行项清单，
+以及**处置建议**——缺了什么、影响哪几项、怎么补。
+
+处置建议按缺的具体依赖给出可执行的下一步。例如默认镜像按 ADR-009
+不含 poppler 与 LibreOffice，扫描件 OCR 就无法验证，报告会提示改用
+`--target render` 镜像（构建前先跑 `scripts/fetch-artifacts.sh linux/amd64 exception`
+拉取例外组件产物），而不是只说一句「未执行」。
+
 `--gate` 让未达标时返回非零（可挂客户的 CI）。
 
 单项台架也可以单独跑：
