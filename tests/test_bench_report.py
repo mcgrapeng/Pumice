@@ -122,29 +122,6 @@ def test_markdown_includes_advisories_with_remedy() -> None:
     assert "--target render" in text
 
 
-def test_advisory_is_only_raised_when_the_related_check_failed() -> None:
-    """依赖齐全且扫描件达标时，不该给出 poppler 建议。"""
-    report = Report(
-        generated_at="2026-12-21T00:00:00+08:00",
-        environment={"PDF 栅格化 pdftoppm": "/usr/bin/pdftoppm"},
-        checks=[Check(name="延迟 perf_scan_10p", target="P95", measured="P95 5s", passed=True)],
-    )
-    report_module._advices(report)
-    assert report.advices == []
-
-
-def test_missing_pdftoppm_recommends_the_render_image() -> None:
-    report = Report(
-        generated_at="2026-12-21T00:00:00+08:00",
-        environment={"PDF 栅格化 pdftoppm": "未安装", "OCR 引擎 tesseract": "/usr/bin/tesseract"},
-        checks=[Check(name="延迟 perf_scan_10p", target="P95", measured="—", passed=False)],
-    )
-    report_module._advices(report)
-    assert len(report.advices) == 1
-    advice = report.advices[0]
-    assert "pdftoppm" in advice.missing
-    assert "--target render" in advice.remedy
-
 
 def test_missing_mineru_is_reported_as_an_advisory() -> None:
     report = Report(
@@ -156,11 +133,70 @@ def test_missing_mineru_is_reported_as_an_advisory() -> None:
     assert any("PUMICE_MINERU_URL" in item.missing for item in report.advices)
 
 
-def test_advisory_does_not_blame_a_missing_binary_for_unrelated_failures() -> None:
-    """归因纪律：XLSX 因数据截断未达标，与缺 soffice 无关，不能这么归因。"""
+def _fake_missing(binary: str, display: str, plugins: list[str], formats: list[str]):
+    from pumice.bench.requirements import MissingRequirement
+
+    return MissingRequirement(
+        binary=binary,
+        display=display,
+        remedy="用例外组件镜像 --target render",
+        plugins=plugins,
+        formats=formats,
+    )
+
+
+def test_advisory_impact_comes_from_plugin_declarations(monkeypatch) -> None:
+    """影响面来自插件声明，不来自手写映射。"""
+    monkeypatch.setattr(
+        report_module.requirements,
+        "missing_requirements",
+        lambda: [
+            _fake_missing("pdftoppm", "pdftoppm（poppler-utils）", ["tesseract-pdf"], ["pdf"])
+        ],
+    )
+    report = Report(generated_at="2026-12-21T00:00:00+08:00", environment={}, checks=[])
+    report_module._advices(report)
+    assert len(report.advices) == 1
+    advice = report.advices[0]
+    assert advice.missing == "pdftoppm（poppler-utils）"
+    assert "tesseract-pdf" in advice.impact
+    assert "pdf" in advice.impact
+
+
+def test_advisory_names_the_failing_plugin_when_its_note_says_so(monkeypatch) -> None:
+    monkeypatch.setattr(
+        report_module.requirements,
+        "missing_requirements",
+        lambda: [_fake_missing("soffice", "soffice（LibreOffice）", ["soffice-pdf"], ["docx"])],
+    )
     report = Report(
         generated_at="2026-12-21T00:00:00+08:00",
-        environment={"Office 渲染 soffice": "未安装"},
+        environment={},
+        checks=[
+            Check(
+                name="延迟 perf_docx_50p",
+                target="P95 < 2000ms",
+                measured="P95 3000ms",
+                passed=False,
+                note="soffice-pdf 渲染定位未生效",
+            )
+        ],
+    )
+    report_module._advices(report)
+    advice = report.advices[0]
+    assert "perf_docx_50p" in advice.impact
+
+
+def test_advisory_does_not_blame_a_missing_binary_for_unrelated_failures(monkeypatch) -> None:
+    """归因纪律：XLSX 因数据截断未达标，与缺 soffice 无关。"""
+    monkeypatch.setattr(
+        report_module.requirements,
+        "missing_requirements",
+        lambda: [_fake_missing("soffice", "soffice（LibreOffice）", ["soffice-pdf"], ["docx"])],
+    )
+    report = Report(
+        generated_at="2026-12-21T00:00:00+08:00",
+        environment={},
         checks=[
             Check(
                 name="延迟 perf_xlsx_100kx20",
@@ -172,19 +208,12 @@ def test_advisory_does_not_blame_a_missing_binary_for_unrelated_failures() -> No
         ],
     )
     report_module._advices(report)
-    advice = next(item for item in report.advices if "soffice" in item.missing)
+    advice = report.advices[0]
     assert "perf_xlsx_100kx20" not in advice.impact
-    assert "渲染定位" in advice.impact
 
 
-def test_missing_pdftoppm_still_gets_an_advisory_when_the_scan_check_passed() -> None:
-    """依赖缺失即使本次没触发失败，也要说明该路径未验证。"""
-    report = Report(
-        generated_at="2026-12-21T00:00:00+08:00",
-        environment={"PDF 栅格化 pdftoppm": "未安装"},
-        checks=[Check(name="延迟 perf_scan_10p", target="P95", measured="P95 5s", passed=True)],
-    )
+def test_no_advisory_when_all_external_requirements_are_present(monkeypatch) -> None:
+    monkeypatch.setattr(report_module.requirements, "missing_requirements", list)
+    report = Report(generated_at="2026-12-21T00:00:00+08:00", environment={}, checks=[])
     report_module._advices(report)
-    advice = next(item for item in report.advices if "pdftoppm" in item.missing)
-    assert "未验证" in advice.impact
-    assert "--target render" in advice.remedy
+    assert report.advices == []

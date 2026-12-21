@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from pumice.bench import fuzz, perf, soak, throughput
+from pumice.bench import fuzz, perf, requirements, soak, throughput
 
 # 台架里会拉起子进程，报告模式给更宽的预算（客户机器可能更慢）
 PERF_REPEATS = 5
@@ -190,11 +190,13 @@ def _mineru_configured() -> bool:
 def _advices(report: Report) -> None:
     """按缺了什么给处置建议 —— 光说「未执行」客户不知道该做什么。
 
-    归因纪律：建议只陈述「哪些能力因此无法验证」，不把无关的失败算到
-    缺失依赖头上。比如 XLSX 因数据截断而未达标，与缺 soffice 无关，
-    不能写成「缺 soffice 导致 XLSX 未达标」—— 那是误导客户去查错方向。
+    影响面来自插件自己的 `requires_external` 声明（见 bench/requirements.py），
+    不另维护映射表：插件新增或改声明，建议自动跟着变。
+
+    归因纪律：只陈述「哪些能力因此未验证」，不把无关失败算到缺失依赖
+    头上。比如 XLSX 因数据截断未达标，与缺 soffice 无关，写成因果会
+    误导客户去查错方向。
     """
-    env = report.environment
     failed = [check for check in report.checks if check.passed is not True]
 
     def _failed_mentioning(keywords: tuple[str, ...]) -> list[str]:
@@ -205,62 +207,23 @@ def _advices(report: Report) -> None:
             if any(keyword in check.note for keyword in keywords)
         ]
 
-    scan_failed = "延迟 perf_scan_10p" in {check.name for check in failed}
-
-    if env.get("PDF 栅格化 pdftoppm") == "未安装":
-        if scan_failed:
-            report.advices.append(
-                Advisory(
-                    missing="pdftoppm（poppler-utils）",
-                    impact="扫描版 PDF 无法栅格化，扫描件 OCR 延迟未验证",
-                    remedy=(
-                        "改用例外组件镜像："
-                        "`docker build --target render -t pumice:render .`"
-                        "（构建前先跑 "
-                        "`scripts/fetch-artifacts.sh linux/amd64 exception` 拉取产物）。"
-                        "该镜像含 poppler 与 LibreOffice，"
-                        "装好后重跑 `pumice-bench report` 即可补上这一项。"
-                    ),
-                )
-            )
-        else:
-            report.advices.append(
-                Advisory(
-                    missing="pdftoppm（poppler-utils）",
-                    impact="扫描版 PDF 的栅格化路径未验证（本次该项未产出失败记录）",
-                    remedy=(
-                        "需要验证扫描件 OCR 时改用 `--target render` 镜像"
-                        "（含 poppler）；默认镜像按 ADR-009 不含例外组件。"
-                    ),
-                )
-            )
-    if env.get("OCR 引擎 tesseract") == "未安装":
-        report.advices.append(
-            Advisory(
-                missing="tesseract（含 chi_sim 语言包）",
-                impact="扫描件与图片 OCR 不可用，OCR 相关延迟未验证",
-                remedy=(
-                    "默认镜像已含 tesseract；若客户自行精简过镜像，"
-                    "请装回 `tesseract-ocr` 与 `tesseract-ocr-chi-sim`。"
-                ),
-            )
+    for missing in requirements.missing_requirements():
+        impact = (
+            f"{requirements.format_label(missing.formats)}的"
+            f"「{'、'.join(missing.plugins)}」路径未验证"
         )
-    if env.get("Office 渲染 soffice") == "未安装":
-        render_failed = _failed_mentioning(("soffice", "渲染"))
-        impact = "Office 渲染定位与格式回退路径未验证"
-        if render_failed:
-            impact += f"；直接影响：{'、'.join(render_failed)}"
+        direct = _failed_mentioning(tuple(missing.plugins))
+        if direct:
+            impact += f"；直接影响：{'、'.join(direct)}"
         report.advices.append(
             Advisory(
-                missing="soffice（LibreOffice）",
+                missing=missing.display,
                 impact=impact,
-                remedy=(
-                    "用 `--target render` 镜像（含 LibreOffice）；"
-                    "它同时提供 `soffice-pdf` 与 `pdftotext` 转换器。"
-                ),
+                remedy=missing.remedy,
             )
         )
-    if env.get("MinerU", "").startswith("未配置"):
+
+    if report.environment.get("MinerU", "").startswith("未配置"):
         report.advices.append(
             Advisory(
                 missing="PUMICE_MINERU_URL（MinerU 服务地址）",
