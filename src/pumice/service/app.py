@@ -706,7 +706,12 @@ def build_runtime(
         secret_access_key=settings.s3_secret_access_key,
     )
     kernel = Kernel(
-        KernelConfig(result_inline_max_bytes=settings.result_inline_max_bytes)
+        KernelConfig(
+            result_inline_max_bytes=settings.result_inline_max_bytes,
+            # NFR-ISO-4：任务工作目录建在服务数据目录下，与上传/结果同一根，
+            # 便于运维统一清理与排查。
+            work_dir_base=str(settings.work_dir / "tasks"),
+        )
     )
     worker = Worker(
         queue,

@@ -27,7 +27,9 @@ def _log(event: str, **fields: object) -> None:
 
 
 def _write_result_file(payload: str) -> str:
-    handle, path = tempfile.mkstemp(prefix="pumice-result-", suffix=".json")
+    # 结果文件写在当前工作目录（= 父进程建的任务目录，NFR-ISO-4），
+    # 父进程读完即随目录一起回收。
+    handle, path = tempfile.mkstemp(prefix="pumice-result-", suffix=".json", dir=os.getcwd())
     with os.fdopen(handle, "w", encoding="utf-8") as stream:
         stream.write(payload)
     return path

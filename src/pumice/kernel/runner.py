@@ -9,6 +9,7 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from pathlib import Path
 from pumice.errors import ParseError
 from pumice.kernel.limits import GIB, MemoryWatchdog
 from pumice.kernel.protocol import ParseRequest, ParseResponse
+from pumice.kernel.workdir import TaskWorkDir
 from pumice.schema import ParsedFile
 
 logger = logging.getLogger("pumice.kernel")
@@ -36,6 +38,8 @@ class KernelConfig:
     cpu_limit_seconds: int = 180
     #: 外部 RSS 监视器的轮询间隔（秒）
     monitor_interval_s: float = 0.2
+    #: 任务工作目录的父目录（NFR-ISO-4）。None 表示用系统临时目录。
+    work_dir_base: str | None = None
 
 
 class Kernel:
@@ -59,51 +63,85 @@ class Kernel:
             options=options or {},
             skip_engines=skip_engines,
         )
-        response, _ = self.exchange(request)
-        if not response.ok:
-            raise _fail(
-                response.error_code or "internal",
-                response.error_message or "内核未给出失败原因",
-                response.engine_events,
-            )
+        work_dirs: list[Path] = []
+        response, _ = self.exchange(request, work_dirs)
+        work_dir = work_dirs[0] if work_dirs else ""
+        try:
+            if not response.ok:
+                raise _fail(
+                    response.error_code or "internal",
+                    response.error_message or "内核未给出失败原因",
+                    response.engine_events,
+                )
 
-        result = response.result
-        if response.result_path is not None:
-            path = Path(response.result_path)
-            try:
-                result = ParsedFile.model_validate_json(path.read_text(encoding="utf-8"))
-            finally:
-                path.unlink(missing_ok=True)
-        if result is None:
-            raise _fail("internal", "内核响应既无结果也无路径", response.engine_events)
+            result = response.result
+            if response.result_path is not None:
+                # 结果文件在任务目录里，必须在目录回收前读回。
+                path = Path(response.result_path)
+                try:
+                    result = ParsedFile.model_validate_json(
+                        path.read_text(encoding="utf-8")
+                    )
+                except (OSError, ValueError) as exc:
+                    raise _fail(
+                        "internal",
+                        f"内核结果文件无法读取：{exc}",
+                        response.engine_events,
+                    ) from exc
+            if result is None:
+                raise _fail(
+                    "internal", "内核响应既无结果也无路径", response.engine_events
+                )
 
-        # 不信任引擎的"成功"：零内容一律判失败（NFR-AVL-5）
-        if not result.content:
-            raise _fail("empty", "解析成功但内容为空", response.engine_events)
-        return result, response.engine_events
+            # 不信任引擎的"成功"：零内容一律判失败（NFR-AVL-5）
+            if not result.content:
+                raise _fail("empty", "解析成功但内容为空", response.engine_events)
+            return result, response.engine_events
+        finally:
+            # NFR-ISO-4：任务目录在结果读回后回收。
+            if work_dir:
+                shutil.rmtree(work_dir, ignore_errors=True)
 
-    def exchange(self, request: ParseRequest) -> tuple[ParseResponse, str]:
-        """跑一次请求，返回解析后的响应与原始 stdout（后者用于校验协议通道未被污染）。"""
-        stdout, stderr = self._run(request)
+    def exchange(
+        self, request: ParseRequest, work_out: list[Path] | None = None
+    ) -> tuple[ParseResponse, str]:
+        """跑一次请求，返回解析后的响应与原始 stdout（后者用于校验协议通道未被污染）。
+
+        任务工作目录（NFR-ISO-4）由本次调用创建。**调用方负责回收**：结果文件
+        就落在这个目录里，读回之前不能删。目录路径通过 `work_out` 传出——
+        它是父进程本地状态，不进协议。
+        """
+        work = TaskWorkDir(self.config.work_dir_base)
+        work.create()
+        stdout, stderr = self._run(request, work)
         for entry in stderr.splitlines():
             logger.info("kernel %s", entry)
         line = stdout.strip().splitlines()[-1] if stdout.strip() else ""
         if not line:
+            work.cleanup()
             raise ParseError("internal", "内核未返回响应")
         try:
-            return ParseResponse.from_line(line), stdout
+            response = ParseResponse.from_line(line)
         except ValueError as exc:
+            work.cleanup()
             raise ParseError("internal", f"内核响应无法解析：{exc}") from exc
+        if work_out is not None:
+            work_out.append(work.path)
+        return response, stdout
 
-    def _run(self, request: ParseRequest) -> tuple[str, str]:
+    def _run(self, request: ParseRequest, work: TaskWorkDir) -> tuple[str, str]:
         env = dict(os.environ)
         env["PYTHONPATH"] = os.pathsep.join(
             part for part in (_package_root(), env.get("PYTHONPATH", "")) if part
         )
         if self.config.cpu_limit_seconds > 0:
             env["PUMICE_PARSE_CPU_SECONDS"] = str(self.config.cpu_limit_seconds)
+        # NFR-ISO-4：引擎写临时文件时落在自己的任务目录里，不写到宿主临时区。
+        env["TMPDIR"] = str(work.path)
+        env["TMP"] = str(work.path)
+        env["TEMP"] = str(work.path)
         try:
-            proc = _spawn(env)
+            proc = self._spawn_in(env, work.path)
         except OSError as exc:
             raise ParseError("spawn_failed", f"无法启动内核工作进程：{exc}") from exc
 
@@ -112,7 +150,11 @@ class Kernel:
             return proc.communicate(request.to_line() + "\n", timeout=self.config.timeout_s)
         except subprocess.TimeoutExpired:
             self._kill_group(proc)
-            proc.communicate()
+            # kill 之后要把管道读干净，同时拿到插件已经打印的诊断信息——超时时
+            # 丢掉 stderr 会让 NFR-OBS-2 的父子链路断在半路。
+            _, stderr = proc.communicate()
+            for entry in stderr.splitlines():
+                logger.info("kernel %s", entry)
             # 内存超限也是「进程被外部杀死」，必须先于超时报告——否则 NFR-LIM-11
             # 的触限原因会被笼统的 timeout 掩盖。
             self._assert_limits(request, watchdog)
@@ -124,6 +166,10 @@ class Kernel:
             if watchdog is not None:
                 watchdog.stop()
                 self._assert_limits(request, watchdog)
+
+    def _spawn_in(self, env: dict[str, str], cwd: Path) -> subprocess.Popen[str]:
+        """起工作进程，cwd 落在任务目录里（NFR-ISO-4）。"""
+        return _spawn(env, cwd)
 
     def _start_watchdog(self, proc: subprocess.Popen[str]) -> MemoryWatchdog | None:
         """起外部 RSS 监视器（NFR-ISO-3 的非 cgroup 路径）。"""
@@ -188,15 +234,19 @@ _SPAWN_KWARGS = {
 }
 
 
-def _spawn(env: dict[str, str]) -> subprocess.Popen[str]:
+def _spawn(env: dict[str, str], cwd: Path | None = None) -> subprocess.Popen[str]:
     """起工作进程，并让它自成进程组（ADR-001）。"""
     args = [sys.executable, "-m", WORKER_MODULE]
     try:
-        return subprocess.Popen(args, env=env, process_group=True, **_SPAWN_KWARGS)
+        return subprocess.Popen(
+            args, env=env, process_group=True, cwd=str(cwd) if cwd else None, **_SPAWN_KWARGS
+        )
     except OSError as exc:
         if exc.errno != errno.EPERM:
             raise
         # 受限的 seccomp/沙箱可能禁掉 setpgid。setsid 同样给子进程一个独立进程组，
         # killpg 的取消语义不变（NFR-ISO-2），因此私有化部署下也能退。
         logger.warning("setpgid 被拒绝，回退 setsid：%s", exc)
-        return subprocess.Popen(args, env=env, start_new_session=True, **_SPAWN_KWARGS)
+        return subprocess.Popen(
+            args, env=env, start_new_session=True, cwd=str(cwd) if cwd else None, **_SPAWN_KWARGS
+        )
