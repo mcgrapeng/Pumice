@@ -60,7 +60,7 @@
 | UG-17 | P1 | **进度推送（SSE）+ 原文取回 + 解析可视化** | 客户界面要实时看到解析过程 | `src/pumice/service/app.py`、`src/pumice/ui/` | 是（浏览器实测通过） |
 | UG-18 | P1 | **Markdown 结构化解析**（此前 `.md` 走 txt 管道，结构全丢） | 无 | `src/pumice/plugins/markdown.py` | 是（已落地，schema 升 1.1.0） |
 | UG-19 | P1 | **PDF 标题层级推断**（RAG chunk 切分与目录生成依赖它） | 无 | `src/pumice/headings.py` | 是（已落地） |
-| UG-20 | P1 | **工业级硬指标落地**：性能基准台架、资源限额、非特权容器、畸形输入模糊测试 | 无 | `src/pumice/bench/perf.py`、`src/pumice/kernel/limits.py` | 是（已落地） |
+| UG-20 | P1 | **工业级硬指标落地**：性能基准台架、资源限额、非特权容器、畸形输入模糊测试、长稳探测、并发吞吐台架 | 无 | `src/pumice/bench/perf.py`、`src/pumice/bench/soak.py`、`src/pumice/bench/throughput.py`、`src/pumice/kernel/limits.py` | 是（已落地） |
 | UG-21 | P1 | **进程组与工作目录专项验证**：超时杀整个进程组不留孤儿、每任务独立临时目录 | 无 | `src/pumice/kernel/workdir.py`、`src/pumice/kernel/fsguard.py`、`tests/test_isolation.py` | 是（已落地） |
 | UG-15 | P2 | 工程防护对照：借用 kensaku 的预算/截断/回退模式补安全测试 | 无 | ZIP/XML/页数/资源预算测试；`tests/` | 是 |
 
@@ -490,9 +490,33 @@ Dockerfile 建 `pumice` 系统用户（uid 10001），`USER pumice:pumice`，数
 
 **结论：fd 零增长，RSS 不增反降**（GC 回收了冷启动的内存）。ADR-001 的结构性保障成立，无泄漏。
 
+#### 并发吞吐台架（NFR-PERF-6）
+
+`src/pumice/bench/throughput.py`。NFR 原文：吞吐（文本层 PDF，8 worker）≥ 50 页/s。
+
+这是**服务层**的端到端吞吐，不是内核函数的跑分：真起 uvicorn（`PUMICE_WORKER_CONCURRENCY=8`），并发提交 N 份 10 页文本层 PDF，每个请求同步等结果——客户端的并发数就是真实的服务端并发。量的是**页/s**（页数 ÷ 墙钟），文档固定 10 页所以页数与请求数一一对应，报告里两个口径都给。
+
+与 `perf.py` 的分工：perf.py 量**单份文档**的延迟分布（P50/P95/P99），本台架量**并发下的总吞吐**。两者回答不同问题，不能互相替代。
+
+**客户端只用标准库**（`http.client` + `ThreadPoolExecutor`，multipart 请求体手写）：httpx 的依赖闭包含 certifi（MPL-2.0），按 2026-12-19 的既有决定 certifi 留在例外通道、不进默认栈。台架要能在客户环境里直接 `docker exec` 跑，标准库本来就在镜像里，许可策略与默认镜像都不用动。
+
+**台架建起来后暴露了两处真实问题**（都是先有台架、后有发现）：
+
+1. **429 把吞吐测没了**——默认租户配额是「同时 4 个、排队 100 个」，那是防单租户压垮服务用的保护；8 路并发提交直接撞上配额被拒 429，于是测出来的是「配额拒绝率」而不是吞吐。台架的认证文件把配额按 NFR 口径放宽（配额是按**租户**登记的，不是按 API Key —— `auth.py` 的 `from_file` 读的是 `tenants` 段）。
+2. **页数取错地方**——响应里没有独立的 `pageCount` 字段，页数要从 `result.extra.engine__pages`（页号 → 引擎的映射）的键数取。
+
+实测（本机，8 worker）：
+
+| 规模 | 客户端并发 | 墙钟 | 页吞吐 | 门槛 | 失败 |
+|---|---|---|---|---|---|
+| 40 份 × 10 页 | 16 | 2.03 s | **197.1 页/s** | 50 | 0 |
+| 100 份 × 10 页 | 32 | 5.66 s | **176.6 页/s** | 50 | 0 |
+
+余量 3.5～3.9 倍，失败 0。
+
 #### 仍未落地
 
-- NFR-PERF-2（扫描件 PDF CPU OCR）与 NFR-PERF-6（8 worker 吞吐 ≥50 页/s）：需要真实 OCR 环境与并发台架，本轮未做。
+- NFR-PERF-2（扫描件 PDF 的 CPU OCR 性能）：需要客户环境的真实 OCR 栈与 GPU，本机测不出可用数字。
 
 ### UG-21 进程组与工作目录的专项验证（NFR-ISO-2 / NFR-ISO-4）
 

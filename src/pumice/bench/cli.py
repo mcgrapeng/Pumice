@@ -10,6 +10,7 @@
 - pumice-bench perf --gate    按 perf-thresholds.json 判定，失败返回非零
 - pumice-bench fuzz           跑畸形输入模糊测试，断言服务存活（NFR-ISO-1）
 - pumice-bench soak           跑长稳探测，断言 fd 数与 RSS 增长不超过 5%（NFR-ISO-5）
+- pumice-bench throughput     跑并发吞吐台架，断言 8 worker 的页吞吐（NFR-PERF-6）
 """
 
 from __future__ import annotations
@@ -99,6 +100,28 @@ def _cmd_perf(args: argparse.Namespace) -> int:
     return 0 if passed else 1
 
 
+def _cmd_throughput(args: argparse.Namespace) -> int:
+    """并发吞吐台架（NFR-PERF-6）：8 worker 的页吞吐 ≥ 50 页/s。"""
+    from pumice.bench.throughput import check_gate, format_report, run_throughput
+
+    report = run_throughput(
+        documents=args.documents,
+        workers=args.workers,
+        client_concurrency=args.concurrency,
+        pages_per_document=args.pages,
+    )
+    if args.json:
+        print(json.dumps(report.to_json(), ensure_ascii=False, indent=2))
+    else:
+        print(format_report(report))
+    if not args.gate:
+        return 0
+    problems = check_gate(report)
+    for problem in problems:
+        print(f"吞吐门槛未过：{problem}", file=sys.stderr)
+    return 1 if problems else 0
+
+
 def _cmd_soak(args: argparse.Namespace) -> int:
     """长稳探测（NFR-ISO-5）：fd 数与 RSS 增长不超过 5%。"""
     from pumice.bench.soak import check_gate, format_report, run_soak
@@ -185,6 +208,23 @@ def main(argv: list[str] | None = None) -> int:
         help="perf 用 NFR 规模语料，quality 用能力边界语料",
     )
     perf_parser.set_defaults(func=_cmd_perf)
+
+    throughput_parser = sub.add_parser(
+        "throughput", help="并发吞吐台架：8 worker 的页吞吐（NFR-PERF-6）"
+    )
+    throughput_parser.add_argument("--json", action="store_true", help="输出机器可读报告")
+    throughput_parser.add_argument(
+        "--workers", type=int, default=8, help="服务端 worker 并发度（NFR 口径是 8）"
+    )
+    throughput_parser.add_argument(
+        "--concurrency", type=int, default=16, help="客户端并发请求数"
+    )
+    throughput_parser.add_argument("--documents", type=int, default=40, help="总文档份数")
+    throughput_parser.add_argument(
+        "--pages", type=int, default=10, help="每份文档页数（NFR 口径是 10 页）"
+    )
+    throughput_parser.add_argument("--gate", action="store_true", help="按阈值判定，失败返回非零")
+    throughput_parser.set_defaults(func=_cmd_throughput)
 
     soak_parser = sub.add_parser("soak", help="长稳探测：fd 数与 RSS 增长不超过 5%（NFR-ISO-5）")
     soak_parser.add_argument("--json", action="store_true", help="输出机器可读报告")
