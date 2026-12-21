@@ -1,11 +1,22 @@
 """解析可视化界面的挂载与静态资源。
 
-零构建：单页 HTML + 内联 CSS/JS，pdf.js 从 `vendor/` 本地加载——私有化
-环境没有外网（ADR-008），也不该为了看个界面引入 Node 工具链。
+**构建产物模式（默认）**：`frontend/` 里的 React 源码经 Vite 编译到
+`ui/dist/`，随 wheel 分发。客户机零 Node、离线可用——Node 只存在于
+开发机与 CI 编译阶段，编译完就是纯静态文件（ADR-014）。
+
+**回退模式**：`ui/index.html` 是手写的单文件版本（内联 CSS/JS，pdf.js 从
+`vendor/` 加载）。构建产物缺失时用它，保证「没编译也能看」。
+
+两条路径都要能工作，所以静态资源（vendor 与 dist/assets）都得挂上。
 """
 
 from __future__ import annotations
 
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
 from fastapi.testclient import TestClient
 
 
@@ -19,7 +30,7 @@ def test_ui_index_is_served(client: TestClient):
 def test_ui_redirects_to_directory_form(client: TestClient):
     """`/ui` 要重定向到 `/ui/`。
 
-    页面里的相对引用以所在目录为基准——`/ui`（无尾斜杠）会把 `vendor/`
+    页面里的相对引用以所在目录为基准——`/ui`（无尾斜杠）会把 `assets/`
     解析到站点根目录去，静态资源全部 404。
     """
     response = client.get("/ui", follow_redirects=False)
@@ -53,15 +64,71 @@ def test_vendor_files_exist_in_package():
 
 
 def test_ui_html_uses_absolute_vendor_path():
-    """页面里的 vendor 引用必须是绝对路径。
+    """回退页面的 vendor 引用必须是绝对路径。
 
     相对路径在 `/ui` 与 `/ui/` 两种入口下解析基准不同——绝对路径两种都对。
     """
-    from pumice.ui import index_html
+    from pumice.ui import INDEX_HTML
 
-    html = index_html()
+    html = INDEX_HTML.read_text(encoding="utf-8")
     assert '"/ui/vendor/pdf.min.mjs"' in html
     assert '"./vendor/pdf.min.mjs"' not in html
+
+
+def test_build_assets_are_mounted(client: TestClient):
+    """构建产物的静态资源要挂在 /ui/assets 下。"""
+    from pumice.ui import DIST_ASSETS, has_build
+
+    if not has_build():
+        return  # 没编译过构建产物，跳过
+
+    index = (DIST_ASSETS.parent / "index.html").read_text(encoding="utf-8")
+    assert "./assets/" in index, "构建产物要用相对路径引用 assets"
+
+    # 取一个真实存在的资源，验证挂载可用。
+    asset = next(p.name for p in DIST_ASSETS.iterdir() if p.suffix == ".js")
+    response = client.get(f"/ui/assets/{asset}")
+    assert response.status_code == 200
+    assert len(response.content) > 0
+
+
+def test_build_assets_have_no_external_references():
+    """构建产物里不能有外网引用——私有化环境没有外网。
+
+    与 CI 门禁同源（frontend/scripts/check-external-refs.py）：两边各写一套
+    白名单曾经导致 CI 失败而测试通过。
+    """
+    from pumice.ui import DIST_DIR, has_build
+
+    if not has_build():
+        return
+
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "frontend"
+        / "scripts"
+        / "check-external-refs.py"
+    )
+    if not script.exists():
+        pytest.skip("检查脚本不在源码树里")
+
+    proc = subprocess.run(
+        [sys.executable, str(script), str(DIST_DIR)],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"产物有外网引用：\n{proc.stdout}\n{proc.stderr}"
+
+
+def test_build_output_is_in_package():
+    """构建产物必须进 wheel——客户机没有 Node，不会现场编译。"""
+    from pumice.ui import DIST_DIR, has_build
+
+    if not has_build():
+        return
+
+    assert (DIST_DIR / "index.html").is_file()
+    assert (DIST_DIR / "assets").is_dir()
 
 
 def test_ui_is_not_in_openapi_contract(client: TestClient):
@@ -70,3 +137,4 @@ def test_ui_is_not_in_openapi_contract(client: TestClient):
     assert "/ui" not in spec["paths"]
     assert "/ui/" not in spec["paths"]
     assert "/ui/vendor" not in spec["paths"]
+    assert "/ui/assets" not in spec["paths"]
