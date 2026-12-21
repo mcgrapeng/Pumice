@@ -581,7 +581,7 @@ Dockerfile 建 `pumice` 系统用户（uid 10001），`USER pumice:pumice`，数
 
 - 构建产物在 `frontend/` → `src/pumice/ui/dist/`，**入库**；镜像构建只 `COPY`，不编译。
 - `pyproject.toml` 的 `package-data` 加 `"pumice.ui.dist" = ["*.html", "assets/*"]`。
-- 许可：运行时依赖以 `npm:` 前缀登记进 `config/license-whitelist.json`（35 条）；构建期依赖（vite/rolldown/tailwind）不进 wheel、不需登记。`src/pumice/ui/vendor/LICENSES.md` 记录完整清单。
+- 许可：运行时依赖以 `npm:` 前缀登记进 `config/license-whitelist.json`（26 条，按实际进产物的包计算）；构建期依赖（vite/rolldown/tailwind）不进 wheel、不需登记。`src/pumice/ui/vendor/LICENSES.md` 记录完整清单。
 - 明确排除：GSAP（非 OSI）、React Bits / Animate UI / Canvas UI（Commons Clause）、Aceternity（非开源）。
 - **回退路径保留**：构建产物缺失时自动退回手写单文件 `index.html` + `vendor/pdf.js`。
 
@@ -594,7 +594,7 @@ Dockerfile 建 `pumice` 系统用户（uid 10001），`USER pumice:pumice`，数
 
 #### 23.3 溯源层
 
-- bbox 叠加用 SVG `mask` 反白（未选中区压暗、选中区保留原图）。**用 mask 而非 clipPath**——clipPath 只能挖洞，多层叠加时暗色会在选中区叠两次反而更亮。
+- bbox 叠加用 SVG `clipPath` + `clipRule="evenodd"` 反白（未选中区压暗、选中区保留原图）。外框（全页）与选中块矩形重叠的区域按奇偶规则被排除，一层 `rect` 就够，不需要额外叠一层。
 - 坐标与页面尺寸解耦：后端给 0..1 归一化坐标，渲染时乘当前 viewport。缩放 90%→240% 时边框恒定 1px（`vector-effect: non-scaling-stroke`）。
 - **阅读顺序流线**：沿 bbox 左侧留白串成折线，不穿过正文（穿过会盖住可读内容）；渐变描边 + 双层辉光 + 辉光光点沿路径奔跑（`animateMotion` 只动 transform，交给合成器）。
 - 节点：外圈光环 + 带底衬的序号徽标（SVG text，不随缩放抖动）。

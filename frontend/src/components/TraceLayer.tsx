@@ -44,7 +44,7 @@ export const TraceLayer = memo(function TraceLayer({
   const { width, height } = page;
   const gradId = `trace-grad-${page.pageNumber}`;
   const pathRef = `trace-path-${page.pageNumber}`;
-  const maskRef = `trace-mask-${page.pageNumber}`;
+  const clipRef = `trace-clip-${page.pageNumber}`;
   // reduced-motion 下光点停住，但渐变与辉光保留——那是信息，不是装饰。
   // （CSS 的 display:none 对 SVG 动画元素无效，只能在 React 层不渲染它。）
   const reduce = useReducedMotion();
@@ -135,20 +135,22 @@ export const TraceLayer = memo(function TraceLayer({
       </defs>
 
       {/*
-        未选中的区域压暗：整页盖一层暗色，选中区用 mask 挖掉。
-        用 mask 而不是 clipPath——clipPath 只能挖洞，多层叠加时暗色会
-        在选中区叠两次，反而更亮。
+        未选中的区域压暗：整页盖一层暗色，选中区挖掉。
+
+        用 clipPath + clipRule="evenodd"：外框（全页）与选中块矩形重叠的
+        区域按奇偶规则被排除，于是选中区不会被暗色覆盖——一层 rect 就够，
+        不需要 mask 再叠一层。
       */}
       {hasSelection && (
         <>
-          <mask id={maskRef}>
-            <rect x={0} y={0} width={width} height={height} fill="white" />
+          <clipPath id={clipRef} clipRule="evenodd">
+            <rect x={0} y={0} width={width} height={height} />
             {boxes
               .filter((b) => b.index === selectedIndex)
               .map((b) => (
-                <rect key={b.index} x={b.x} y={b.y} width={b.w} height={b.h} fill="black" />
+                <rect key={b.index} x={b.x} y={b.y} width={b.w} height={b.h} />
               ))}
-          </mask>
+          </clipPath>
           <rect
             x={0}
             y={0}
@@ -156,7 +158,7 @@ export const TraceLayer = memo(function TraceLayer({
             height={height}
             fill="oklch(0.08 0.02 265)"
             opacity={0.6}
-            mask={`url(#${maskRef})`}
+            clipPath={`url(#${clipRef})`}
           />
         </>
       )}

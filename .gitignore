@@ -16,6 +16,11 @@ eggs/
 .eggs/
 lib/
 lib64/
+# Python 模板的 lib/ 规则会匹配任意层级，把 frontend/src/lib/ 也吞掉——
+# 那里是 12 个源文件依赖的工具模块（cn、动效曲线、等级色板）。
+# 前端的 lib/ 必须入库，否则干净 checkout 构建必失败（ADR-014）。
+!frontend/src/lib/
+!frontend/src/lib/**
 parts/
 sdist/
 var/
