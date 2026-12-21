@@ -1,0 +1,128 @@
+"""溯源层的 SVG 几何断言。
+
+这些断言拦住的是「看起来对、实际不生效」的回归——比如反白用两个并列
+<rect> 时 clip-rule="evenodd" 根本不挖洞（每个 shape 独立），页面照常
+渲染、CI 全绿，但选中块并没有被反白。
+
+结构断言读**源码**（事实源），产物断言读**构建产物**（保证测的是已上线
+的版本——源码改了没重新构建时，产物断言会失败）。
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+TRACE_SRC = REPO / "frontend" / "src" / "components" / "TraceLayer.tsx"
+DIST_ASSETS = REPO / "src" / "pumice" / "ui" / "dist" / "assets"
+
+
+@pytest.fixture(scope="module")
+def source() -> str:
+    return TRACE_SRC.read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def bundle() -> str:
+    candidates = sorted(DIST_ASSETS.glob("index-*.js"))
+    assert candidates, f"构建产物不存在：{DIST_ASSETS}（先在 frontend/ 跑 npm run build）"
+    return candidates[0].read_text(encoding="utf-8", errors="ignore")
+
+
+def _clip_path_block(src: str) -> str:
+    """取 <clipPath> ... </clipPath> 之间的内容。"""
+    m = re.search(r"<clipPath[^>]*>(.*?)</clipPath>", src, re.S)
+    assert m, "源码里找不到 <clipPath>"
+    return m.group(1)
+
+
+def test_clip_path_contains_single_path(source: str):
+    """反白的裁剪路径必须是**单个 path**。
+
+    clip-rule="evenodd" 只在同一个 shape 的多条子路径之间生效。写成两个
+    并列的 <rect>（全页 + 选中块）会被当成两个独立 shape，洞挖不出来——
+    页面照常渲染，反白却完全不生效。
+    """
+    block = _clip_path_block(source)
+    paths = re.findall(r"<path\b", block)
+    rects = re.findall(r"<rect\b", block)
+    assert len(paths) == 1, f"clipPath 里应有且只有一个 <path>，实际 {len(paths)} 个"
+    assert not rects, (
+        "clipPath 里出现了 <rect>——并列的 rect 是独立 shape，"
+        "evenodd 不会在它们之间挖洞（这就是反白失效的根因）"
+    )
+
+
+def test_evenodd_rule_is_set_on_the_path(source: str):
+    """evenodd 必须落在那个 path 上。"""
+    block = _clip_path_block(source)
+    assert re.search(r"<path[^>]*clipRule=\"evenodd\"", block), (
+        "clipPath 里的 path 没有 clipRule=\"evenodd\"，洞不会被挖出来"
+    )
+
+
+def test_clip_path_d_has_outer_and_hole_in_one_string(source: str):
+    """外框与洞必须拼进同一个 d 字符串。"""
+    m = re.search(r"const clipPathD = useMemo\(\(\) => \{(.*?)\}, \[", source, re.S)
+    assert m, "源码里找不到 clipPathD 的计算"
+    body = m.group(1)
+    assert "outer" in body and "holes" in body, (
+        "clipPathD 应当把外框（outer）与选中块（holes）合成一个 d"
+    )
+    assert re.search(r"return\s+`\$\{outer\}\s+\$\{holes\}`", body), (
+        "clipPathD 应当把 outer 与 holes 用空格拼成同一个 d——"
+        "分成两个 shape 就挖不出洞"
+    )
+
+
+def test_zoom_cancels_pending_render(source: str):
+    """换缩放前必须 cancel 同一 canvas 上未完成的渲染。
+
+    否则 pdf.js 抛 "Cannot use the same canvas during multiple render()
+    operations"，且旧 canvas 尺寸留在页面上，bbox 叠加层与文字错位。
+    """
+    viewport = (REPO / "frontend" / "src" / "components" / "DocumentViewport.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert "renderTasksRef" in viewport, "缺少未完成渲染任务的跟踪"
+    assert re.search(r"\.cancel\(\)", viewport), "没有 cancel 未完成渲染任务的调用"
+    # cancel 必须发生在设置 canvas.width 之前。
+    cancel_at = viewport.find(".cancel()")
+    width_at = viewport.find("canvas.width =")
+    assert cancel_at != -1 and width_at != -1
+    assert cancel_at < width_at, (
+        "cancel 必须在改 canvas.width 之前——否则旧渲染还在跑，"
+        "pdf.js 会抛「同一 canvas 不能并发渲染」"
+    )
+
+
+def test_bundle_is_fresh(bundle: str):
+    """产物里必须含当前的实现特征——源码改了没重新构建时这里会失败。"""
+    # 反白的几何是模板字面量，特征是「外框 + 洞」拼成一个 d。
+    assert re.search(r"M0 0 H\$\{[^}]+\} V\$\{[^}]+\} H0 Z", bundle), (
+        "产物里找不到反白的外框子路径——构建产物与源码不同步，先跑 npm run build"
+    )
+    assert "cancel" in bundle, "产物里找不到渲染任务的 cancel 调用"
+
+
+def test_no_external_resource_urls(bundle: str):
+    """产物里不能有外网资源地址（私有化环境无外网）。"""
+    allowed = (
+        "w3.org",
+        "react.dev",
+        "motion.dev",
+        "tailwindcss.com",
+        "example.com",
+        "foo.bar",
+        "apache.org",
+        "xfa.org",
+        "adobe.com",
+        "github.com",
+        "mozilla.org",
+        "base-ui.com",
+    )
+    for host in re.findall(r"https?://([a-zA-Z0-9.-]+)", bundle):
+        assert any(host.endswith(h) for h in allowed), f"产物里有外网引用：{host}"
