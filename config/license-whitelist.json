@@ -4,7 +4,8 @@
     "default_licenses：允许出现在默认栈里的许可 id；AGPL-3.0、GPL 系与 OpenRAIL 系一律不在内。",
     "components：pip 依赖与本服务自身逐项的 license_id，SBOM 比对的事实源（licenses §五）。",
     "system_binaries：镜像内的系统二进制清单（ADR-008 细则 4），逐条注明许可与来源。",
-    "exception：例外通道。非白名单组件不进默认镜像，客户点名才装，许可义务自负。"
+    "exception：例外通道。非白名单组件不进默认镜像，客户点名才装，许可义务自负。",
+    "npm: 前缀的是前端构建产物里的运行时依赖（ADR-014）。构建期依赖（vite/rolldown/tailwind 等）不进 wheel，不需登记。"
   ],
   "default_licenses": [
     "MIT",
@@ -90,7 +91,33 @@
     "charset-normalizer": "MIT",
     "urllib3": "MIT",
     "flatbuffers": "Apache-2.0",
-    "protobuf": "BSD-3-Clause"
+    "protobuf": "BSD-3-Clause",
+    "npm:@base-ui/react": "MIT",
+    "npm:@base-ui/utils": "MIT",
+    "npm:@radix-ui/react-compose-refs": "MIT",
+    "npm:@radix-ui/react-context": "MIT",
+    "npm:@radix-ui/react-dialog": "MIT",
+    "npm:@radix-ui/react-dismissable-layer": "MIT",
+    "npm:@radix-ui/react-focus-guards": "MIT",
+    "npm:@radix-ui/react-focus-scope": "MIT",
+    "npm:@radix-ui/react-id": "MIT",
+    "npm:@radix-ui/react-portal": "MIT",
+    "npm:@radix-ui/react-presence": "MIT",
+    "npm:@radix-ui/react-primitive": "MIT",
+    "npm:@radix-ui/react-slot": "MIT",
+    "npm:@radix-ui/react-use-callback-ref": "MIT",
+    "npm:@radix-ui/react-use-controllable-state": "MIT",
+    "npm:@radix-ui/react-use-effect-event": "MIT",
+    "npm:@radix-ui/react-use-layout-effect": "MIT",
+    "npm:cmdk": "MIT",
+    "npm:echarts": "Apache-2.0",
+    "npm:lucide-react": "ISC",
+    "npm:motion": "MIT",
+    "npm:pdfjs-dist": "Apache-2.0",
+    "npm:react": "MIT",
+    "npm:react-dom": "MIT",
+    "npm:scheduler": "MIT",
+    "npm:zrender": "BSD-3-Clause"
   },
   "system_binaries": {
     "tesseract": {

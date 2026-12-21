@@ -59,8 +59,11 @@ pumice-init-auth = "pumice.auth_init:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"pumice.ui" = ["*.html"]
+"pumice.ui" = ["*.html", "dist/*.html", "dist/assets/*"]
 "pumice.ui.vendor" = ["*.mjs", "LICENSE"]
+# 前端构建产物随 wheel 分发（ADR-014）：客户机零 Node、离线可用。
+# 用 "pumice.ui" + glob 的形式而不是 "pumice.ui.dist"——dist 不是 Python 包
+# （没有 __init__.py），Vite 的 emptyOutDir 会清掉放在里面的 .py 文件。
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

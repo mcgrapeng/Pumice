@@ -810,21 +810,28 @@ def create_app(
 def _mount_ui(app: FastAPI) -> None:
     """挂上解析可视化界面。
 
-    零构建：单页 HTML + 内联 CSS/JS，pdf.js 从 `vendor/` 本地加载——
-    私有化环境没有外网，也不该为了看个界面引入 Node 工具链
-    （对照 docling-serve 的做法：它的构建产物进 wheel，但那条路要引入
-    React + Vite + Tailwind 的构建链）。
+    两种形态自动切换：
+
+    - **构建产物**（默认）：`frontend/` 的 React 源码编译到 `ui/dist/`，
+      随 wheel 分发。客户机零 Node、离线可用——Node 只在开发机与 CI
+      编译阶段存在，编译完就是纯静态文件（ADR-014）。
+    - **手写单文件**（回退）：`ui/index.html`，内联 CSS/JS，pdf.js 从
+      `vendor/` 加载。构建产物缺失时用它，保证「没编译也能看」。
 
     界面**不要求鉴权**：它只是个渲染壳，真正的数据仍走受保护的 API
     端点——前端把 API Key 放在 localStorage 里自己带。
     """
     from starlette.staticfiles import StaticFiles
 
-    from pumice.ui import UI_DIR, VENDOR_DIR
+    from pumice.ui import DIST_ASSETS, UI_DIR, VENDOR_DIR, has_build
 
-    if not (UI_DIR / "index.html").exists():
+    if has_build():
+        app.mount("/ui/assets", StaticFiles(directory=str(DIST_ASSETS)), name="ui-assets")
+    if VENDOR_DIR.is_dir():
+        app.mount("/ui/vendor", StaticFiles(directory=str(VENDOR_DIR)), name="ui-vendor")
+
+    if not (UI_DIR / "index.html").exists() and not has_build():
         return
-    app.mount("/ui/vendor", StaticFiles(directory=str(VENDOR_DIR)), name="ui-vendor")
 
     @app.get("/ui", include_in_schema=False)
     async def ui_index() -> Response:

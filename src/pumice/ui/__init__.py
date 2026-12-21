@@ -1,7 +1,11 @@
 """解析可视化界面（静态资源）。
 
-零构建：单页 HTML + 内联 CSS/JS，pdf.js 从 `vendor/` 本地加载。客户私有化
-环境没有外网，也不该为了看个界面引入 Node 工具链。
+**构建产物模式（默认）**：`frontend/` 里的 React 源码经 Vite 编译到
+`dist/`，随 wheel 分发。客户机零 Node、离线可用——Node 只存在于开发机与
+CI 编译阶段，编译完就是纯静态文件（ADR-014）。
+
+**回退模式**：`index.html` 是手写的单文件版本（内联 CSS/JS，pdf.js 从
+`vendor/` 本地加载）。构建产物缺失时用它，保证「没编译也能看」。
 
 设计依据见 docs/research/12-visualization-and-architecture-benchmark.md：
 
@@ -22,8 +26,21 @@ from pathlib import Path
 UI_DIR = Path(__file__).parent
 INDEX_HTML = UI_DIR / "index.html"
 VENDOR_DIR = UI_DIR / "vendor"
+DIST_DIR = UI_DIR / "dist"
+DIST_INDEX = DIST_DIR / "index.html"
+DIST_ASSETS = DIST_DIR / "assets"
+
+
+def has_build() -> bool:
+    """构建产物是否就位。"""
+    return DIST_INDEX.is_file() and DIST_ASSETS.is_dir()
 
 
 def index_html() -> str:
-    """可视化页面的 HTML。"""
+    """可视化页面的 HTML。
+
+    有构建产物就用它，没有就退回手写单文件。
+    """
+    if has_build():
+        return DIST_INDEX.read_text(encoding="utf-8")
     return INDEX_HTML.read_text(encoding="utf-8")

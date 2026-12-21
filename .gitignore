@@ -229,3 +229,14 @@ __marimo__/
 
 # Serena 本地索引（可重建，不入库）
 .serena/
+
+# 前端依赖（ADR-014）。node_modules 不入库——构建产物在 src/pumice/ui/dist/，
+# 那是入库的；依赖靠 package-lock.json 锁版本。
+frontend/node_modules/
+frontend/.vite/
+frontend/*.tsbuildinfo
+frontend/node_modules/.tmp/
+
+# 前端构建产物必须入库（ADR-014）：镜像构建期断网（--network=none），
+# 只 COPY 不编译——产物不入库，镜像里就没有界面。
+!src/pumice/ui/dist/
