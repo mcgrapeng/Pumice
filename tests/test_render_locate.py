@@ -130,6 +130,47 @@ def test_xlsx_table_gets_rendered_coordinates():
     assert tables[0].bbox is not None
 
 
+def test_chinese_paragraph_is_locatable():
+    """中文整句没有空格——pdfplumber 把它当一个「词」，不能按词数拒掉。
+
+    客户文档大量是中文段落；此前「少于两个词」的守卫把中文段落全判成
+    「太碎」，一律不给坐标。CJK 文本改按字符数判断。
+    """
+    from pumice.plugins.render_locate import PageGeometry, _locate_block
+    from pumice.schema import TextBlock
+
+    page = PageGeometry(
+        width=595.0,
+        height=842.0,
+        words=(
+            ("这一段应能在渲染视图上", 80.0, 120.0, 260.0, 138.0),
+            ("看到精确的蓝色坐标框。", 262.0, 120.0, 420.0, 138.0),
+        ),
+    )
+    block = TextBlock(
+        page_number=0, text="这一段应能在渲染视图上看到精确的蓝色坐标框。"
+    )
+    found = _locate_block(block, [page], 0)
+    assert found is not None
+    page_index, bbox = found
+    assert page_index == 0
+    assert bbox.x0 == pytest.approx(80.0 / 595.0)
+    assert bbox.y1 == pytest.approx(138.0 / 842.0)
+
+
+def test_single_short_word_is_still_rejected():
+    """守卫仍在：单个英文词满页都可能出现，匹配到哪都不可信。"""
+    from pumice.plugins.render_locate import PageGeometry, _locate_block
+    from pumice.schema import TextBlock
+
+    page = PageGeometry(
+        width=100.0,
+        height=100.0,
+        words=(("Name", 10.0, 10.0, 30.0, 20.0),),
+    )
+    assert _locate_block(TextBlock(page_number=0, text="Name"), [page], 0) is None
+
+
 def test_render_locate_failure_does_not_break_parsing():
     """渲染失败不能让解析失败——坐标是增强，不是必需。"""
     from pumice.plugins.office_docx import parse_docx

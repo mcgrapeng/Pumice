@@ -34,10 +34,29 @@ from pumice.schema import BBox, TextBlock
 
 # 定位用的词序列与页上的词序列都要压掉空白，才能逐词比对。
 _WS = re.compile(r"\s+")
+_CJK = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 
 
 def _normalize(text: str) -> str:
     return _WS.sub("", text)
+
+
+def _target_text(text: str) -> str | None:
+    """把块文本收敛成可搜索的目标串；太碎的返回 None。
+
+    宁缺毋滥：单个英文词（"Name"）满页都可能出现，匹配到哪都不可信。
+    但中文没有空格——pdfplumber 把「这一段应能在渲染视图上看到…」整句
+    当成一个词（实测），按「至少两个词」会把中文段落全拒掉。所以遇到
+    CJK 文本时改按字符数判断：够长就搜。
+    """
+    words = [_normalize(word) for word in text.split()]
+    words = [word for word in words if word]
+    target = "".join(words)
+    if len(target) < 2:
+        return None
+    if len(words) < 2 and not (_CJK.search(target) and len(target) >= 4):
+        return None
+    return target
 
 
 @dataclass(frozen=True)
@@ -96,12 +115,10 @@ def _locate_block(
     可视化把内容对到错误的位置，比没有更糟）。
     """
     # 先按空白切词，再逐词压掉词内空白（渲染后词间可能有换行/空格差异）。
-    words = [_normalize(word) for word in block.text.split()]
-    words = [word for word in words if word]
-    # 太碎的块（少于两个词）定位不可靠
-    if len(words) < 2:
+    target = _target_text(block.text)
+    if target is None:
         return None
-    return _find_in_pages("".join(words), pages, start_page)
+    return _find_in_pages(target, pages, start_page)
 
 
 def locate_tables(
@@ -125,11 +142,9 @@ def locate_tables(
             if getattr(block, "type", "") != "table":
                 continue
             text = _table_text(str(getattr(block, "html", "") or ""))
-            words = [_normalize(word) for word in text.split()]
-            words = [word for word in words if word]
-            if len(words) < 2:
+            target = _target_text(text)
+            if target is None:
                 continue
-            target = "".join(words)
             found = _find_in_pages(target, pages, cursor)
             if found is None:
                 continue
