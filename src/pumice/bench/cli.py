@@ -169,6 +169,23 @@ def _cmd_fuzz(args: argparse.Namespace) -> int:
     return 0 if healthy else 1
 
 
+def _cmd_report(args: argparse.Namespace) -> int:
+    """一键体检：跑一遍全部台架，出可交付的结论。"""
+    from pumice.bench.report import build_report, write_report
+
+    report = build_report()
+    if args.output:
+        path = write_report(report, args.output)
+        print(f"报告已写入 {path}")
+    if args.json:
+        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(report.to_markdown())
+    if args.gate and not report.passed:
+        return 1
+    return 0
+
+
 def _cmd_corpus(args: argparse.Namespace) -> int:
     directory = Path(args.directory)
     written = write_corpus(directory)
@@ -244,6 +261,18 @@ def main(argv: list[str] | None = None) -> int:
         "--isolated", type=int, default=15, help="隔离层抽多少份（覆盖 15 条种子）"
     )
     fuzz_parser.set_defaults(func=_cmd_fuzz)
+
+    report_parser = sub.add_parser(
+        "report", help="一键体检：跑一遍全部台架，出可交付的结论"
+    )
+    report_parser.add_argument("--json", action="store_true", help="输出机器可读报告")
+    report_parser.add_argument(
+        "--output", default="", help="把 Markdown 报告写到该路径"
+    )
+    report_parser.add_argument(
+        "--gate", action="store_true", help="有未达标项时返回非零"
+    )
+    report_parser.set_defaults(func=_cmd_report)
 
     args = parser.parse_args(argv)
     return int(args.func(args))
