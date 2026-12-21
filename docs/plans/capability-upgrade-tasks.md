@@ -561,6 +561,78 @@ Dockerfile 建 `pumice` 系统用户（uid 10001），`USER pumice:pumice`，数
 
 ### UG-17 进度推送 + 原文取回 + 解析可视化
 
+### UG-23 解析可视化界面 2.0（React + Vite + Tailwind + Motion）
+
+**已完成（2026-12-21）**。把 UG-17.3 的手写单文件界面升级为 React 19 + Vite 8 + Tailwind 4 + Base UI + Motion 15 的高视觉冲击版本。决策见 [ADR-014](../adr/ADR-014-ui-frontend-toolchain.md)。
+
+**偏离 UG-17.3 的部分**：原决定是「零构建，不引入 Node 工具链」。新决定引入前端构建链，但 **Node 只在开发机与 CI 编译阶段**——客户机器零 Node、不能联网、交付的仍是纯静态文件，镜像构建仍 `--network=none`。UG-17.3 的其余决定（pdf.js 本地 vendored、bbox 叠加口径、只显示结构健康度）全部保留。
+
+#### 23.1 技术栈与交付形态
+
+| 层 | 选型 | 许可 |
+|---|---|---|
+| 框架 | React 19.3.1 + Vite 8.4.5 + TypeScript 7.1.2 | MIT / MIT / Apache-2.0 |
+| 样式 | Tailwind CSS 4.3.5（预编译） | MIT |
+| 组件 | Base UI 1.10.0 + `frontend/src/components/ui/`（shadcn 源码复制式） | MIT |
+| 动效 | Motion 15.0.3 | MIT |
+| 图表 | ECharts 6.1.0（按需注册 + 动态 import） | Apache-2.0 |
+| 数据层 | TanStack Query 5.108.9 | MIT |
+| PDF | pdf.js 6.5.438（沿用既有版本） | Apache-2.0 |
+
+- 构建产物在 `frontend/` → `src/pumice/ui/dist/`，**入库**；镜像构建只 `COPY`，不编译。
+- `pyproject.toml` 的 `package-data` 加 `"pumice.ui.dist" = ["*.html", "assets/*"]`。
+- 许可：运行时依赖以 `npm:` 前缀登记进 `config/license-whitelist.json`（35 条）；构建期依赖（vite/rolldown/tailwind）不进 wheel、不需登记。`src/pumice/ui/vendor/LICENSES.md` 记录完整清单。
+- 明确排除：GSAP（非 OSI）、React Bits / Animate UI / Canvas UI（Commons Clause）、Aceternity（非开源）。
+- **回退路径保留**：构建产物缺失时自动退回手写单文件 `index.html` + `vendor/pdf.js`。
+
+#### 23.2 视觉设计
+
+- 色板走 oklch：深色为底（`oklch(0.16 0.02 265)`，不是纯黑），主色靛蓝到青的渐变呼应流线配色。
+- 质感四层：玻璃卡片（半透明 + 细边框 + 内侧高光）、渐变流线、发光边框（选中态渐变描边）、全屏 2% 噪点。
+- **主题显式切换**（跟随系统 / 浅色 / 深色）：客户内网系统主题不可控，必须能手动切。
+- **API Key 设置入口**：界面本身不鉴权（只是渲染壳），数据走受保护端点；客户拿到界面要能自己填 Key。
+
+#### 23.3 溯源层
+
+- bbox 叠加用 SVG `mask` 反白（未选中区压暗、选中区保留原图）。**用 mask 而非 clipPath**——clipPath 只能挖洞，多层叠加时暗色会在选中区叠两次反而更亮。
+- 坐标与页面尺寸解耦：后端给 0..1 归一化坐标，渲染时乘当前 viewport。缩放 90%→240% 时边框恒定 1px（`vector-effect: non-scaling-stroke`）。
+- **阅读顺序流线**：沿 bbox 左侧留白串成折线，不穿过正文（穿过会盖住可读内容）；渐变描边 + 双层辉光 + 辉光光点沿路径奔跑（`animateMotion` 只动 transform，交给合成器）。
+- 节点：外圈光环 + 带底衬的序号徽标（SVG text，不随缩放抖动）。
+- 类型配色与过滤 chips **同步作用于块列表与原文叠加层**。
+- 双向联动：点原文高亮解析块、点解析块跳回原文（跨面板共享元素过渡）。
+
+#### 23.4 动效规格
+
+| 元素 | 规格 |
+|---|---|
+| 流线呼吸 | `trace-breathe` 4.5s ease-in-out 循环，只改 opacity；交互时压暗并聚焦当前段 |
+| 块列表入场 | 整组一次淡入 220ms，**不做逐项 stagger**（200 个块逐个延迟要等十几秒） |
+| 视图切换 | 原生 View Transition API，不支持时退回 Motion 淡入 220ms |
+| 面板展开 | `clip-path` 裁切，不动 height |
+| 数值 ticker | 仅首次播放 600ms 滚动，之后更新直接跳变 |
+| 按钮按压 | `scale(0.97)` 160ms |
+| 骨架 shimmer | 1.2s 循环扫光 |
+| hover spotlight | 跟随鼠标的径向高光；写元素自身 `backgroundImage`，不靠 CSS 变量传子元素 |
+
+曲线与时长取自 `review-animations` 的 STANDARDS.md：`--ease-out: cubic-bezier(0.23, 1, 0.32, 1)`，UI 动画全部 ≤300ms。
+
+**降级**：`prefers-reduced-motion` 下光点不渲染、呼吸停、入场改纯淡入 150ms、hover 动效门控在精细指针上——但**颜色、渐变、辉光全部保留**，那是信息不是装饰。
+
+#### 23.5 质量可视化
+
+- **质量光谱**：逐页健康度用一条连续色带呈现（不是色块徽章），颜色连续变化能一眼看出哪几页连着差；悬停展开单页明细。
+- 图表：逐页乱码率折线（质量光谱视图）、每页块数柱状（结构总览视图）。ECharts 按需注册并动态 import，成独立 chunk 不在首屏路径。
+- **跨面板共享元素高亮**：悬停光谱某页 → 原文对应 bbox 高亮；反之亦然。
+- 用词纪律沿用 UG-17：只显示结构健康度，不显示需要人工标注 gold 的准确率。
+
+#### 23.6 离线交付验证
+
+- 浏览器实测：21 个请求，**零外网访问**，全部资源从本地 `/ui/assets/` 取。
+- 静态扫描产物里的域名：只有 XML 命名空间、库的错误提示链接、规范与许可证 URL（8 个，逐个核实过），无资源加载地址。测试 `test_build_assets_have_no_external_references` 把这条变成门禁。
+- wheel 实测：原始 5.44 MB → 压缩后 1.69 MB（`ui/dist` 1.02 MB + `ui/vendor` 0.50 MB，后者是回退路径的重复 pdf.js，接受）。
+- 干净 venv 安装后实测：`/ui/` 200、assets 可取、vendor 可取、`has_build()` 为真。
+- CI 新增 `frontend` job：`npm ci` → 构建 → 校验产物已入库 → 扫外网引用 → 体积门禁（dist < 10 MB）。
+
 ## 建议的首批提交顺序
 
 1. **UG-01 + UG-02 + UG-03 + UG-04 + UG-05**：一条可验收的 PDF 快路径升级。
