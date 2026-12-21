@@ -39,30 +39,70 @@ export function DocumentViewport({
   const [pages, setPages] = useState<PageView[]>([]);
   const [scale, setScale] = useState(1.4);
   const [error, setError] = useState<string | null>(null);
+  /** 页面渲染自哪里：原文（PDF）还是服务端渲染视图（Office）。 */
+  const [sourceKind, setSourceKind] = useState<"source" | "render">("source");
   const canvasRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
   const readyRef = useRef(onReady);
   readyRef.current = onReady;
 
-  // 载入原文 PDF。渲染视图优先：Office 文档有 bbox，但 pdf.js 打不开原文。
+  // 载入原文 PDF。先取原文判断格式：PDF 直接用，Office 才要渲染视图。
   useEffect(() => {
     if (!jobId || !result) return;
     let cancelled = false;
     (async () => {
       setError(null);
-      for (const kind of ["render", "source"] as const) {
+      /**
+       * 先取原文，看它是不是 pdf.js 能直接打开的 PDF。
+       *
+       * 之前是先试 /render 再退回 /source——但 /render 是给 Office 文档用的
+       * （服务端把 docx/xlsx/pptx 渲染成 PDF），PDF 任务本身就能渲染，
+       * 所以每个 PDF 任务都会白发一次 410。改成按格式选路。
+       */
+      let payload: { blob: Blob; contentType: string } | null = null;
+      let kind: "source" | "render" = "source";
+      try {
+        payload = await fetchSourceBlob(jobId, "source");
+      } catch (err) {
+        if (cancelled) return;
+        // 原文取不到：可能是 Office 文档（需要渲染视图），再试 /render。
         try {
-          const blob = await fetchSourceBlob(jobId, kind);
-          const buf = await blob.arrayBuffer();
-          const doc = await pdfjsLib.getDocument({ data: buf }).promise;
+          payload = await fetchSourceBlob(jobId, "render");
+          kind = "render";
+        } catch {
           if (cancelled) return;
-          setPdf(doc);
+          setError(
+            `原文不可用：${err instanceof Error ? err.message : String(err)}。该任务提交时没有带 retainSource=true，或原文已过保留期。`,
+          );
           return;
+        }
+      }
+      if (cancelled || !payload) return;
+
+      // Office 文档原文 pdf.js 打不开，得用服务端渲染出来的 PDF。
+      const isPdf = payload.contentType.includes("pdf");
+      if (!isPdf) {
+        try {
+          payload = await fetchSourceBlob(jobId, "render");
+          kind = "render";
         } catch (err) {
-          if (kind === "source" && !cancelled) {
-            setError(
-              `原文不可用：${err instanceof Error ? err.message : String(err)}。该任务提交时没有带 retainSource=true，或原文已过保留期。`,
-            );
-          }
+          if (cancelled) return;
+          setError(
+            `该格式没有可渲染的视图：${err instanceof Error ? err.message : String(err)}`,
+          );
+          return;
+        }
+      }
+      if (cancelled) return;
+
+      try {
+        const buf = await payload.blob.arrayBuffer();
+        const doc = await pdfjsLib.getDocument({ data: buf }).promise;
+        if (cancelled) return;
+        setPdf(doc);
+        setSourceKind(kind);
+      } catch (err) {
+        if (!cancelled) {
+          setError(`原文渲染失败：${err instanceof Error ? err.message : String(err)}`);
         }
       }
     })();
@@ -198,6 +238,11 @@ export function DocumentViewport({
           </button>
         ))}
       </div>
+
+      {/* 页面来源：原文（PDF）还是服务端渲染视图（Office）。 */}
+      <span className="sr-only">
+        页面渲染自{sourceKind === "render" ? "服务端渲染视图（原文为 Office 格式）" : "原文 PDF"}
+      </span>
     </div>
   );
 }

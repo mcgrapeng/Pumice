@@ -114,10 +114,23 @@ export function fetchResult(jobId: string): Promise<JobStatus> {
 }
 
 /** 原文 / 渲染视图。返回二进制，失败抛 ApiError。 */
+export interface SourceBlob {
+  blob: Blob;
+  /** 服务端给的 MIME。按格式查表，查不到退到 application/octet-stream。 */
+  contentType: string;
+}
+
+/**
+ * 取原文或渲染视图。
+ *
+ * 返回 MIME 是因为调用方要靠它决定用哪个：
+ * PDF 原文 pdf.js 能直接打开，不必去要渲染视图；Office 原文打不开，
+ * 才需要服务端渲染出来的 PDF。
+ */
 export async function fetchSourceBlob(
   jobId: string,
   kind: "source" | "render",
-): Promise<Blob> {
+): Promise<SourceBlob> {
   const key = apiKey();
   const res = await fetch(`/v1/jobs/${encodeURIComponent(jobId)}/${kind}`, {
     headers: key ? { "X-Pumice-Api-Key": key } : {},
@@ -132,7 +145,10 @@ export async function fetchSourceBlob(
     }
     throw new ApiError(res.status, code, `${kind} 不可用：${code}`);
   }
-  return res.blob();
+  return {
+    blob: await res.blob(),
+    contentType: res.headers.get("content-type") ?? "application/octet-stream",
+  };
 }
 
 export { apiKey };
