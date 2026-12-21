@@ -157,11 +157,19 @@ def format_available(format_id: str) -> bool:
 
 
 def find_binary(name: str) -> str | None:
-    found = shutil.which(name)
+    try:
+        found = shutil.which(name)
+    except OSError:
+        # PATH 里有不可访问的条目（沙箱、权限被收回的目录）时，
+        # shutil.which 会在 stat 上抛错 —— 跳过它继续找后面的目录。
+        found = None
     if found:
         return found
     for directory in _BIN_DIRS:
-        candidate = Path(directory).expanduser() / name
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
+        try:
+            candidate = Path(directory).expanduser() / name
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+        except OSError:
+            continue
     return None

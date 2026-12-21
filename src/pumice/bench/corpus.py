@@ -584,6 +584,43 @@ def _markdown_samples() -> list[Sample]:
     ]
 
 
+def build_soak_samples() -> list[Sample]:
+    """长稳探测用的样本集。
+
+    长稳要跑上万次迭代，样本必须小而快 —— 这里只用最轻的三种格式，
+    覆盖纯文本、PDF 与 Office 三条解析路径。文档规模不影响泄漏行为：
+    泄漏来自「每次解析的固定开销」（管道、临时文件、结果对象），与文档大小无关。
+    """
+    samples: list[Sample] = [
+        Sample(name="soak_txt", format_id="txt", data=b"soak probe line\n" * 20),
+    ]
+
+    try:
+        from reportlab.pdfgen import canvas
+
+        sink = _BytesSink()
+        pdf = canvas.Canvas(sink, pagesize=(595, 842))
+        pdf.drawString(72, 760, "soak probe page")
+        pdf.showPage()
+        pdf.save()
+        samples.append(Sample(name="soak_pdf", format_id="pdf", data=sink.getvalue()))
+    except ImportError:
+        pass
+
+    try:
+        from docx import Document
+
+        doc = Document()
+        doc.add_paragraph("soak probe paragraph")
+        sink = _BytesSink()
+        doc.save(sink)
+        samples.append(Sample(name="soak_docx", format_id="docx", data=sink.getvalue()))
+    except ImportError:
+        pass
+
+    return samples
+
+
 class _BytesSink:
     """reportlab/openpyxl 只接受文件路径或 file-like，这里给一个内存文件。"""
 

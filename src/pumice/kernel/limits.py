@@ -90,44 +90,20 @@ def apply_cpu_limit(cpu_seconds: int) -> None:
 # --------------------------------------------------------------------------
 
 
-def _rss_bytes(pid: int) -> int:
-    """读进程 RSS（字节）。取不到返回 0——取不到不等于超限，不要误杀。"""
-    try:
-        with open(f"/proc/{pid}/statm", encoding="ascii") as handle:
-            fields = handle.read().split()
-        if len(fields) < 2:
-            return 0
-        return int(fields[1]) * os.sysconf("SC_PAGE_SIZE")
-    except (OSError, ValueError, IndexError):
-        return 0
-
-
-def _darwin_rss_bytes(pid: int) -> int:
-    """macOS 上用 ``ps`` 取 RSS（无 /proc）。"""
-    try:
-        import subprocess
-
-        out = subprocess.run(
-            ["ps", "-o", "rss=", "-p", str(pid)],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        if out.returncode != 0:
-            return 0
-        return int(out.stdout.strip() or 0) * 1024
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return 0
-
-
 def process_rss_bytes(pid: int) -> int:
-    """跨平台读进程 RSS（字节）。"""
-    if os.path.exists("/proc"):
-        value = _rss_bytes(pid)
-        if value:
-            return value
-    return _darwin_rss_bytes(pid)
+    """跨平台读进程 RSS（字节）。
+
+    psutil 是跨平台的 fd/RSS 观测事实标准：Linux 走 /proc，macOS 走 libproc。
+    手工实现的 ``ps`` 子进程方案在受限环境里会被拦（子进程起不来），
+    读不到就返回 0 —— 监视器会把 0 当成「进程已退出」而跳过，
+    于是内存限额静默失效。psutil 没有这个失败模式。
+    """
+    try:
+        import psutil
+
+        return psutil.Process(pid).memory_info().rss
+    except Exception:  # noqa: BLE001 - 进程已退出或权限不足都读不到
+        return 0
 
 
 class MemoryWatchdog:

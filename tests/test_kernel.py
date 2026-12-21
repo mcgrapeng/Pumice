@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
 import time
 from pathlib import Path
 
@@ -137,10 +136,21 @@ def test_kernel_unsupported_format_is_rejected(tmp_path):
 
 
 def _running(pid: int) -> bool:
-    state = subprocess.run(
-        ["ps", "-o", "state=", "-p", str(pid)], check=False, capture_output=True, text=True
-    ).stdout.strip()
-    return bool(state) and not state.startswith("Z")
+    """进程是否还活着（僵尸不算活着）。
+
+    用 psutil 直接读内核状态，不起 ``ps`` 子进程 —— 受限环境里 shell
+    命令起不来，那会让「断言进程已死」变成「断言命令能跑」。
+    """
+    import psutil
+
+    try:
+        proc = psutil.Process(pid)
+    except psutil.Error:
+        return False
+    try:
+        return proc.status() != psutil.STATUS_ZOMBIE
+    except psutil.Error:
+        return False
 
 
 def _wait_gone(pid: int, timeout: float = 5.0) -> bool:

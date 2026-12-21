@@ -42,6 +42,7 @@
     "pydantic": "MIT",
     "pydantic-core": "MIT",
     "PyJWT": "MIT",
+    "psutil": "BSD-3-Clause",
     "pycparser": "BSD-3-Clause",
     "python-multipart": "Apache-2.0",
     "sniffio": "MIT OR Apache-2.0",

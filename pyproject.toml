@@ -28,6 +28,9 @@ dependencies = [
     # 块的位置（ADR-003 的归一化坐标口径）。pdfplumber 的依赖闭包
     # （pdfminer.six / Pillow / pypdfium2）都是宽松许可。
     "pdfplumber>=0.11",
+    # 长稳台架用：NFR-ISO-5 要断言父进程 fd 数与 RSS 不增长超过 5%，
+    # macOS 没有 /proc/self/fd，psutil 是跨平台的 fd/RSS 观测事实标准。
+    "psutil>=5.9",
 ]
 
 [project.optional-dependencies]

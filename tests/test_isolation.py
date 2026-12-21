@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import logging
 import os
-import subprocess
 import time
 from pathlib import Path
 
@@ -123,23 +122,39 @@ def _plugin_env(tmp_path: Path, name: str, source: str) -> dict[str, str]:
 def _ps_rows(pid: int) -> list[tuple[int, int, int, str]]:
     """列出该进程组下所有进程（pid, ppid, pgid, command）。
 
-    `ps -o pid,ppid,pgid,comm` 在 macOS 与 Linux 上列名一致。
+    用 psutil 而不是 ``ps`` 子进程：受限环境里 shell 命令起不来，
+    而 psutil 直接读内核状态，跨平台且无子进程依赖。
     """
-    out = subprocess.run(
-        ["ps", "-o", "pid=,ppid=,pgid=,comm=", "-g", str(pid)],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
+    import psutil
+
     rows: list[tuple[int, int, int, str]] = []
-    for line in out.stdout.splitlines():
-        parts = line.split(None, 3)
-        if len(parts) < 4:
-            continue
+    try:
+        target = psutil.Process(pid)
+        group = target.pid
+    except psutil.Error:
+        return rows
+
+    for proc in psutil.process_iter(["pid", "ppid", "name"]):
         try:
-            rows.append((int(parts[0]), int(parts[1]), int(parts[2]), parts[3].strip()))
-        except ValueError:
+            info = proc.info
+            if info is None:
+                continue
+            # psutil 的 pgid 在部分平台缺失，退化成「与目标同 pid 组」。
+            try:
+                pgid = proc.pgid()
+            except (psutil.Error, AttributeError):
+                pgid = group
+            if pgid != group:
+                continue
+            rows.append(
+                (
+                    int(info["pid"]),
+                    int(info["ppid"] or 0),
+                    int(pgid),
+                    str(info["name"] or ""),
+                )
+            )
+        except (psutil.Error, KeyError, TypeError, ValueError):
             continue
     return rows
 

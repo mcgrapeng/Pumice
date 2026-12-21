@@ -9,6 +9,7 @@
 - pumice-bench perf           跑性能基准，采集 P50/P95/P99（NFR-PERF-1..6）
 - pumice-bench perf --gate    按 perf-thresholds.json 判定，失败返回非零
 - pumice-bench fuzz           跑畸形输入模糊测试，断言服务存活（NFR-ISO-1）
+- pumice-bench soak           跑长稳探测，断言 fd 数与 RSS 增长不超过 5%（NFR-ISO-5）
 """
 
 from __future__ import annotations
@@ -98,6 +99,23 @@ def _cmd_perf(args: argparse.Namespace) -> int:
     return 0 if passed else 1
 
 
+def _cmd_soak(args: argparse.Namespace) -> int:
+    """长稳探测（NFR-ISO-5）：fd 数与 RSS 增长不超过 5%。"""
+    from pumice.bench.soak import check_gate, format_report, run_soak
+
+    report = run_soak(iterations=args.iterations, sample_every=args.sample_every)
+    if args.json:
+        print(json.dumps(report.to_json(), ensure_ascii=False, indent=2))
+    else:
+        print(format_report(report))
+    if not args.gate:
+        return 0
+    problems = check_gate(report)
+    for problem in problems:
+        print(f"长稳门槛未过：{problem}", file=sys.stderr)
+    return 1 if problems else 0
+
+
 def _cmd_fuzz(args: argparse.Namespace) -> int:
     """畸形输入模糊测试（NFR-ISO-1）。"""
     from pumice.bench.fuzz import run_fuzz
@@ -167,6 +185,15 @@ def main(argv: list[str] | None = None) -> int:
         help="perf 用 NFR 规模语料，quality 用能力边界语料",
     )
     perf_parser.set_defaults(func=_cmd_perf)
+
+    soak_parser = sub.add_parser("soak", help="长稳探测：fd 数与 RSS 增长不超过 5%（NFR-ISO-5）")
+    soak_parser.add_argument("--json", action="store_true", help="输出机器可读报告")
+    soak_parser.add_argument(
+        "--iterations", type=int, default=100, help="迭代次数（NFR 满额口径为 10000）"
+    )
+    soak_parser.add_argument("--sample-every", type=int, default=10, help="每几次采样一次")
+    soak_parser.add_argument("--gate", action="store_true", help="按阈值判定，失败返回非零")
+    soak_parser.set_defaults(func=_cmd_soak)
 
     fuzz_parser = sub.add_parser("fuzz", help="跑畸形输入模糊测试（NFR-ISO-1）")
     fuzz_parser.add_argument("--json", action="store_true", help="输出机器可读报告")

@@ -97,6 +97,37 @@ def _ssl_context() -> ssl.SSLContext | None:
     """
     if sys.platform != "darwin":
         return None
+    # 优先用系统钥匙串（macOS 的根证书事实源）；钥匙串不可读时退回
+    # /etc/ssl/cert.pem（Homebrew / Python 发行版装的 CA bundle）。
+    for pem in (_keychain_pem(), _ca_bundle_pem()):
+        if pem is None:
+            continue
+        context = ssl.create_default_context()
+        try:
+            context.load_verify_locations(cadata=pem)
+        except ssl.SSLError:
+            continue
+        return context
+    return None
+
+
+def _ca_bundle_pem() -> str | None:
+    """常见的 CA bundle 路径。"""
+    for candidate in ("/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt"):
+        path = Path(candidate)
+        if not path.exists():
+            continue
+        try:
+            pem = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "BEGIN CERTIFICATE" in pem:
+            return pem
+    return None
+
+
+def _keychain_pem() -> str | None:
+    """macOS 系统钥匙串里的根证书。"""
     keychain = Path("/System/Library/Keychains/SystemRootCertificates.keychain")
     if not keychain.exists():
         return None
@@ -118,12 +149,7 @@ def _ssl_context() -> ssl.SSLContext | None:
         return None
     if "BEGIN CERTIFICATE" not in pem:
         return None
-    context = ssl.create_default_context()
-    try:
-        context.load_verify_locations(cadata=pem)
-    except ssl.SSLError:
-        return None
-    return context
+    return pem
 
 
 def _opener(context: ssl.SSLContext | None) -> urllib.request.OpenerDirector:
