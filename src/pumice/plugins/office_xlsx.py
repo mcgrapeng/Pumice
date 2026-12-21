@@ -15,6 +15,7 @@ from pumice.plugins.base import EngineContext, PageResult
 from pumice.plugins.common import open_zip_safely, precheck_xml_parts, table_html
 from pumice.plugins.office_xlsx_xml import (
     MAX_DECLARED_CELLS,
+    MAX_SHEET_XML_BYTES,
     chart_summaries,
     enforce_declared_limits,
     parse_sheet_fine,
@@ -76,21 +77,27 @@ def _sheet_rows(sheet: Any, warnings: list[str]) -> tuple[list[list[str]], int]:
     projected = (end_row + 1) * (end_col + 1)
     if projected > MAX_ACTUAL_CELLS:
         raise ParseError("too_large", "XLSX 实际读取单元格超出上限")
+    # 表格 HTML 的单元格预算（MAX_HTML_CELLS）决定了最终能输出多少行。
+    # 提前算出行数上限，读到就停——否则 10 万行 × 20 列的表要先把 200 万个
+    # 单元格物化成 Python 字符串再丢掉 75%，那是纯浪费（NFR-PERF-4）。
+    max_cols = max(end_col + 1, 1)
+    row_budget = max(1, MAX_HTML_CELLS // max_cols)
     rows: list[list[str]] = []
     non_empty = 0
     cells_read = 0
+    truncated = False
     for row in sheet.iter_rows():
+        if len(rows) >= row_budget:
+            truncated = True
+            break
         values = [""] * start_col + [_format_cell(v) for v in row]
         cells_read += len(values)
         if cells_read > MAX_ACTUAL_CELLS:
             raise ParseError("too_large", "XLSX 实际读取单元格超出上限")
         non_empty += sum(1 for value in values if value != "")
         rows.append(values)
-    max_cols = max((len(r) for r in rows), default=0)
-    if max_cols and len(rows) * max_cols > MAX_HTML_CELLS:
+    if truncated:
         warnings.append("xlsx_table_truncated_shape")
-        max_rows = max(1, MAX_HTML_CELLS // max_cols)
-        rows = rows[:max_rows]
     return rows, non_empty
 
 
@@ -120,7 +127,9 @@ def parse_xlsx(data: bytes, ctx: EngineContext) -> list[PageResult]:
 
     archive = open_zip_safely(data)
     try:
-        precheck_xml_parts(archive, ("xl/", "docProps/"))
+        soft_skipped = precheck_xml_parts(
+            archive, ("xl/", "docProps/"), soft_limit_bytes=MAX_SHEET_XML_BYTES
+        )
         parts_by_name = sheet_parts(archive)
         enforce_declared_limits(archive, parts_by_name)
         try:
@@ -134,6 +143,7 @@ def parse_xlsx(data: bytes, ctx: EngineContext) -> list[PageResult]:
                 archive,
                 parts_by_name,
                 ctx,
+                soft_skipped,
             )
         finally:
             try:
@@ -151,6 +161,7 @@ def _read_workbook(
     archive: Any,
     parts_by_name: dict[str, str],
     ctx: EngineContext,
+    soft_skipped: list[str] = (),
 ) -> list[PageResult]:
     metadata = list(workbook.sheets_metadata)
     if len(metadata) > MAX_SHEETS:
@@ -158,7 +169,7 @@ def _read_workbook(
     visible_names = workbook.sheet_names
 
     targets = ctx.pages
-    warnings: list[str] = []
+    warnings: list[str] = [f"xlsx_part_xml_oversize:{part}" for part in soft_skipped]
     results: list[PageResult] = []
     sheet_meta: list[dict[str, Any]] = []
     for index, meta in enumerate(metadata):

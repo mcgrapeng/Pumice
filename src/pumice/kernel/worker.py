@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TextIO
 
 from pumice.errors import ParseError, public_message
+from pumice.kernel.limits import apply_cpu_limit
 from pumice.kernel.protocol import ParseRequest, ParseResponse
 from pumice.plugins.registry import load_modules
 from pumice.quality import classify_error
@@ -30,6 +31,18 @@ def _write_result_file(payload: str) -> str:
     with os.fdopen(handle, "w", encoding="utf-8") as stream:
         stream.write(payload)
     return path
+
+
+def _cpu_limit_seconds() -> int:
+    """读 CPU 时间上限（NFR-LIM-10 默认 180s）。父进程用同一份环境变量传下来。"""
+    raw = os.environ.get("PUMICE_PARSE_CPU_SECONDS", "").strip()
+    if not raw:
+        return 180
+    try:
+        value = int(raw)
+    except ValueError:
+        return 180
+    return value if value > 0 else 180
 
 
 def main() -> int:
@@ -49,6 +62,8 @@ def main() -> int:
 
     try:
         load_modules()
+        # 限额必须在读文件与跑插件之前应用（NFR-LIM-10 / NFR-LIM-11）。
+        apply_cpu_limit(_cpu_limit_seconds())
         data = Path(request.file_path).read_bytes()
         outcome = route(
             data,

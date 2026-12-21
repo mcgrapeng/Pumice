@@ -1,0 +1,22 @@
+{
+  "_comment": "性能门禁阈值。对齐 NFR-PERF-1..6 的目标值；数值按 NFR 的『目标值不是承诺值』口径，标定后收紧。样本名对应 bench/corpus.py 的 build_perf_samples()。",
+  "samples": {
+    "perf_pdf_10p": {
+      "p95_ms": 3000,
+      "p99_ms": 8000,
+      "_ref": "NFR-PERF-1：文本层 PDF（10 页）P95 < 3 s，P99 < 8 s"
+    },
+    "perf_docx_50p": {
+      "p95_ms": 2000,
+      "_ref": "NFR-PERF-3：DOCX（50 页）P95 < 2 s"
+    },
+    "perf_pptx_100s": {
+      "p95_ms": 5000,
+      "_ref": "NFR-PERF-5：PPTX（100 页）P95 < 5 s"
+    },
+    "perf_xlsx_100kx20": {
+      "p95_ms": 30000,
+      "_ref": "NFR-PERF-4：XLSX（10 万行 × 20 列）P95 < 30 s"
+    }
+  }
+}

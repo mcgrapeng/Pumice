@@ -61,6 +61,129 @@ def build_all() -> list[Sample]:
     return samples
 
 
+#: 性能语料的规模（对齐 NFR-PERF 的场景描述）
+PERF_PDF_PAGES = 10
+PERF_DOCX_PAGES = 50
+PERF_PPTX_SLIDES = 100
+PERF_XLSX_ROWS = 100_000
+PERF_XLSX_COLS = 20
+
+
+def build_perf_samples() -> list[Sample]:
+    """按 NFR-PERF 的场景规模生成语料（页数/行数对齐需求描述）。
+
+    与 `build_all()` 分开：质量语料是「一页覆盖一个能力边界」，性能语料是
+    「按目标规模铺量」。混在一起会让质量基准变慢，也会让性能基准的样本
+    规模对不上需求。
+    """
+    samples: list[Sample] = []
+    samples.extend(_perf_pdf_sample())
+    samples.extend(_perf_docx_sample())
+    samples.extend(_perf_pptx_sample())
+    samples.extend(_perf_xlsx_sample())
+    return samples
+
+
+def _perf_pdf_sample() -> list[Sample]:
+    """10 页文本层 PDF（NFR-PERF-1）。"""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    buffer = _BytesSink()
+    pdf = canvas.Canvas(buffer, pagesize=A4)
+    width, height = A4
+    pdf.setFont("Helvetica", 11)
+    for page in range(PERF_PDF_PAGES):
+        pdf.drawString(60, height - 80, f"PERF-PDF page {page + 1} {SENTINEL}")
+        for line in range(40):
+            pdf.drawString(
+                60,
+                height - 120 - line * 16,
+                f"page {page + 1} line {line} body text for latency measurement",
+            )
+        pdf.showPage()
+    pdf.save()
+    return [
+        Sample(
+            "perf_pdf_10p",
+            "pdf",
+            buffer.getvalue(),
+            {"min_pages": PERF_PDF_PAGES},
+        )
+    ]
+
+
+def _perf_docx_sample() -> list[Sample]:
+    """50 页 DOCX（NFR-PERF-3）。"""
+    from docx import Document
+
+    document = Document()
+    for page in range(PERF_DOCX_PAGES):
+        document.add_paragraph(f"PERF-DOCX page {page + 1} {SENTINEL}")
+        for line in range(20):
+            document.add_paragraph(f"page {page + 1} line {line} body text for latency measurement")
+    buffer = _BytesSink()
+    document.save(buffer)
+    return [
+        Sample(
+            "perf_docx_50p",
+            "docx",
+            buffer.getvalue(),
+            {"min_pages": 1},
+        )
+    ]
+
+
+def _perf_pptx_sample() -> list[Sample]:
+    """100 页 PPTX（NFR-PERF-5）。"""
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    presentation = Presentation()
+    blank = presentation.slide_layouts[6]
+    for slide in range(PERF_PPTX_SLIDES):
+        page = presentation.slides.add_slide(blank)
+        box = page.shapes.add_textbox(Inches(1), Inches(1), Inches(6), Inches(0.6))
+        box.text_frame.text = f"PERF-PPTX slide {slide + 1} {SENTINEL}"
+        for line in range(12):
+            text = page.shapes.add_textbox(Inches(1), Inches(2 + line * 0.3), Inches(6), Inches(0.3))
+            text.text_frame.text = f"slide {slide + 1} line {line} body text"
+    buffer = _BytesSink()
+    presentation.save(buffer)
+    return [
+        Sample(
+            "perf_pptx_100s",
+            "pptx",
+            buffer.getvalue(),
+            {"min_pages": PERF_PPTX_SLIDES},
+        )
+    ]
+
+
+def _perf_xlsx_sample() -> list[Sample]:
+    """10 万行 × 20 列 XLSX（NFR-PERF-4）。
+
+    用 write_only 模式，否则生成 200 万个单元格要吃掉几个 GB 内存——
+    那是语料生成的开销，不是解析的开销。
+    """
+    from openpyxl import Workbook
+
+    workbook = Workbook(write_only=True)
+    sheet = workbook.create_sheet("perf")
+    for row in range(PERF_XLSX_ROWS):
+        sheet.append([f"r{row}c{col}" for col in range(PERF_XLSX_COLS)])
+    buffer = _BytesSink()
+    workbook.save(buffer)
+    return [
+        Sample(
+            "perf_xlsx_100kx20",
+            "xlsx",
+            buffer.getvalue(),
+            {"min_pages": 1},
+        )
+    ]
+
+
 def write_corpus(directory: Path) -> list[Path]:
     """把语料写到磁盘，返回写出的文件路径清单。"""
     directory.mkdir(parents=True, exist_ok=True)

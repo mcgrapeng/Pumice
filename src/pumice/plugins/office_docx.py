@@ -160,6 +160,36 @@ def _style_name(paragraph: Any) -> str:
         return ""
 
 
+def _style_name_cached(paragraph: Any, style_index: dict[str, str]) -> str:
+    """读段落样式名，但不走 python-docx 的样式查找。
+
+    ``paragraph.style`` 在 python-docx 里每次都要线性搜样式表（O(样式数)），
+    1000 段的文档要花掉解析耗时的三分之二。样式名只用来判标题层级，
+    而样式 id 就在段落的 ``w:pPr/w:pStyle`` 里——直接读它，再按需解析名字。
+    """
+    element = getattr(paragraph, "_p", None)
+    if element is None:
+        return _style_name(paragraph)
+    p_pr = element.find(_q("w:pPr"))
+    if p_pr is None:
+        return ""
+    p_style = p_pr.find(_q("w:pStyle"))
+    if p_style is None:
+        return ""
+    style_id = p_style.get(_q("w:val")) or ""
+    if not style_id:
+        return ""
+    cached = style_index.get(style_id)
+    if cached is not None:
+        return cached
+    try:
+        name = (paragraph.style.name or "").strip()
+    except Exception:  # noqa: BLE001 - 样式缺失不阻断正文
+        name = ""
+    style_index[style_id] = name
+    return name
+
+
 def _heading_level(p_element: Any, style_name: str) -> int | None:
     match = re.match(r"(?i)heading\s*([1-9])", style_name)
     if match:
@@ -292,6 +322,7 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
         meta.append(entry)
         offset += utf16_len(text) + 1
 
+    style_index: dict[str, str] = {}
     for child in _iter_body(document.element.body):
         if len(blocks) >= _MAX_BLOCKS:
             warnings.append("docx_block_limit")
@@ -312,7 +343,7 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
                 blocks.append(ImageBlock(page_number=0, image_id=image_idx, caption=caption))
                 meta.append({"index": len(blocks) - 1, "kind": "image", "caption": caption})
             continue
-        style = _style_name(paragraph)
+        style = _style_name_cached(paragraph, style_index)
         heading = _heading_level(child, style)
         list_kind, list_level = _list_meta(child)
         info: dict[str, Any] = {"source": "body"}

@@ -373,8 +373,25 @@ def _ocr_reason_meta(extraction: Any) -> dict[str, str]:
     return reasons
 
 
+def _detect_encrypted(data: bytes) -> bool:
+    """探测 PDF 是否加密（不消费外部资源）。
+
+    pdf-inspector 的 ``classify_pdf_bytes`` 把加密 PDF 判成 ``scanned``，
+    于是降级链会走向 OCR——为一个解不开的文件白付 OCR 的代价。NFR-SEC-6
+    要求加密文档「在消耗任何外部资源前拒收」，所以这里自己先探一次。
+
+    判据是 trailer 里的 ``/Encrypt`` 引用。加密信息在文件尾，但 PDF 允许
+    尾部有少量填充垃圾，所以从文件尾往前扫 4 KB。
+    """
+    tail = data[-4096:] if len(data) > 4096 else data
+    return b"/Encrypt" in tail
+
+
 def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
     import pdf_inspector as inspector
+
+    if _detect_encrypted(data):
+        raise ParseError("encrypted", "PDF 已加密，需要口令")
 
     extract_markdown = getattr(inspector, "extract_pages_markdown_bytes")
     extract_positions = getattr(inspector, "extract_text_with_positions_bytes")

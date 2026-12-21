@@ -6,6 +6,9 @@
 - pumice-bench run --gate     按阈值判定，失败返回非零（CI 门禁用）
 - pumice-bench corpus <dir>   把语料与 gold 期望写到目录（供外部工具消费）
 - pumice-bench mineru         跑 MinerU 路径基准（需要真实 MinerU 实例）
+- pumice-bench perf           跑性能基准，采集 P50/P95/P99（NFR-PERF-1..6）
+- pumice-bench perf --gate    按 perf-thresholds.json 判定，失败返回非零
+- pumice-bench fuzz           跑畸形输入模糊测试，断言服务存活（NFR-ISO-1）
 """
 
 from __future__ import annotations
@@ -68,6 +71,61 @@ def _cmd_mineru(args: argparse.Namespace) -> int:
     return 0 if report.passed == len(report.samples) else 1
 
 
+def _cmd_perf(args: argparse.Namespace) -> int:
+    """性能基准（NFR-PERF-1..6）。"""
+    from pumice.bench.perf import check_gate, load_perf_thresholds, run_perf
+
+    report = run_perf(repeats=args.repeats, corpus=args.corpus)
+    if args.json:
+        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        for sample in report.samples:
+            print(
+                f"{sample.name:22s} {sample.format_id:6s} "
+                f"冷启 {sample.cold_ms:8.0f}  P50 {sample.p50_ms:8.0f}  "
+                f"P95 {sample.p95_ms:8.0f}  P99 {sample.p99_ms:8.0f} ms  "
+                f"{sample.pages_per_second:8.1f} 页/s"
+            )
+            for failure in sample.failures:
+                print(f"    - {failure}")
+        print(f"总耗时 {report.total_duration_s:.1f} s")
+
+    if not args.gate:
+        return 0
+    passed, problems = check_gate(report, load_perf_thresholds(args.thresholds))
+    for problem in problems:
+        print(f"性能门槛未过：{problem}", file=sys.stderr)
+    return 0 if passed else 1
+
+
+def _cmd_fuzz(args: argparse.Namespace) -> int:
+    """畸形输入模糊测试（NFR-ISO-1）。"""
+    from pumice.bench.fuzz import run_fuzz
+
+    report = run_fuzz(target=args.target, isolated_sample_count=args.isolated)
+    if args.json:
+        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"畸形输入 {report.total} 份：拒绝 {report.rejected}  "
+            f"产出内容 {report.succeeded}  崩溃 {len(report.crashes)}  "
+            f"意外错误码 {len(report.unexpected_codes)}"
+        )
+        print(f"服务存活 {report.service_alive}  后续请求正常 {report.followup_ok}")
+        print(f"总耗时 {report.duration_s:.1f} s")
+        for crash in report.crashes[:10]:
+            print(f"  崩溃：{crash}", file=sys.stderr)
+        for code in report.unexpected_codes[:10]:
+            print(f"  意外错误码：{code}", file=sys.stderr)
+    healthy = (
+        report.service_alive
+        and report.followup_ok
+        and not report.crashes
+        and not report.unexpected_codes
+    )
+    return 0 if healthy else 1
+
+
 def _cmd_corpus(args: argparse.Namespace) -> int:
     directory = Path(args.directory)
     written = write_corpus(directory)
@@ -94,6 +152,29 @@ def main(argv: list[str] | None = None) -> int:
     mineru_parser = sub.add_parser("mineru", help="跑 MinerU 路径基准（需真实实例）")
     mineru_parser.add_argument("--json", action="store_true", help="输出机器可读报告")
     mineru_parser.set_defaults(func=_cmd_mineru)
+
+    perf_parser = sub.add_parser("perf", help="跑性能基准（NFR-PERF-1..6）")
+    perf_parser.add_argument("--json", action="store_true", help="输出机器可读报告")
+    perf_parser.add_argument("--gate", action="store_true", help="按阈值判定，失败返回非零")
+    perf_parser.add_argument("--thresholds", default="", help="阈值文件路径")
+    perf_parser.add_argument(
+        "--repeats", type=int, default=5, help="每份样本跑几轮（P95 至少要 5 轮）"
+    )
+    perf_parser.add_argument(
+        "--corpus",
+        default="perf",
+        choices=("perf", "quality"),
+        help="perf 用 NFR 规模语料，quality 用能力边界语料",
+    )
+    perf_parser.set_defaults(func=_cmd_perf)
+
+    fuzz_parser = sub.add_parser("fuzz", help="跑畸形输入模糊测试（NFR-ISO-1）")
+    fuzz_parser.add_argument("--json", action="store_true", help="输出机器可读报告")
+    fuzz_parser.add_argument("--target", type=int, default=1000, help="畸形文件数量")
+    fuzz_parser.add_argument(
+        "--isolated", type=int, default=15, help="隔离层抽多少份（覆盖 15 条种子）"
+    )
+    fuzz_parser.set_defaults(func=_cmd_fuzz)
 
     args = parser.parse_args(argv)
     return int(args.func(args))

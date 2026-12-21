@@ -60,6 +60,7 @@
 | UG-17 | P1 | **进度推送（SSE）+ 原文取回 + 解析可视化** | 客户界面要实时看到解析过程 | `src/pumice/service/app.py`、`src/pumice/ui/` | 是（浏览器实测通过） |
 | UG-18 | P1 | **Markdown 结构化解析**（此前 `.md` 走 txt 管道，结构全丢） | 无 | `src/pumice/plugins/markdown.py` | 是（已落地，schema 升 1.1.0） |
 | UG-19 | P1 | **PDF 标题层级推断**（RAG chunk 切分与目录生成依赖它） | 无 | `src/pumice/headings.py` | 是（已落地） |
+| UG-20 | P1 | **工业级硬指标落地**：性能基准台架、资源限额、非特权容器、畸形输入模糊测试 | 无 | `src/pumice/bench/perf.py`、`src/pumice/kernel/limits.py` | 是（已落地） |
 | UG-15 | P2 | 工程防护对照：借用 kensaku 的预算/截断/回退模式补安全测试 | 无 | ZIP/XML/页数/资源预算测试；`tests/` | 是 |
 
 ## P0：PDF 快路径立即可做
@@ -413,6 +414,69 @@
 3. 正文字号不能按项数取众数——标题多正文少时（或每个字号只出现一次时）众数退化成任意选取。改为按字符量加权。
 
 **块是段落单位、标题是行级属性**，粒度不匹配：标题被并进正文块时整块不能标 title（会让「过滤导航区」的逻辑把正文也滤掉），但**页级标题清单**（`extra.pumice__pdf__headings`）仍完整给出——RAG 建目录靠它。
+
+### UG-20 工业级硬指标落地
+
+**已完成（2026-12-21）**。NFR 里的硬指标此前只有文档，没有可执行的验证手段。这一节把四条最关键的落成可跑的资产。
+
+#### 性能基准台架（NFR-PERF-1..6）
+
+`src/pumice/bench/perf.py` + `bench/perf-thresholds.json`。语料按 NFR 描述的规模自造（10 页 PDF / 50 页 DOCX / 100 页 PPTX / 10 万行 × 20 列 XLSX），每份跑 N 轮采 P50/P95/P99，冷启单独报——每任务新进程的模型加载开销集中在首轮，ADR-001 已点名这个张力。
+
+实测（本机，5 轮）：
+
+| 样本 | P50 | P95 | NFR 目标 | 余量 |
+|---|---|---|---|---|
+| PDF 10 页 | 43 ms | 120 ms | 3000 ms | 25× |
+| DOCX 50 页 | 535 ms | 691 ms | 2000 ms | 2.9× |
+| PPTX 100 页 | 2055 ms | 2183 ms | 5000 ms | 2.3× |
+| XLSX 10 万 × 20 | 13626 ms | 23813 ms | 30000 ms | 1.26× |
+
+**台架建起来后暴露了两个真实性能缺陷**（都是先有台架、后有发现）：
+
+1. **XLSX 大表解析失败**——10 万行 × 20 列的 sheet XML 是 114 MB，撞上 `MAX_XML_PART_BYTES`（64 MB）被整体拒收，而 NFR-LIM-4/5 允许 200 万单元格。根因是**两处预算不一致**：预检用 64 MB 硬上限，精细层用 32 MB 且「超限只告警不阻断」。改法：预检支持**软预算**——超大部件改走流式实体扫描（安全检查照做，省掉全文解析的内存开销），体积由单元格预算与文件字节预算兜底。顺带修掉一个 `NameError`（`warnings` 在 `parse_xlsx` 里未定义就被用）。
+2. **DOCX 慢 4 倍**——`paragraph.style` 在 python-docx 里每次都要线性搜样式表，1000 段的文档花掉解析耗时的 66%。样式名只用来判标题层级，而 styleId 就在 `w:pPr/w:pStyle` 里——直接读它 + 缓存，1887 ms → 440 ms。
+
+XLSX 另有一处纯浪费：表格 HTML 的单元格预算只允许输出 25 000 行，但代码先把 200 万个单元格物化成 Python 字符串再丢掉 75%。改成边读边限行，45 s → 9 s。
+
+#### 资源限额（NFR-LIM-10 / LIM-11 / ISO-3）
+
+`src/pumice/kernel/limits.py`。ADR-001 点名「两条限额路径都要在 CI 各测一遍」：
+
+- **Linux cgroup v2**：子进程把自己移进新 cgroup 并写 `memory.max`，超限由内核强制（`memory.events` 的 `oom_kill` 可查）。
+- **外部 RSS 监视器**（macOS 开发机、无特权容器）：父进程轮询子进程 RSS，超限 `SIGKILL` 整个进程组。这是 ADR-001 点名的「外部手段掐杀」，宿主不会因子进程吃满内存而触发内核全局 OOM。
+- **CPU 时间**用 `RLIMIT_CPU`（内核级，超限 SIGXCPU），不依赖父进程存活。
+
+限额命中必须**显式失败并说明原因**（NFR-LIM-11）：错误码 `memory_limit`，不是笼统的 `internal`。
+
+**修掉一个掩盖原因的真 bug**：子进程被 OOM 杀死时，`communicate` 抛的是 `TimeoutExpired`，于是「内存超限」被报成「超时」——NFR-LIM-11 的触限原因不见了。现在内存限额优先于超时报告。
+
+#### 非特权容器（NFR-ISO-6）
+
+Dockerfile 建 `pumice` 系统用户（uid 10001），`USER pumice:pumice`，数据目录归属该用户。`scripts/assert-nonprivileged.sh` 在容器内断言三件事：非 root、能力集不含 `CAP_SYS_ADMIN`、不能写 `/etc` `/usr`（数据目录可写，否则服务起不来）。
+
+#### 畸形输入模糊测试（NFR-ISO-1）
+
+`src/pumice/bench/malformed.py` + `src/pumice/bench/fuzz.py`。种子集是 `research/06-failure-modes.md` 的「最小回归用例集」15 条——每条对应一个上游真实缺陷坐标（zip bomb / XXE / 路径穿越 / 循环 xref / 幽灵宽 XLSX / 加密 PDF / 无 ToUnicode / 扫描件 / 20 万 path / 2000 页 PPTX / ASCII85 截断 / 畸形 HTML / billion laughs / outline 循环 / sharedStrings 炸弹）。在种子上做**确定性变异**扩充到 1000+（同一份代码在任何机器上产出同一批字节，才能当回归基线）。
+
+**两层策略**：批量层（进程内）跑满 1000 份，断言错误分类正确、进程不死；隔离层（子进程）抽 15 条种子，断言「子进程死了不影响宿主」。每份都起子进程的话 1000 份要 2 小时（解释器启动占 8 秒），拿不到可跑的回归门禁。
+
+实测 1000 份：**崩溃 0、意外错误码 0、服务存活、后续请求正常**，耗时 30 s。
+
+**台架建起来后暴露了一个真实的设计缺陷**：加密 PDF 被 pdf-inspector 判成 `scanned`，于是降级链走向 OCR——为一个解不开的文件白付 20 秒 OCR 代价，且最终报的是笼统的「空内容」而不是「已加密」。两处修掉：
+
+1. pdf-inspector 插件入口加**早期加密探测**（扫 trailer 的 `/Encrypt`），在消耗任何外部资源前拒收（NFR-SEC-6）。
+2. 路由加**致命错误终止降级链**：只有 `encrypted` 换引擎也没用（谁都读不了），立刻终止并原样带出错误码。其余文档级错误（`corrupt` / `unsupported` / `empty`）**仍要继续降级**——`corrupt` 可能只坏在某一页，`unsupported` 常常只表示「这个引擎缺能力/缺依赖」（实测 `rapidocr 未安装`、`环境里没有 tesseract` 都归这一类），换个引擎就能解（NFR-AVL-1）。
+
+效果：加密 PDF 从 11.6 s 变成 12 ms，错误码从「空内容」变成 `encrypted`。
+
+#### 仍未落地
+
+- NFR-ISO-5（10000 次长稳，fd/RSS ≤5%）：长稳测试跑一次要数小时，尚未纳入门禁。
+- NFR-ISO-2（超时杀整个进程组、无孤儿）：进程组杀已在内核实现，**缺「注入 fork 孙进程」的专门测试**。
+- NFR-ISO-4（任务目录清理、子进程不得写工作目录外）：缺文件系统差异断言。
+- NFR-AVL-7（出口四件套）与 NFR-OBS-3/4 的指标直方图：质量门禁已有，指标导出尚未接 Prometheus。
+- NFR-PERF-2（扫描件 PDF CPU OCR）与 NFR-PERF-6（8 worker 吞吐 ≥50 页/s）：需要真实 OCR 环境与并发台架，本轮未做。
 
 ### UG-15 安全防护与失败模式回归
 

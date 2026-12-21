@@ -221,16 +221,28 @@ def read_zip_member(
 
 
 def precheck_xml_parts(
-    archive: zipfile.ZipFile, prefixes: tuple[str, ...]
-) -> None:
+    archive: zipfile.ZipFile,
+    prefixes: tuple[str, ...],
+    soft_limit_bytes: int = 0,
+) -> list[str]:
     """在交给 OOXML 库解析前，先按同一预算检查每个 XML 部件。
 
     python-docx / python-pptx / calamine 各自内部用 lxml 或 Rust 解析 XML；
     它们不保证 XMLEntity/深度预算与 Pumice 一致。这里先读一遍待处理部件：
     实体声明、DOCTYPE、嵌套深度或单部件大小超限在进入引擎前拒绝
     （NFR-LIM-8 / NFR-SEC-9）。
+
+    Args:
+        soft_limit_bytes: 超过这个字节数的部件走「软超限」——不全文解析，
+            改为流式扫描实体声明与 DOCTYPE。真正的安全检查（实体/DOCTYPE）
+            仍然生效，只是省掉全文解析的内存开销。返回被软超限跳过的部件名。
+
+    大表格的 sheet XML 可以到上百 MB（10 万行 × 20 列），全文读进内存既慢
+    又没必要：安全预算关心的是实体与深度，不是体积。体积由 NFR-LIM-4/5 的
+    单元格预算与 NFR-LIM-1 的文件字节预算兜底。
     """
     checked = 0
+    soft_skipped: list[str] = []
     for info in archive.infolist():
         name = info.filename
         lowered = name.lower()
@@ -241,6 +253,11 @@ def precheck_xml_parts(
         checked += 1
         if checked > MAX_ZIP_MEMBERS:
             raise ParseError("too_large", "XML 部件数量超出上限")
+        if soft_limit_bytes and info.file_size > soft_limit_bytes:
+            # 体积超软限：只做实体/DOCTYPE 的流式扫描，不做全文解析。
+            _scan_for_entities(archive, name)
+            soft_skipped.append(name)
+            continue
         try:
             raw = read_zip_member(archive, name)
         except (KeyError, zipfile.BadZipFile, OSError, RuntimeError) as exc:
@@ -248,6 +265,29 @@ def precheck_xml_parts(
         if raw is None:
             raise ParseError("corrupt", "压缩容器部件无法读取")
         parse_xml_bytes(raw)
+    return soft_skipped
+
+
+def _scan_for_entities(archive: zipfile.ZipFile, name: str) -> None:
+    """流式扫描 XML 部件里的实体声明与 DOCTYPE。
+
+    大部件不能全文读进内存，但实体炸弹的信号（``<!ENTITY`` / ``<!DOCTYPE``）
+    只在文件头附近出现，所以按块扫描前若干字节即可判定。
+    """
+    head_limit = 1 << 20
+    scanned = b""
+    try:
+        with archive.open(name) as stream:
+            while len(scanned) < head_limit:
+                chunk = stream.read(min(1 << 16, head_limit - len(scanned)))
+                if not chunk:
+                    break
+                scanned += chunk
+    except (KeyError, zipfile.BadZipFile, OSError, RuntimeError) as exc:
+        raise ParseError("corrupt", "压缩容器部件无法读取") from exc
+    lowered = scanned.lower()
+    if b"<!entity" in lowered or b"<!doctype" in lowered:
+        raise ParseError("corrupt", "XML 实体声明不被允许")
 
 
 def apply_render_locations(

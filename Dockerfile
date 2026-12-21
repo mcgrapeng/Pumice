@@ -60,10 +60,21 @@ RUN pip install --no-index --find-links=/wheels setuptools wheel \
 
 # L3：权重目录。默认栈是空的——VLM 权重不进默认镜像（ADR-008 决策 1）
 RUN mkdir -p "${PUMICE_ARTIFACTS_PATH}/tessdata" "${PUMICE_DATA_DIR}"
+
 COPY config/license-whitelist.json /opt/pumice/config/license-whitelist.json
+
+# NFR-ISO-6：解析器以非特权用户运行，无写系统目录权限。
+# 数据目录归属 pumice 用户；镜像其余部分保持 root 只读。
+RUN groupadd --system --gid 10001 pumice \
+ && useradd --system --uid 10001 --gid 10001 --home-dir /var/lib/pumice \
+      --shell /usr/sbin/nologin pumice \
+ && chown -R pumice:pumice "${PUMICE_DATA_DIR}" \
+ && mkdir -p /tmp/pumice-work \
+ && chown pumice:pumice /tmp/pumice-work
 
 WORKDIR /opt/pumice
 EXPOSE 8000
+USER pumice:pumice
 CMD ["pumice"]
 
 

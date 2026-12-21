@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pumice.errors import ParseError
+from pumice.kernel.limits import GIB, MemoryWatchdog
 from pumice.kernel.protocol import ParseRequest, ParseResponse
 from pumice.schema import ParsedFile
 
@@ -29,6 +30,12 @@ class KernelConfig:
     timeout_s: float = 120.0
     grace_s: float = 5.0
     result_inline_max_bytes: int = 1 << 20
+    #: 解析子进程内存上限（NFR-LIM-11 默认 2GB）。0 表示不设限。
+    memory_limit_bytes: int = 2 * GIB
+    #: 解析子进程 CPU 时间上限（NFR-LIM-10 默认 180s）。0 表示不设限。
+    cpu_limit_seconds: int = 180
+    #: 外部 RSS 监视器的轮询间隔（秒）
+    monitor_interval_s: float = 0.2
 
 
 class Kernel:
@@ -93,20 +100,49 @@ class Kernel:
         env["PYTHONPATH"] = os.pathsep.join(
             part for part in (_package_root(), env.get("PYTHONPATH", "")) if part
         )
+        if self.config.cpu_limit_seconds > 0:
+            env["PUMICE_PARSE_CPU_SECONDS"] = str(self.config.cpu_limit_seconds)
         try:
             proc = _spawn(env)
         except OSError as exc:
             raise ParseError("spawn_failed", f"无法启动内核工作进程：{exc}") from exc
 
+        watchdog = self._start_watchdog(proc)
         try:
             return proc.communicate(request.to_line() + "\n", timeout=self.config.timeout_s)
         except subprocess.TimeoutExpired:
             self._kill_group(proc)
             proc.communicate()
+            # 内存超限也是「进程被外部杀死」，必须先于超时报告——否则 NFR-LIM-11
+            # 的触限原因会被笼统的 timeout 掩盖。
+            self._assert_limits(request, watchdog)
             raise ParseError(
                 "timeout",
                 f"插件 {request.plugin!r} 超过 {self.config.timeout_s}s 未完成，进程组已终止",
             ) from None
+        finally:
+            if watchdog is not None:
+                watchdog.stop()
+                self._assert_limits(request, watchdog)
+
+    def _start_watchdog(self, proc: subprocess.Popen[str]) -> MemoryWatchdog | None:
+        """起外部 RSS 监视器（NFR-ISO-3 的非 cgroup 路径）。"""
+        cap = self.config.memory_limit_bytes
+        if cap <= 0:
+            return None
+        watchdog = MemoryWatchdog(proc.pid, cap, self.config.monitor_interval_s)
+        watchdog.start()
+        return watchdog
+
+    def _assert_limits(self, request: ParseRequest, watchdog: MemoryWatchdog) -> None:
+        """子进程因内存超限被杀时，把原因明确报出去（NFR-LIM-11 要求显式失败）。"""
+        if not watchdog.killed:
+            return
+        raise ParseError(
+            "memory_limit",
+            f"插件 {request.plugin!r} 的解析进程超出内存上限 "
+            f"{watchdog.cap_bytes} 字节，已被外部监视器终止",
+        )
 
     def _kill_group(self, proc: subprocess.Popen[str]) -> None:
         try:

@@ -128,6 +128,13 @@ def route(
                     extra={"plugin": plugin_name, "format": current_format},
                 )
                 first_error = first_error or exc
+                # 加密文档换引擎也没用——谁都读不了。继续降级只是白跑整条链，
+                # 还会把「已加密」这个明确原因冲成笼统的「解析失败」。
+                # 其余文档级错误（corrupt/unsupported/empty）仍要继续降级：
+                # corrupt 可能只坏在某一页，unsupported 常常只表示「这个引擎
+                # 缺能力/缺依赖」，换个引擎就能解（NFR-AVL-1 / NFR-AVL-8）。
+                if exc.code == "encrypted":
+                    raise
                 continue
             except Exception as exc:
                 events.append(_event(plugin_name, "failed"))
