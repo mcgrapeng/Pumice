@@ -5,7 +5,12 @@ import { fileURLToPath, URL } from "node:url";
 
 // 构建产物直接落到 Python 包内，随 wheel 分发（ADR-014）。
 // base 用相对路径：页面从 /ui/ 提供，资源引用必须是 ./assets/... 而非 /assets/...
+//
+// root 显式指向 frontend/ —— Vite 的 root 默认是 cwd，从仓库根执行构建时
+// 会找不到 frontend/index.html。写死 root 让「在哪执行」不影响产物。
+// outDir 相对 root 解析，落到 <repo>/src/pumice/ui/dist。
 export default defineConfig({
+  root: fileURLToPath(new URL(".", import.meta.url)),
   base: "./",
   plugins: [react(), tailwindcss()],
   resolve: {
