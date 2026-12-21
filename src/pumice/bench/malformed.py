@@ -56,8 +56,22 @@ def _zip_with(entries: dict[str, bytes]) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, payload in entries.items():
-            archive.writestr(name, payload)
+            archive.writestr(_zipinfo(name), payload)
     return buffer.getvalue()
+
+
+# ZipInfo 的时间戳固定值：writestr 会写入**当前时间**（DOS 时间只有 2 秒精度），
+# 跨 2 秒边界时两次构造出的字节不同——畸形语料要能当回归基线，
+# 就必须逐字节可复现（test_malformed_corpus_is_deterministic）。
+_ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
+
+
+def _zipinfo(name: str) -> zipfile.ZipInfo:
+    """固定时间戳的 ZipInfo——保证同样的输入产出同样的字节。"""
+    info = zipfile.ZipInfo(name, date_time=_ZIP_EPOCH)
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.external_attr = 0o600 << 16
+    return info
 
 
 def _minimal_xlsx(sheet_xml: str, extra: dict[str, bytes] | None = None) -> bytes:
@@ -189,9 +203,9 @@ def _seeds() -> list[MalformedSample]:
     # 3. ../ 成员名的 pptx（pptx_path_traversal）
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("[Content_Types].xml", "<Types/>")
-        archive.writestr("ppt/slides/slide1.xml", "<p:sld/>")
-        archive.writestr("../../../../etc/pwned.txt", "traversal")
+        archive.writestr(_zipinfo("[Content_Types].xml"), "<Types/>")
+        archive.writestr(_zipinfo("ppt/slides/slide1.xml"), "<p:sld/>")
+        archive.writestr(_zipinfo("../../../../etc/pwned.txt"), "traversal")
     samples.append(
         MalformedSample("pptx_path_traversal", "pptx", buffer.getvalue(), "pptx_path_traversal")
     )
