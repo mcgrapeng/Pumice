@@ -112,6 +112,23 @@ export const TraceLayer = memo(function TraceLayer({
   const hasSelection = selectedIndex !== null;
 
   /**
+   * 反白用的裁剪路径：外框（全页）+ 选中块矩形，**合并成同一个 path**。
+   *
+   * clip-rule="evenodd" 只在同一个 shape 的多条子路径之间生效，所以外框与
+   * 选中块必须是同一个 <path> 的两条子路径。写成两个并列的 <rect> 会被当成
+   * 两个独立 shape，洞挖不出来（踩过的坑：反白看着没生效）。
+   */
+  const clipPathD = useMemo(() => {
+    if (!hasSelection) return "";
+    const outer = `M0 0 H${width} V${height} H0 Z`;
+    const holes = boxes
+      .filter((b) => b.index === selectedIndex)
+      .map((b) => `M${b.x.toFixed(1)} ${b.y.toFixed(1)} H${(b.x + b.w).toFixed(1)} V${(b.y + b.h).toFixed(1)} H${b.x.toFixed(1)} Z`)
+      .join(" ");
+    return `${outer} ${holes}`;
+  }, [boxes, selectedIndex, hasSelection, width, height]);
+
+  /**
    * 选中段的路径：选中节点 → 下一个节点。
    *
    * 交互时整条线压暗，但这一段恢复亮色——「现在读到哪」一眼可见。
@@ -158,19 +175,15 @@ export const TraceLayer = memo(function TraceLayer({
       {/*
         未选中的区域压暗：整页盖一层暗色，选中区挖掉。
 
-        用 clipPath + clipRule="evenodd"：外框（全页）与选中块矩形重叠的
-        区域按奇偶规则被排除，于是选中区不会被暗色覆盖——一层 rect 就够，
-        不需要 mask 再叠一层。
+        **外框与选中块必须写进同一个 <path>**：clip-rule="evenodd" 只在
+        同一个 shape 的多条子路径之间生效。写成两个并列的 <rect> 会被当成
+        两个独立 shape，洞根本挖不出来（踩过的坑）。合并成一个 path 后，
+        外框与选中块重叠的区域按奇偶规则被排除，选中区保持原样。
       */}
       {hasSelection && (
         <>
-          <clipPath id={clipRef} clipRule="evenodd">
-            <rect x={0} y={0} width={width} height={height} />
-            {boxes
-              .filter((b) => b.index === selectedIndex)
-              .map((b) => (
-                <rect key={b.index} x={b.x} y={b.y} width={b.w} height={b.h} />
-              ))}
+          <clipPath id={clipRef}>
+            <path clipRule="evenodd" d={clipPathD} />
           </clipPath>
           <rect
             x={0}

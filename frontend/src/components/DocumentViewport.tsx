@@ -42,6 +42,8 @@ export function DocumentViewport({
   /** 页面渲染自哪里：原文（PDF）还是服务端渲染视图（Office）。 */
   const [sourceKind, setSourceKind] = useState<"source" | "render">("source");
   const canvasRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
+  /** 未完成的 pdf.js 渲染任务——换缩放前要先 cancel，否则同 canvas 并发渲染会抛错。 */
+  const renderTasksRef = useRef<Map<number, { cancel: () => void }>>(new Map());
   const readyRef = useRef(onReady);
   readyRef.current = onReady;
 
@@ -141,23 +143,57 @@ export function DocumentViewport({
       for (const view of pages) {
         const canvas = canvasRefs.current.get(view.pageNumber);
         if (!canvas) continue;
+
+        // 取消同一 canvas 上未完成的旧渲染——否则 pdf.js 抛
+        // 「Cannot use the same canvas during multiple render() operations」，
+        // 旧 canvas 尺寸留在页面上，bbox 叠加层与文字就对不齐了。
+        const prev = renderTasksRef.current.get(view.pageNumber);
+        if (prev) {
+          prev.cancel();
+          renderTasksRef.current.delete(view.pageNumber);
+        }
+
         const page = await pdf.getPage(view.pageNumber + 1);
+        if (cancelled) return;
         const viewport = page.getViewport({ scale });
         canvas.width = Math.floor(viewport.width);
         canvas.height = Math.floor(viewport.height);
-        await page.render({
+        const task = page.render({
           canvas,
           canvasContext: canvas.getContext("2d")!,
           viewport,
-        }).promise;
+        });
+        renderTasksRef.current.set(view.pageNumber, task);
+        try {
+          await task.promise;
+        } catch (err) {
+          // 取消引发的 rejection 不是错误（我们自己 cancel 的）。
+          const name = (err as { name?: string })?.name;
+          if (!cancelled && name !== "RenderingCancelledException") {
+            throw err;
+          }
+        } finally {
+          if (renderTasksRef.current.get(view.pageNumber) === task) {
+            renderTasksRef.current.delete(view.pageNumber);
+          }
+        }
         if (cancelled) return;
       }
-      readyRef.current();
+      if (!cancelled) readyRef.current();
     })();
     return () => {
       cancelled = true;
     };
   }, [pdf, pages, scale]);
+
+  // 卸载或换文档时，把未完成的渲染任务取消掉。
+  useEffect(() => {
+    const tasks = renderTasksRef.current;
+    return () => {
+      for (const task of tasks.values()) task.cancel();
+      tasks.clear();
+    };
+  }, [pdf]);
 
   // 选中块时滚到对应页。
   useEffect(() => {
