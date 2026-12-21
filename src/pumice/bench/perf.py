@@ -43,6 +43,7 @@ class PerfSample:
     max_ms: float = 0.0
     pages_per_second: float = 0.0
     failures: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -91,6 +92,7 @@ def measure_sample(sample: Sample, repeats: int) -> PerfSample:
         if index == 0:
             metric.cold_ms = round(elapsed_ms, 3)
             metric.pages = _page_count(outcome.result)
+            metric.warnings = sorted(_collect_warnings(outcome))
         if not outcome.result.content:
             metric.failures.append(f"第 {index + 1} 轮产出空内容")
     if not durations:
@@ -103,6 +105,23 @@ def measure_sample(sample: Sample, repeats: int) -> PerfSample:
     if metric.pages > 0 and metric.p50_ms > 0:
         metric.pages_per_second = round(metric.pages / (metric.p50_ms / 1000), 2)
     return metric
+
+
+def _collect_warnings(outcome: Any) -> list[str]:
+    """收一份样本首轮的解析告警。
+
+    基准必须报出告警，否则「只处理了 25% 数据」的截断会被一个漂亮的耗时
+    数字盖住 —— 数字好看但结论是假的。告警是口径的一部分，不是附注。
+    """
+    result = getattr(outcome, "result", None)
+    diagnostics = getattr(result, "diagnostics", None)
+    if diagnostics is None:
+        return []
+    warnings = [str(item) for item in getattr(diagnostics, "warnings", []) or []]
+    if getattr(diagnostics, "truncated", False):
+        reasons = [str(item) for item in getattr(diagnostics, "truncate_reasons", []) or []]
+        warnings.extend(f"truncated:{reason}" for reason in reasons)
+    return warnings
 
 
 def _page_count(result: Any) -> int:
@@ -179,4 +198,11 @@ def check_gate(
             )
         if metric.failures:
             failures.append(f"{metric.name}：{'; '.join(metric.failures)}")
+        # 截断类告警会让耗时数字失去意义（只处理了一部分数据），阈值里
+        # 可以指定哪些告警必须视为失败。
+        blocked = rule.get("fail_on_warnings") or []
+        if blocked:
+            hits = [w for w in metric.warnings if any(key in w for key in blocked)]
+            if hits:
+                failures.append(f"{metric.name}：解析告警 {'; '.join(hits)}")
     return not failures, failures

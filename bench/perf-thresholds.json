@@ -16,7 +16,12 @@
     },
     "perf_xlsx_100kx20": {
       "p95_ms": 30000,
-      "_ref": "NFR-PERF-4：XLSX（10 万行 × 20 列）P95 < 30 s"
+      "fail_on_warnings": ["xlsx_table_truncated_shape"],
+      "_ref": "NFR-PERF-4：XLSX（10 万行 × 20 列）P95 < 30 s。注意：表格 HTML 的单元格预算（MAX_HTML_CELLS=50 万）意味着 10 万行 × 20 列只输出前 2.5 万行，并带 xlsx_table_truncated_shape 告警 —— 告警会让门禁失败，因为「只处理了 25% 数据」的耗时不能算达标。要放开就把 fail_on_warnings 清空并自行解读。"
+    },
+    "perf_scan_10p": {
+      "p95_ms": 20000,
+      "_ref": "NFR-PERF-2：扫描件 PDF（10 页，CPU OCR）P95 < 20 s。门槛按热态标定：首轮含 tesseract 语言包与 tessdata 的冷加载，比热态高约 1 倍，冷态单独由 cold_ms 报出。"
     }
   }
 }

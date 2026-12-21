@@ -63,6 +63,7 @@
     "python-calamine": "MIT",
     "python-docx": "MIT",
     "python-pptx": "MIT",
+    "reportlab": "BSD-3-Clause",
     "XlsxWriter": "BSD-2-Clause",
     "attrs": "MIT",
     "httpcore": "BSD-3-Clause",

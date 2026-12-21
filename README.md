@@ -181,6 +181,48 @@ PUMICE_MINERU_URL=http://mineru:8015/file_parse \
   PYTHONPATH=src python -m pumice.bench.cli mineru
 ```
 
+### 在客户环境里跑台架
+
+台架代码随 wheel 发布（`pumice.bench`），**不需要装开发依赖**，可直接在
+交付镜像里跑：
+
+```bash
+# 1. 性能：单份延迟分布（P50/P95/P99），按 NFR-PERF-1..5 的阈值判门禁
+docker exec pumice pumice-bench perf --corpus perf --repeats 5 --gate
+
+# 2. 吞吐：8 worker 并发下的页吞吐（NFR-PERF-6，目标 ≥ 50 页/s）
+docker exec pumice pumice-bench throughput --workers 8 --concurrency 16 --documents 40 --pages 10 --gate
+
+# 3. 长稳：fd 数与 RSS 是否随解析次数增长（NFR-ISO-5，阈值 5%）
+docker exec pumice pumice-bench soak --iterations 1000 --gate
+
+# 4. 畸形输入：1000 份畸形文档是否引发崩溃（NFR-ISO-1）
+docker exec pumice pumice-bench fuzz --target 1000
+
+# 5. 质量：逐格式的文本召回与表格命中
+docker exec pumice pumice-bench run --gate
+```
+
+**扫描件 OCR 基准**（NFR-PERF-2）在上面的 `perf` 命令里，样本名
+`perf_scan_10p`。它需要 OCR 栈：
+
+- 默认镜像装了 `tesseract-ocr` + `chi_sim`/`eng` 语言包
+- **还需要 `poppler-utils`**（扫描件 PDF 要先 `pdftoppm` 栅格化）。默认镜像
+  不含 poppler（GPL-2.0-only，不进默认栈），要用例外组件镜像：
+
+```bash
+docker build --target render -t pumice:render .
+docker run -d --name pumice-render -p 8000:8000 pumice:render
+docker exec pumice-render pumice-bench perf --corpus perf --repeats 5 --gate
+```
+
+MinerU 路径的指标也应在客户环境测（GPU、模型版本、并发都是环境相关的）：
+
+```bash
+docker exec -e PUMICE_MINERU_URL=http://mineru:8015/file_parse \
+  pumice pumice-bench mineru
+```
+
 ---
 
 ## 架构决策记录

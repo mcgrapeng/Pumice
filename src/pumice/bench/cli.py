@@ -90,6 +90,8 @@ def _cmd_perf(args: argparse.Namespace) -> int:
             )
             for failure in sample.failures:
                 print(f"    - {failure}")
+            for warning in sample.warnings:
+                print(f"    ! {warning}")
         print(f"总耗时 {report.total_duration_s:.1f} s")
 
     if not args.gate:

@@ -67,6 +67,11 @@ PERF_DOCX_PAGES = 50
 PERF_PPTX_SLIDES = 100
 PERF_XLSX_ROWS = 100_000
 PERF_XLSX_COLS = 20
+# 扫描件 PDF：NFR-PERF-2 的口径是 10 页、CPU OCR、P95 < 20s
+PERF_SCAN_PAGES = 10
+# 栅格化分辨率。OCR 的耗时几乎线性于像素量，150 DPI 是常规扫描档
+# （300 DPI 的像素量是 4 倍，会把基准拉长到不可用于日常回归）。
+PERF_SCAN_DPI = 150
 
 
 def build_perf_samples() -> list[Sample]:
@@ -78,6 +83,7 @@ def build_perf_samples() -> list[Sample]:
     """
     samples: list[Sample] = []
     samples.extend(_perf_pdf_sample())
+    samples.extend(_perf_scan_sample())
     samples.extend(_perf_docx_sample())
     samples.extend(_perf_pptx_sample())
     samples.extend(_perf_xlsx_sample())
@@ -111,6 +117,81 @@ def _perf_pdf_sample() -> list[Sample]:
             {"min_pages": PERF_PDF_PAGES},
         )
     ]
+
+
+def _perf_scan_sample() -> list[Sample]:
+    """10 页扫描件 PDF（NFR-PERF-2）。
+
+    真正的扫描件：页面是位图，没有文本层 —— PDF 快速路径（pdf-inspector）
+    取不到文字，必须升档到 OCR 档。基准测的就是这条 CPU OCR 路径。
+
+    生成方式：先用 Pillow 画出页面文字再存成图片，逐页嵌进 PDF。图片
+    用 JPEG 压缩，贴近真实扫描件（PNG 无损会让文件大得不真实）。
+    """
+    from PIL import Image, ImageDraw
+
+    scale = PERF_SCAN_DPI / 72
+    width = int(595 * scale)
+    height = int(841 * scale)
+    font = _load_scan_font(int(28 * scale))
+    small = _load_scan_font(int(18 * scale))
+    images: list[bytes] = []
+    for page in range(PERF_SCAN_PAGES):
+        image = Image.new("RGB", (width, height), "white")
+        draw = ImageDraw.Draw(image)
+        draw.text((int(60 * scale), int(70 * scale)), f"PERF-SCAN page {page + 1}", font=font, fill="black")
+        for line in range(40):
+            draw.text(
+                (int(60 * scale), int(120 * scale + line * 26 * scale)),
+                f"page {page + 1} line {line} scanned body text",
+                font=small,
+                fill="black",
+            )
+        buffer = BytesIO()
+        image.save(buffer, format="JPEG", quality=70)
+        images.append(buffer.getvalue())
+
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+
+    output = BytesIO()
+    pdf = canvas.Canvas(output, pagesize=(595, 841))
+    for image_bytes in images:
+        pdf.drawImage(ImageReader(BytesIO(image_bytes)), 0, 0, width=595, height=841)
+        pdf.showPage()
+    pdf.save()
+    return [
+        Sample(
+            "perf_scan_10p",
+            "pdf",
+            output.getvalue(),
+            {"min_pages": PERF_SCAN_PAGES, "ocr_required": True},
+        )
+    ]
+
+
+def _load_scan_font(size: int) -> Any:
+    """取一个能画中文的 TrueType 字体；找不到就退到 Pillow 默认位图字体。
+
+    退到默认字体是刻意的：默认位图字体画不出中文，但样本仍然是真扫描件
+    （页面依然只有像素没有文本层），OCR 路径照样会被触发 —— 测的仍然是
+    「无文本层 PDF 走 CPU OCR」这条链路，不是「中文识别率」。
+    """
+    from PIL import ImageFont
+
+    candidates = (
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    )
+    for path in candidates:
+        if Path(path).is_file():
+            try:
+                return ImageFont.truetype(path, size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
 
 
 def _perf_docx_sample() -> list[Sample]:
