@@ -38,6 +38,10 @@ jobs:
           test -d src/pumice/ui/dist/assets
       - name: 校验产物无外网引用
         run: python3 frontend/scripts/check-external-refs.py src/pumice/ui/dist
+      # 许可登记必须与产物一致：运行时依赖（实际进产物的包）都要登记进
+      # 白名单的 npm: 前缀，否则就是没履行许可义务。
+      - name: 校验许可登记与产物一致
+        run: python3 frontend/scripts/collect-runtime-licenses.py --check
       - name: 校验产物大小
         run: |
           # 前端产物进 wheel，体积要可控（ADR-014 预算：gzip 后 1 MB 内）。

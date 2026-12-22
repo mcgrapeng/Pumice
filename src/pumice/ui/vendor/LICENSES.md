@@ -11,21 +11,13 @@ Vite / rolldown / Tailwind 只在开发机与 CI 编译阶段存在，编译完�
 
 因此本清单只登记**实际进产物的运行时依赖**。
 
-## 运行时依赖（26 个）
+## 运行时依赖（41 个）
 
 | 包 | 版本 | 许可 |
 | --- | --- | --- |
-| react | 19.3.1 | MIT |
-| react-dom | 19.3.1 | MIT |
-| scheduler | 0.28.0 | MIT |
-| motion | 15.0.3 | MIT |
-| echarts | 6.1.0 | Apache-2.0 |
-| zrender | 6.1.0 | BSD-3-Clause |
-| cmdk | 1.1.1 | MIT |
-| lucide-react | 1.94.0 | ISC |
-| pdfjs-dist | 6.5.438 | Apache-2.0 |
 | @base-ui/react | 1.10.0 | MIT |
 | @base-ui/utils | 0.6.0 | MIT |
+| @floating-ui/utils | 0.2.13 | MIT |
 | @radix-ui/react-compose-refs | 1.1.7 | MIT |
 | @radix-ui/react-context | 1.3.2 | MIT |
 | @radix-ui/react-dialog | 1.3.6 | MIT |
@@ -41,9 +33,35 @@ Vite / rolldown / Tailwind 只在开发机与 CI 编译阶段存在，编译完�
 | @radix-ui/react-use-controllable-state | 1.3.4 | MIT |
 | @radix-ui/react-use-effect-event | 0.0.7 | MIT |
 | @radix-ui/react-use-layout-effect | 1.1.6 | MIT |
+| @radix-ui/utils | 0.0.6 | MIT |
+| @tanstack/query-core | 5.108.9 | MIT |
+| @tanstack/react-query | 5.108.9 | MIT |
+| clsx | 2.1.1 | MIT |
+| cmdk | 1.1.1 | MIT |
+| echarts | 6.1.0 | Apache-2.0 |
+| framer-motion | 15.0.3 | MIT |
+| get-nonce | 1.0.1 | MIT |
+| lucide-react | 1.94.0 | ISC |
+| motion-dom | 15.0.3 | MIT |
+| motion-utils | 15.0.0 | MIT |
+| pdfjs-dist | 6.5.438 | Apache-2.0 |
+| react | 19.3.1 | MIT |
+| react-dom | 19.3.1 | MIT |
+| react-remove-scroll | 2.7.2 | MIT |
+| react-remove-scroll-bar | 2.3.9 | MIT |
+| react-style-singleton | 2.2.3 | MIT |
+| scheduler | 0.28.0 | MIT |
+| tailwind-merge | 3.7.3 | MIT |
+| tslib | 2.3.0 | 0BSD |
+| use-callback-ref | 1.3.3 | MIT |
+| use-sidecar | 1.1.3 | MIT |
+| zrender | 6.1.0 | BSD-3-Clause |
 
-事实源：`frontend/runtime-licenses.json`（由脚本按产物 bundle 实际包含的包
-生成）与 `config/license-whitelist.json` 的 `npm:` 前缀条目。
+事实源：`frontend/runtime-licenses.json` 与 `config/license-whitelist.json`
+的 `npm:` 前缀条目。两者由 `frontend/scripts/collect-runtime-licenses.py`
+从构建产物的 sourcemap 推导——sourcemap 的 sources 列出产物里每一个模块的
+原始路径，这是「产物实际包含哪些包」的权威事实。脚本不手工维护清单，
+避免新增依赖或 tree-shaking 变化后登记漂移。
 
 ## 义务
 

@@ -581,7 +581,7 @@ Dockerfile 建 `pumice` 系统用户（uid 10001），`USER pumice:pumice`，数
 
 - 构建产物在 `frontend/` → `src/pumice/ui/dist/`，**入库**；镜像构建只 `COPY`，不编译。
 - `pyproject.toml` 的 `package-data` 加 `"pumice.ui.dist" = ["*.html", "assets/*"]`。
-- 许可：运行时依赖以 `npm:` 前缀登记进 `config/license-whitelist.json`（26 条，按实际进产物的包计算）；构建期依赖（vite/rolldown/tailwind）不进 wheel、不需登记。`src/pumice/ui/vendor/LICENSES.md` 记录完整清单。
+- 许可：运行时依赖以 `npm:` 前缀登记进 `config/license-whitelist.json`（41 条，按**实际进产物的包**计算）；构建期依赖（vite/rolldown/tailwind）不进 wheel、不需登记。清单由 `frontend/scripts/collect-runtime-licenses.py` 从构建产物的 sourcemap 推导（不手工维护，避免漂移），CI 用 `--check` 把「产物里的包都在白名单里」变成门禁。`src/pumice/ui/vendor/LICENSES.md` 记录完整清单。
 - 明确排除：GSAP（非 OSI）、React Bits / Animate UI / Canvas UI（Commons Clause）、Aceternity（非开源）。
 - **回退路径保留**：构建产物缺失时自动退回手写单文件 `index.html` + `vendor/pdf.js`。
 
