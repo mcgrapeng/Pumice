@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { Layers, ListTree, Sparkles } from "lucide-react";
-import type { ContentBlock, ParseResult } from "@/api";
+import { Gauge, Layers, ListTree, Sparkles } from "lucide-react";
+import type { ContentBlock, JobProgress, ParseResult } from "@/api";
 import { GroupEntrance, Panel } from "./primitives";
 import { TabsContent, TabsIndicator, TabsList, TabsRoot, TabsTrigger } from "./ui/tabs";
 import { QualitySpectrum } from "./QualitySpectrum";
@@ -8,13 +8,15 @@ import { StructureOverview } from "./StructureOverview";
 import { BlockList } from "./BlockList";
 import { BLOCK_COLORS, cn, formatGrade, GRADE_COLORS } from "@/lib/utils";
 import { Ticker } from "./Ticker";
+import { ProcessPanel } from "./ProcessPanel";
 
-type Tab = "spectrum" | "structure" | "blocks";
+type Tab = "spectrum" | "structure" | "blocks" | "process";
 
 const TABS: { id: Tab; label: string; icon: typeof Sparkles }[] = [
   { id: "spectrum", label: "质量光谱", icon: Sparkles },
   { id: "structure", label: "结构总览", icon: Layers },
   { id: "blocks", label: "块列表", icon: ListTree },
+  { id: "process", label: "解析过程", icon: Gauge },
 ];
 
 /** 块类型过滤。空集 = 不筛。 */
@@ -24,6 +26,7 @@ const ALL_ON: BlockFilter = { text: true, table: true, image: true };
 
 export function InspectorPanel({
   result,
+  progress,
   selectedIndex,
   hoveredIndex,
   filter,
@@ -32,6 +35,8 @@ export function InspectorPanel({
   onHover,
 }: {
   result: ParseResult | null;
+  /** 进度/耗时遥测（来自 SSE 事件或 /timings），与解析结果分开。 */
+  progress?: JobProgress | null;
   selectedIndex: number | null;
   hoveredIndex: number | null;
   filter: BlockFilter;
@@ -102,6 +107,7 @@ export function InspectorPanel({
               ["质量光谱", "逐页的结构健康度——乱码率与四档等级"],
               ["结构总览", "文档的章节骨架，一眼看出层级对不对"],
               ["块列表", "逐块的内容，点一下左侧原文就跳过去"],
+              ["解析过程", "分阶段耗时与降级链——慢在哪一段一眼可见"],
             ].map(([title, desc]) => (
               <li key={title} className="flex gap-2.5">
                 <i className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-primary)]" />
@@ -214,6 +220,11 @@ export function InspectorPanel({
               onSelect={onSelect}
               onHover={onHover}
             />
+          </GroupEntrance>
+        </TabsContent>
+        <TabsContent value="process" className="outline-none">
+          <GroupEntrance>
+            <ProcessPanel progress={progress ?? null} />
           </GroupEntrance>
         </TabsContent>
       </div>

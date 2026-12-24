@@ -4,6 +4,7 @@ import {
   fetchJob,
   fetchResult,
   uploadDocument,
+  type JobProgress,
   type ParseResult,
 } from "@/api";
 import { subscribeToJob } from "@/sse";
@@ -46,6 +47,8 @@ export interface UiState {
   hoveredIndex: number | null;
   /** 已渲染的页面视口（pdf.js 加载后填充）。 */
   viewportReady: boolean;
+  /** 进度/耗时快照：SSE 事件与轮询端点共用同一份字段（ADR-011）。 */
+  progress: JobProgress | null;
 }
 
 export function App() {
@@ -57,6 +60,7 @@ export function App() {
     selectedIndex: null,
     hoveredIndex: null,
     viewportReady: false,
+    progress: null,
   });
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sourceVisible, setSourceVisible] = useState(true);
@@ -86,6 +90,7 @@ export function App() {
           ...s,
           status: "succeeded",
           result: full.result ?? job.result ?? null,
+          progress: full.progress ?? job.progress ?? null,
         }));
         return;
       }
@@ -102,7 +107,11 @@ export function App() {
       subscribeToJob({
         jobId: trimmed,
         onEvent: (evt) => {
-          setState((s) => ({ ...s, status: mapJobStatus(evt.status) }));
+          setState((s) => ({
+            ...s,
+            status: mapJobStatus(evt.status),
+            progress: evt.progress ?? s.progress,
+          }));
         },
         onTerminal: async () => {
           try {
@@ -111,6 +120,7 @@ export function App() {
               ...s,
               status: "succeeded",
               result: full.result ?? null,
+              progress: full.progress ?? s.progress,
             }));
           } catch (err) {
             setState((s) => ({
@@ -150,6 +160,7 @@ export function App() {
             status: "succeeded",
             result: full.result ?? job.result ?? null,
             selectedIndex: null,
+            progress: full.progress ?? job.progress ?? null,
           }));
           return;
         }
@@ -167,6 +178,7 @@ export function App() {
                 ...s,
                 status: "succeeded",
                 result: full.result ?? null,
+                progress: full.progress ?? s.progress,
               }));
             } catch (err) {
               setState((s) => ({
@@ -299,6 +311,7 @@ export function App() {
 
         <InspectorPanel
           result={state.result}
+          progress={state.progress}
           selectedIndex={state.selectedIndex}
           hoveredIndex={state.hoveredIndex}
           filter={filter}

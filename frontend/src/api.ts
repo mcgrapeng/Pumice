@@ -62,11 +62,51 @@ export interface JobStatus {
   status: "notStarted" | "running" | "succeeded" | "failed" | "canceled";
   result?: ParseResult;
   error?: { code?: string; message?: string };
+  /** 进度/耗时快照（ADR-012 元数据，不进结果体）。 */
+  progress?: JobProgress;
+}
+
+/** 分阶段耗时（read / parse / persist）。 */
+export interface JobStage {
+  name: string;
+  state?: string;
+  durationMs?: number;
+  pagesDone?: number | null;
+  pagesTotal?: number | null;
+}
+
+/** 逐页遥测（哪个引擎算的、用了多久）。 */
+export interface JobPage {
+  page?: number;
+  engine?: string;
+  durationMs?: number;
+  [key: string]: unknown;
+}
+
+/** 降级链的每一档尝试记录。 */
+export interface JobTier {
+  plugin?: string;
+  outcome?: string;
+  durationMs?: number;
+  [key: string]: unknown;
+}
+
+/** 进度/耗时快照。全部字段可选：缺数据时看 `fallback`，不猜 0。 */
+export interface JobProgress {
+  stages?: JobStage[];
+  pages?: JobPage[];
+  tiers?: JobTier[];
+  metrics?: Record<string, unknown>;
+  fallback?: boolean;
 }
 
 export interface JobEvent {
   seq: number;
   status: JobStatus["status"];
+  /** 同一事件体的可选字段：老客户端只读 seq/status 不受影响。 */
+  progress?: JobProgress;
+  result?: ParseResult;
+  error?: { code?: string; message?: string };
 }
 
 export interface JobSummary {

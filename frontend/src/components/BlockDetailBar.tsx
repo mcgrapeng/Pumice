@@ -1,11 +1,15 @@
 import { motion } from "motion/react";
 import type { ContentBlock } from "@/api";
 import { BLOCK_COLORS, stripHtml } from "@/lib/utils";
+import { BlockTable } from "./BlockTable";
 
 /**
  * 底栏：选中块的详情。
  *
  * 悬停展开。用 height:auto 的方式靠 clip-path 裁切，不动 height（触发重排）。
+ *
+ * 表格块直接渲染真表格（而不是 stripHtml 成一行字）：行列合并丢了就没有
+ * 「表」了，客户没法判断解析出来的结构对不对。
  */
 export function BlockDetailBar({
   block,
@@ -15,6 +19,7 @@ export function BlockDetailBar({
   index: number | null;
 }) {
   const open = block !== undefined && index !== null;
+  const isTable = block?.type === "table" && !!block.html;
   const text = block
     ? block.type === "table"
       ? stripHtml(block.html || "")
@@ -25,7 +30,7 @@ export function BlockDetailBar({
     <motion.footer
       className="glass-raised z-10 shrink-0 overflow-hidden border-t"
       initial={false}
-      animate={{ height: open ? 108 : 0, opacity: open ? 1 : 0 }}
+      animate={{ height: open ? (isTable ? 200 : 108) : 0, opacity: open ? 1 : 0 }}
       transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
     >
       {block && (
@@ -48,9 +53,16 @@ export function BlockDetailBar({
                 </span>
               )}
             </div>
-            <p className="mt-1 line-clamp-3 text-[12px] leading-relaxed text-[var(--color-fg-muted)]">
-              {text}
-            </p>
+            {isTable ? (
+              <BlockTable
+                html={block.html || ""}
+                className="mt-1 max-h-[130px] text-[12px]"
+              />
+            ) : (
+              <p className="mt-1 line-clamp-3 text-[12px] leading-relaxed text-[var(--color-fg-muted)]">
+                {text}
+              </p>
+            )}
           </div>
           <span className="shrink-0 rounded border border-[var(--color-border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--color-fg-subtle)]">
             j / k 切换 · Esc 取消

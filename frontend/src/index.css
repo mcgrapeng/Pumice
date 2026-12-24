@@ -353,3 +353,104 @@
     display: none !important;
   }
 }
+
+/*
+ * pdf.js 文字层 —— 让 canvas 上的字可选中/可复制/可搜索。
+ *
+ * 结构照 pdf.js 的 web/pdf_viewer.css 裁到我们用到的那部分：文字层是叠在
+ * canvas 上的绝对定位容器，里面的 span 排到 viewport 坐标上、颜色透明
+ * （看见的是 canvas 画的字，读的是 DOM 里的真文本）。坐标换算依赖
+ * `--total-scale-factor`（由 JS 按当前 scale 设到容器上）。
+ */
+.textLayer {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-align: initial;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  z-index: 1;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+
+.textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  user-select: text;
+}
+
+.textLayer > :not(.markedContent),
+.textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.textLayer .markedContent {
+  display: contents;
+}
+
+.textLayer span[role="img"] {
+  user-select: none;
+  cursor: default;
+}
+
+.textLayer ::selection {
+  background: color-mix(in srgb, var(--color-primary) 30%, transparent);
+  color: transparent;
+}
+
+.textLayer br::selection {
+  background: transparent;
+}
+
+.textLayer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+}
+
+/*
+ * 表格块的宿主容器（BlockTable）。
+ * 解析器产出的 HTML 只有 table/tr/td/th，没有 class，得在这里给样式：
+ * 没样式的表格是一堆叠在一起的裸文字，看不出行列。
+ */
+.table-host table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.table-host th,
+.table-host td {
+  border: 1px solid var(--color-border);
+  padding: 2px 6px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.table-host th {
+  background: color-mix(in oklch, var(--color-surface-raised) 70%, transparent);
+  font-weight: 600;
+  color: var(--color-fg);
+}
+
+.table-host td {
+  color: var(--color-fg-muted);
+}

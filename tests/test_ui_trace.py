@@ -153,3 +153,50 @@ def test_no_external_resource_urls(bundle: str):
     )
     for host in re.findall(r"https?://([a-zA-Z0-9.-]+)", bundle):
         assert any(host.endswith(h) for h in allowed), f"产物里有外网引用：{host}"
+
+
+def test_text_layer_is_wired_into_the_viewport():
+    """文字层必须接进原文视图：canvas 上的字本身选不了、搜不到。"""
+    viewport = (REPO / "frontend" / "src" / "components" / "DocumentViewport.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert "pdfjsLib.TextLayer" in viewport, "没有创建 pdf.js 的 TextLayer"
+    assert 'className="textLayer"' in viewport, "页面上没有挂文字层容器"
+    assert "--total-scale-factor" in viewport, "文字层没设缩放因子，坐标会错位"
+
+
+def test_text_layer_css_exists():
+    """文字层样式必须在：没有它就只是叠了一堆可见的重复文字。"""
+    css = (REPO / "frontend" / "src" / "index.css").read_text(encoding="utf-8")
+    assert ".textLayer" in css, "index.css 里没有文字层样式"
+    assert ".textLayer :is(span, br)" in css, "文字层的 span 没设透明/定位"
+
+
+def test_table_blocks_render_real_html():
+    """表格块要渲染真表格，不能 stripHtml 成一行字（行列合并会全丢）。"""
+    table = (REPO / "frontend" / "src" / "components" / "BlockTable.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert "dangerouslySetInnerHTML" in table, "表格块没有渲染 HTML"
+    bar = (REPO / "frontend" / "src" / "components" / "BlockDetailBar.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert "BlockTable" in bar, "底栏没有用真表格渲染"
+
+
+def test_text_formats_have_a_source_view():
+    """markdown/txt 没有页面，得给源码视图——否则左侧永远是「原文不可用」。"""
+    viewport = (REPO / "frontend" / "src" / "components" / "DocumentViewport.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert "SourceTextView" in viewport, "没有 markdown/txt 的源码视图"
+    assert "payload.blob.text()" in viewport, "没有把文本类原文读出来"
+
+
+def test_process_panel_consumes_progress_telemetry():
+    """耗时遥测要真的用在界面上，不能只躺在 DB 里。"""
+    panel = (REPO / "frontend" / "src" / "components" / "ProcessPanel.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert "stages" in panel and "tiers" in panel, "解析过程面板没有消费 stages/tiers"
+    assert "fallback" in panel, "面板没标近似值标记"
