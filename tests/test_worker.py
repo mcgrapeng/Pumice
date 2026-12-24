@@ -25,6 +25,21 @@ class _StubKernel(Kernel):
         self.events = events
         self.skips: list[tuple[str, ...]] = []
 
+    def parse_with_meta(  # type: ignore[override]
+        self,
+        format_id: str,
+        plugin: str,
+        file_path: str | Path,
+        options: dict[str, object] | None = None,
+        skip_engines: tuple[str, ...] = (),
+    ) -> tuple[ParsedFile, list[dict[str, str]], dict[str, object]]:
+        self.skips.append(tuple(skip_engines))
+        result = ParsedFile(
+            schema_version=SCHEMA_VERSION,
+            content=[TextBlock(page_number=0, text="内容")],
+        )
+        return result, list(self.events), {}
+
     def parse(  # type: ignore[override]
         self,
         format_id: str,
@@ -33,12 +48,10 @@ class _StubKernel(Kernel):
         options: dict[str, object] | None = None,
         skip_engines: tuple[str, ...] = (),
     ) -> tuple[ParsedFile, list[dict[str, str]]]:
-        self.skips.append(tuple(skip_engines))
-        result = ParsedFile(
-            schema_version=SCHEMA_VERSION,
-            content=[TextBlock(page_number=0, text="内容")],
+        result, events, _ = self.parse_with_meta(
+            format_id, plugin, file_path, options=options, skip_engines=skip_engines
         )
-        return result, list(self.events)
+        return result, events
 
 
 def _task(tmp_path: Path, task_id: str) -> Task:

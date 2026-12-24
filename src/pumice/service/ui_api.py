@@ -213,6 +213,26 @@ async def get_job(job_id: str, request: Request) -> JobResponse:
     return JobResponse.model_validate(job_body(task))
 
 
+@router.get("/jobs/{job_id}/timings")
+async def get_timings(job_id: str, request: Request) -> dict[str, object]:
+    """耗时与降级遥测——与 `/v1/jobs/{id}/timings` 同形（两处同构）。"""
+    runtime = _runtime(request)
+    identity = _identity(request, runtime)
+    task = owned_task(runtime, identity, job_id)
+    return {
+        "jobId": task.task_id,
+        "status": task.status,
+        "progress": task.progress
+        or {
+            "stages": [],
+            "pages": [],
+            "tiers": [],
+            "metrics": {},
+            "fallback": True,
+        },
+    }
+
+
 @router.get("/jobs/{job_id}/result")
 async def get_result(job_id: str, request: Request) -> JobResponse:
     runtime = _runtime(request)

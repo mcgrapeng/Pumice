@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -31,6 +32,9 @@ class RouteOutcome:
     result: ParsedFile
     events: list[dict[str, str]] = field(default_factory=list)
     error: ParseError | None = None
+    #: 路由遥测（research/15 §3.4）：`tiers` / `pages` / `metrics`。
+    #: 不进 `ParsedFile`——写进结果体会破坏 NFR-OFF-3 的可复现性口径。
+    telemetry: dict[str, Any] = field(default_factory=dict)
 
 
 def route(
@@ -53,6 +57,12 @@ def route(
     fallback: dict[int, PageResult] = {}
     escalated: set[int] = set()
     fallback_used: set[int] = set()
+    page_tier: dict[int, int] = {}
+    page_reason: dict[int, str] = {}
+    tier_stats: list[dict[str, Any]] = []
+    dropped_duplicate = 0
+    dropped_by_converter = 0
+    blocks_fallback = 0
     extra_meta: dict[str, Any] = {}
     known_pages: int | None = None
     current = data
@@ -75,6 +85,9 @@ def route(
             if converted is None:
                 continue
             current, current_format = converted
+            # 转换器重置页命名空间：已填页的块不再进最终产物，但要计入遥测的
+            # 守恒式（research/15 §3.4）——否则 `_RENDER` 路径永远对不上账。
+            dropped_by_converter += sum(len(item.blocks) for item in filled.values())
             filled.clear()
             page_plugin.clear()
             fallback.clear()
@@ -119,9 +132,24 @@ def route(
             ctx = EngineContext(
                 format=current_format, options=options or {}, pages=gap
             )
+            tier_started = time.monotonic()
+            tier_pages_requested = len(gap) if gap is not None else None
             try:
                 results = plugin.handler(current, ctx)
             except ParseError as exc:
+                tier_stats.append(
+                    {
+                        "tier": tier_index,
+                        "engine": plugin_name,
+                        "outcome": _outcome_of(exc),
+                        "pagesRequested": tier_pages_requested,
+                        "pagesFilled": 0,
+                        "pagesEscalated": 0,
+                        "blocksProduced": 0,
+                        "blocksKept": 0,
+                        "durationMs": round((time.monotonic() - tier_started) * 1000, 1),
+                    }
+                )
                 events.append(_event(plugin_name, _outcome_of(exc)))
                 logger.warning(
                     "router.plugin_failed",
@@ -145,8 +173,25 @@ def route(
                 first_error = first_error or ParseError(
                     "plugin_error", f"{type(exc).__name__}: {exc}"
                 )
+                tier_stats.append(
+                    {
+                        "tier": tier_index,
+                        "engine": plugin_name,
+                        "outcome": "failed",
+                        "pagesRequested": tier_pages_requested,
+                        "pagesFilled": 0,
+                        "pagesEscalated": 0,
+                        "blocksProduced": 0,
+                        "blocksKept": 0,
+                        "durationMs": round((time.monotonic() - tier_started) * 1000, 1),
+                    }
+                )
                 continue
             events.append(_event(plugin_name, "ok"))
+            tier_blocks_produced = 0
+            tier_blocks_kept = 0
+            tier_pages_filled = 0
+            tier_pages_escalated = 0
             for result in results:
                 if known_pages is None:
                     known_pages = result.page_number + 1
@@ -155,21 +200,43 @@ def route(
                 warnings.extend(result.warnings)
                 _merge_extra(extra_meta, result.extra)
                 produced[plugin_name] = produced.get(plugin_name, 0) + len(result.blocks)
+                tier_blocks_produced += len(result.blocks)
                 if result.page_number in blocked or result.page_number in filled:
+                    dropped_duplicate += len(result.blocks)
                     continue
                 if not result.blocks:
                     if result.escalate:
                         blocked.add(result.page_number)
                         escalated.add(result.page_number)
+                        page_tier[result.page_number] = tier_index
+                        page_reason[result.page_number] = "page_escalated"
+                        tier_pages_escalated += 1
                         if result.fallback_blocks:
                             fallback[result.page_number] = result
                     continue
                 filled[result.page_number] = result
                 escalated.discard(result.page_number)
                 page_plugin[result.page_number] = plugin_name
+                page_tier[result.page_number] = tier_index
+                page_reason[result.page_number] = "ok"
+                tier_pages_filled += 1
+                tier_blocks_kept += len(result.blocks)
                 if tier_index > 0 and degraded_to is None:
                     degraded_to = plugin_name
                     degraded_reason = "render_ocr" if rendered else "page_escalated"
+            tier_stats.append(
+                {
+                    "tier": tier_index,
+                    "engine": plugin_name,
+                    "outcome": "ok",
+                    "pagesRequested": tier_pages_requested,
+                    "pagesFilled": tier_pages_filled,
+                    "pagesEscalated": tier_pages_escalated,
+                    "blocksProduced": tier_blocks_produced,
+                    "blocksKept": tier_blocks_kept,
+                    "durationMs": round((time.monotonic() - tier_started) * 1000, 1),
+                }
+            )
 
     for page, result in sorted(fallback.items()):
         if page in filled or not result.fallback_blocks:
@@ -181,6 +248,8 @@ def route(
         )
         page_plugin[page] = result.engine_id or "fallback"
         fallback_used.add(page)
+        blocks_fallback += len(result.fallback_blocks)
+        page_reason[page] = "ocr_fallback_text"
         warnings.append(f"ocr_fallback_text:{page}")
 
     blocks = []
@@ -221,7 +290,101 @@ def route(
     )
     # 全档位都没产出内容：把第一个引擎错误带出去，事件不丢（宿主要喂熔断）
     error = first_error if not blocks else None
-    return RouteOutcome(result=result, events=events, error=error)
+    telemetry = _telemetry(
+        known_pages=known_pages,
+        filled=filled,
+        page_plugin=page_plugin,
+        page_tier=page_tier,
+        page_reason=page_reason,
+        escalated=escalated,
+        unfilled=unfilled,
+        fallback_used=fallback_used,
+        tier_stats=tier_stats,
+        produced=produced,
+        dropped_duplicate=dropped_duplicate,
+        dropped_by_converter=dropped_by_converter,
+        blocks_fallback=blocks_fallback,
+        blocks_final=len(blocks),
+        rendered=rendered,
+    )
+    return RouteOutcome(result=result, events=events, error=error, telemetry=telemetry)
+
+
+def _telemetry(
+    *,
+    known_pages: int | None,
+    filled: Mapping[int, PageResult],
+    page_plugin: Mapping[int, str],
+    page_tier: Mapping[int, int],
+    page_reason: Mapping[int, str],
+    escalated: set[int],
+    unfilled: set[int],
+    fallback_used: set[int],
+    tier_stats: list[dict[str, Any]],
+    produced: Mapping[str, int],
+    dropped_duplicate: int,
+    dropped_by_converter: int,
+    blocks_fallback: int,
+    blocks_final: int,
+    rendered: bool,
+) -> dict[str, Any]:
+    """组装路由遥测（research/15 §3.4）。不回写 `ParsedFile`。"""
+    pages: list[dict[str, Any]] = []
+    for page in sorted(filled):
+        blocks = filled[page].blocks
+        pages.append(
+            {
+                "page": page,
+                "engine": page_plugin.get(page, ""),
+                "tier": page_tier.get(page, 0),
+                "outcome": "fallback" if page in fallback_used else "filled",
+                "reason": page_reason.get(page, "ok"),
+                "durationMs": None,
+                "counts": {
+                    "blocks": len(blocks),
+                    "chars": sum(_block_chars(block) for block in blocks),
+                    "tables": sum(1 for block in blocks if block.type == "table"),
+                },
+            }
+        )
+    for page in sorted(unfilled):
+        pages.append(
+            {
+                "page": page,
+                "engine": "",
+                "tier": page_tier.get(page, 0),
+                "outcome": "unfilled",
+                "reason": page_reason.get(page, "page_unfilled"),
+                "durationMs": None,
+                "counts": {"blocks": 0, "chars": 0, "tables": 0},
+            }
+        )
+    metrics = {
+        "pagesKnown": known_pages if known_pages is not None else len(filled),
+        "pagesFilled": len(filled),
+        "pagesEscalated": len(escalated),
+        "pagesUnfilled": len(unfilled),
+        "pagesFallback": len(fallback_used),
+        "blocksProducedTotal": sum(produced.values()),
+        "blocksDroppedDuplicatePage": dropped_duplicate,
+        "blocksDroppedByConverter": dropped_by_converter,
+        "blocksFallback": blocks_fallback,
+        "blocksFinal": blocks_final,
+        "tablesFinal": sum(
+            1 for item in filled.values() for block in item.blocks if block.type == "table"
+        ),
+        "rendered": rendered,
+    }
+    return {"tiers": tier_stats, "pages": pages, "metrics": metrics}
+
+
+def _block_chars(block: Any) -> int:
+    """块的字符数：文本块取 text；表格块取 html 长度（近似）；图文块 0。"""
+    if block.type == "text":
+        return len(block.text)
+    if block.type == "table":
+        return len(block.html)
+    return 0
 
 
 def _tiers(spec: FormatSpec, plugin_hint: str) -> tuple[Tier, ...]:

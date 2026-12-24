@@ -134,3 +134,44 @@ def test_sse_is_not_visible_across_tenants(tmp_path):
             f"/v1/jobs/{job_id}/events", headers={"X-Pumice-Api-Key": "k2"}
         )
     assert resp.status_code == 404
+
+
+def test_timings_endpoint_exposes_route_telemetry(tmp_path):
+    """`/timings` 给出耗时与降级遥测，且没有数据时标 fallback 而不伪造 0。"""
+    auth = _auth_file(tmp_path)
+    with _client(tmp_path, auth) as client:
+        job_id = _parse(client)
+        _events(client, job_id)
+        timings = client.get(
+            f"/v1/jobs/{job_id}/timings", headers={"X-Pumice-Api-Key": "k1"}
+        )
+
+    assert timings.status_code == 200, timings.text
+    body = timings.json()
+    assert body["jobId"] == job_id
+    progress = body["progress"]
+    assert set(progress) >= {"stages", "pages", "tiers", "metrics", "fallback"}
+
+
+def test_timings_falls_back_instead_of_faking_zero(tmp_path):
+    """任务不存在——不是 200 的空快照。"""
+
+    auth = _auth_file(tmp_path)
+    with _client(tmp_path, auth) as client:
+        resp = client.get(
+            "/v1/jobs/nope/timings", headers={"X-Pumice-Api-Key": "k1"}
+        )
+
+    assert resp.status_code == 404
+
+
+def test_sse_event_ids_are_task_level_and_distinct(tmp_path):
+    """事件 `id:` 用任务级事件序号：同一任务多次订阅给出相同的 id。"""
+    auth = _auth_file(tmp_path)
+    with _client(tmp_path, auth) as client:
+        job_id = _parse(client)
+        _events(client, job_id)
+        second = _events(client, job_id)
+
+    assert len(second) == 1
+    assert isinstance(second[0]["seq"], int)

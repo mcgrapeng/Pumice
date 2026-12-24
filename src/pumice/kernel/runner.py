@@ -20,6 +20,7 @@ from pumice.errors import ParseError
 from pumice.kernel.limits import GIB, MemoryWatchdog
 from pumice.kernel.protocol import ParseRequest, ParseResponse
 from pumice.kernel.workdir import TaskWorkDir
+from pumice.observability import span
 from pumice.schema import ParsedFile
 
 logger = logging.getLogger("pumice.kernel")
@@ -55,6 +56,24 @@ class Kernel:
         skip_engines: tuple[str, ...] = (),
     ) -> tuple[ParsedFile, list[dict[str, str]]]:
         """跑一次解析。返回结果与各引擎的成败事件（宿主据此喂熔断）。"""
+        result, events, _ = self.parse_with_meta(
+            format_id, plugin, file_path, options=options, skip_engines=skip_engines
+        )
+        return result, events
+
+    def parse_with_meta(
+        self,
+        format_id: str,
+        plugin: str,
+        file_path: str | Path,
+        options: dict[str, object] | None = None,
+        skip_engines: tuple[str, ...] = (),
+    ) -> tuple[ParsedFile, list[dict[str, str]], dict[str, object]]:
+        """同 `parse`，额外带回路由遥测（research/15 §3.4）。
+
+        遥测单独一个返回值而不塞进 `ParsedFile`：它能回答「花了多久、
+        降级了几页」，写进结果体会破坏 NFR-OFF-3 的可复现性口径。
+        """
         request = ParseRequest(
             plugin=plugin,
             file_path=str(file_path),
@@ -64,7 +83,15 @@ class Kernel:
             skip_engines=skip_engines,
         )
         work_dirs: list[Path] = []
-        response, _ = self.exchange(request, work_dirs)
+        with span(
+            "pumice.kernel.parse",
+            **{
+                "pumice.format": format_id,
+                "pumice.plugin": plugin,
+                "pumice.kernel.timeout_s": self.config.timeout_s,
+            },
+        ):
+            response, _ = self.exchange(request, work_dirs)
         work_dir = work_dirs[0] if work_dirs else ""
         try:
             if not response.ok:
@@ -96,7 +123,7 @@ class Kernel:
             # 不信任引擎的"成功"：零内容一律判失败（NFR-AVL-5）
             if not result.content:
                 raise _fail("empty", "解析成功但内容为空", response.engine_events)
-            return result, response.engine_events
+            return result, response.engine_events, response.route_meta
         finally:
             # NFR-ISO-4：任务目录在结果读回后回收。
             if work_dir:

@@ -34,7 +34,13 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from pumice import __version__
-from pumice.api_models import HealthResponse, JobList, JobResponse, JobSummary
+from pumice.api_models import (
+    HealthResponse,
+    JobList,
+    JobResponse,
+    JobSummary,
+    JobTimings,
+)
 from pumice.auth import Authenticator, Identity, load_authenticator
 from pumice.config import Settings
 from pumice.errors import ApiError, ParseError, public_message
@@ -43,6 +49,7 @@ from pumice.kernel.runner import Kernel, KernelConfig
 from pumice.observability import (
     auth_denied_total,
     metrics_payload,
+    span,
     task_queue_depth,
     tasks_total,
 )
@@ -190,6 +197,32 @@ async def list_jobs(request: Request, cursor: str | None = None, limit: int = 20
             for task in tasks
         ],
         nextCursor=next_cursor,
+    )
+
+
+@router.get("/v1/jobs/{job_id}/timings", response_model=JobTimings)
+async def get_job_timings(job_id: str, request: Request) -> JobTimings:
+    """耗时与降级遥测（research/15 §3.3）。
+
+    只读、与轮询同鉴权；未跑完也返回当前快照（轮询恒 200 原则）。无数据时
+    `progress.fallback` 为 true——不能伪造 0。
+    """
+    runtime = _runtime(request)
+    identity = await _authenticate(request, runtime)
+    task = _owned_task(runtime, identity, job_id)
+    return JobTimings.model_validate(
+        {
+            "jobId": task.task_id,
+            "status": task.status,
+            "progress": task.progress
+            or {
+                "stages": [],
+                "pages": [],
+                "tiers": [],
+                "metrics": {},
+                "fallback": True,
+            },
+        }
     )
 
 
@@ -347,23 +380,25 @@ async def _event_stream(
     延迟上限，且不引入 broker 这类新依赖。任务通常秒级完成，轮询间隔
     取 0.2s——比轮询端点的 0.05s 粗，避免 SSE 连接多时压 DB。
     """
-    seq = 0
-    seen_status: str | None = None
+    seen_seq = 0
     while True:
         current = runtime.queue.get(task.task_id)
         if current is None:
-            yield ServerSentEvent(
-                data={"seq": task.status_seq, "status": "canceled"},
-                event="progress",
-                id=str(task.status_seq),
-            )
+            seq = task.current_event_seq
+            if seq > last_event_id:
+                yield ServerSentEvent(
+                    data={"seq": seq, "status": "canceled"},
+                    event="progress",
+                    id=str(seq),
+                )
             return
-        if current.status != seen_status:
-            seen_status = current.status
-            # 事件 id 用「状态序号」而不是连接内的本地计数器：同一个任务的
-            # 多次订阅（多个客户端、或断线重连）必须给出相同的 id，否则
-            # Last-Event-ID 的续传语义不成立（见 Task.status_seq）。
-            seq = current.status_seq
+        # 事件 id 用任务级事件序号（Task.current_event_seq）而不是连接内的本地
+        # 计数器：同一个任务的多次订阅（多个客户端、或断线重连）必须给出相同
+        # 的 id，否则 Last-Event-ID 的续传语义不成立。它同时是「有没有新东西」
+        # 的判据——逐页/阶段事件会让它递增，单看 status 变化会漏掉这些事件。
+        seq = current.current_event_seq
+        if seq > seen_seq:
+            seen_seq = seq
             if seq > last_event_id:
                 body = _job_body(current)
                 yield ServerSentEvent(
@@ -381,8 +416,8 @@ async def _event_stream(
                     event="progress",
                     id=str(seq),
                 )
-            if current.terminal:
-                return
+        if current.terminal:
+            return
         await asyncio.sleep(SSE_POLL_INTERVAL_S)
 
 
@@ -556,6 +591,34 @@ def _submit(
             return existing
 
     task_id = uuid.uuid4().hex
+    with span(
+        "pumice.job.submit",
+        **{
+            "pumice.task.id": task_id,
+            "pumice.format": upload.format,
+            "pumice.input.bytes": len(upload.data),
+            "pumice.endpoint": endpoint,
+        },
+    ):
+        task = _persist_task(
+            runtime, identity, upload, settings, task_id, endpoint, request_id, fingerprint, idempotency_key
+        )
+    tasks_total.labels(status="enqueued").inc()
+    task_queue_depth.set(runtime.queue.depth())
+    return task
+
+
+def _persist_task(
+    runtime: Runtime,
+    identity: Identity,
+    upload: Upload,
+    settings: Settings,
+    task_id: str,
+    endpoint: str,
+    request_id: str,
+    fingerprint: str,
+    idempotency_key: str | None,
+) -> Task:
     task = Task(
         task_id=task_id,
         tenant_id=identity.tenant_id,
@@ -588,8 +651,6 @@ def _submit(
                 "同一幂等键对应的参数与既有任务不一致",
             ) from None
         return dup.existing
-    tasks_total.labels(status="enqueued").inc()
-    task_queue_depth.set(runtime.queue.depth())
     return task
 
 
@@ -648,7 +709,7 @@ def _job_body(task: Task) -> dict[str, object]:
             "message": task.error_message or "",
             "requestId": task.request_id,
         }
-    return {
+    body: dict[str, object] = {
         "jobId": task.task_id,
         "status": task.status,
         "requestId": task.request_id,
@@ -658,6 +719,10 @@ def _job_body(task: Task) -> dict[str, object]:
         "error": error,
         "warnings": task.warnings,
     }
+    # 进度/耗时快照只在有数据时出现：没有数据的旧任务不能伪造 0（research/15）。
+    if task.progress:
+        body["progress"] = task.progress
+    return body
 
 
 def _accepted(task: Task) -> JSONResponse:

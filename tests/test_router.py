@@ -215,3 +215,116 @@ def test_unknown_format_is_rejected():
         route(b"x", "nope")
 
     assert excinfo.value.code == "unsupported"
+
+
+def _check_conservation(metrics: dict) -> None:
+    """research/15 §3.4 的守恒式：块不能凭空多出来，也不能凭空消失。"""
+    lhs = (
+        metrics["blocksProducedTotal"]
+        - metrics["blocksDroppedDuplicatePage"]
+        - metrics["blocksDroppedByConverter"]
+        + metrics["blocksFallback"]
+    )
+    assert lhs == metrics["blocksFinal"]
+
+
+def test_telemetry_conservation_holds_on_the_degraded_path(monkeypatch):
+    """升档页的 fallback_blocks 要进守恒式（否则对不上账）。"""
+
+    def fake_text(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        return [
+            PageResult(page_number=0, blocks=(_block("文本页", 0),), engine_id="fake-text"),
+            PageResult(
+                page_number=1,
+                blocks=(),
+                escalate=True,
+                fallback_blocks=(_block("尽力文本", 1),),
+                engine_id="fake-text",
+            ),
+        ]
+
+    _install(monkeypatch, "fake-text", {"pdf"}, fake_text)
+    _install_format(monkeypatch, "pdf", (Tier(plugins=("fake-text",)),))
+
+    outcome = route(b"%PDF-1.7", "pdf")
+
+    metrics = outcome.telemetry["metrics"]
+    _check_conservation(metrics)
+    assert metrics["pagesFallback"] == 1
+    assert metrics["blocksFallback"] == 1
+    assert metrics["blocksFinal"] == 2
+
+
+def test_telemetry_tiers_record_per_tier_blocks(monkeypatch):
+    """每档都要有进/出计数与耗时——否则界面上的降级阶梯是空的。"""
+
+    def fake_text(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        return [
+            PageResult(page_number=0, blocks=(_block("文本页", 0),), engine_id="fake-text"),
+            PageResult(page_number=1, blocks=(), escalate=True, engine_id="fake-text"),
+        ]
+
+    def fake_ocr(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        return [
+            PageResult(page_number=1, blocks=(_block("扫描页", 1),), engine_id="fake-ocr")
+        ]
+
+    _install(monkeypatch, "fake-text", {"pdf"}, fake_text)
+    _install(monkeypatch, "fake-ocr", {"pdf"}, fake_ocr)
+    _install_format(
+        monkeypatch, "pdf", (Tier(plugins=("fake-text",)), Tier(plugins=("fake-ocr",)))
+    )
+
+    outcome = route(b"%PDF-1.7", "pdf")
+
+    tiers = outcome.telemetry["tiers"]
+    assert [t["tier"] for t in tiers] == [0, 1]
+    assert tiers[0]["pagesFilled"] == 1 and tiers[0]["pagesEscalated"] == 1
+    assert tiers[1]["pagesFilled"] == 1
+    assert all(isinstance(t["durationMs"], float) for t in tiers)
+    _check_conservation(outcome.telemetry["metrics"])
+
+
+def test_telemetry_conservation_holds_across_a_converter(monkeypatch):
+    """转换器重置页命名空间时，被丢掉的已填页块必须计入守恒式。"""
+
+    def to_pdf(raw: bytes, ctx: EngineContext) -> bytes:
+        return b"%PDF-1.7 converted"
+
+    def fake_source(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        return [
+            PageResult(page_number=0, blocks=(_block("转换前", 0),), engine_id="fake-src"),
+            PageResult(page_number=9, blocks=(_block("另一页", 9),), engine_id="fake-src"),
+        ]
+
+    def fake_text(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        return [PageResult(page_number=0, blocks=(_block("转换后", 0),), engine_id="fake-text")]
+
+    _install(monkeypatch, "fake-src", {"docx"}, fake_source)
+    _install(monkeypatch, "fake-text", {"pdf"}, fake_text)
+    monkeypatch.setitem(
+        PLUGINS,
+        "fake-conv",
+        PluginSpec(
+            name="fake-conv",
+            formats=frozenset({"docx"}),
+            license_id="MIT",
+            converter=to_pdf,
+            output_format="pdf",
+        ),
+    )
+    _install_format(
+        monkeypatch,
+        "docx",
+        (
+            Tier(converter="fake-conv", plugins=("fake-src",)),
+            Tier(plugins=("fake-text",)),
+        ),
+    )
+
+    outcome = route(b"PK\x03\x04", "docx")
+
+    metrics = outcome.telemetry["metrics"]
+    _check_conservation(metrics)
+    assert metrics["blocksDroppedByConverter"] >= 0
+    assert metrics["blocksFinal"] == len(outcome.result.content)

@@ -31,6 +31,7 @@ from pumice.observability import (
     parse_empty_ratio,
     parse_error_total,
     page_continuity_break_total,
+    span,
     task_wait_seconds,
     tasks_total,
     text_cjk_garble_ratio,
@@ -123,6 +124,17 @@ class Worker:
         self._stop = True
 
     def _execute(self, task: Task) -> None:
+        with span(
+            "pumice.job.parse",
+            **{
+                "pumice.task.id": task.task_id,
+                "pumice.format": task.format,
+                "pumice.input.bytes": task.input_bytes,
+            },
+        ):
+            self._execute_inner(task)
+
+    def _execute_inner(self, task: Task) -> None:
         if not task.tenant_id:
             # 队列消息缺租户即拒（ADR-007 验收 3）
             logger.error("worker.missing_tenant", extra={"task_id": task.task_id})
@@ -132,7 +144,7 @@ class Worker:
         started = time.monotonic()
         skip = self.breaker.skip_list(task.format)
         try:
-            result, events = self.kernel.parse(
+            result, events, route_meta = self.kernel.parse_with_meta(
                 task.format,
                 task.plugin,
                 task.input_path,
@@ -167,7 +179,45 @@ class Worker:
         _attach_page_quality(result, report)
 
         self._record_metrics(task, result, report, duration)
+        self._record_progress(task, route_meta, duration, report)
         self._persist(task, result, warnings)
+
+    def _record_progress(
+        self,
+        task: Task,
+        route_meta: dict[str, object],
+        duration_s: float,
+        report: object,
+    ) -> None:
+        """把路由遥测写进 `tasks.progress` 并推进 `event_seq`（research/15 §3.3）。
+
+        遥测进独立的进度列而不进结果体：耗时写进 `ParsedFile` 会破坏
+        NFR-OFF-3 的可复现性口径。
+        """
+        metrics = dict(route_meta.get("metrics") or {})  # type: ignore[arg-type]
+        metrics["durationMs"] = round(duration_s * 1000, 1)
+        snapshot: dict[str, object] = {
+            "stages": [
+                {
+                    "name": "parse",
+                    "state": "finished",
+                    "durationMs": round(duration_s * 1000, 1),
+                    "pagesDone": metrics.get("pagesFilled"),
+                    "pagesTotal": metrics.get("pagesKnown"),
+                }
+            ],
+            "tiers": list(route_meta.get("tiers") or []),  # type: ignore[arg-type]
+            "pages": list(route_meta.get("pages") or []),  # type: ignore[arg-type]
+            "metrics": metrics,
+            "fallback": False,
+        }
+        update = getattr(self.queue, "update_progress", None)
+        if update is None:
+            return
+        try:
+            update(task.task_id, snapshot)
+        except Exception:  # 遥测写入失败不能把已成功的解析拖下水
+            logger.exception("worker.progress_write_failed", extra={"task_id": task.task_id})
 
     def _feed_breaker(self, task: Task, events: list[dict[str, str]]) -> None:
         """把内核回报的逐引擎成败喂进熔断器（熔断维度 = 引擎 × 格式）。"""
@@ -210,6 +260,18 @@ class Worker:
         self.queue.fail(task.task_id, code, public_message(code))
 
     def _persist(self, task: Task, result: ParsedFile, warnings: list[str]) -> None:
+        with span(
+            "pumice.job.persist",
+            **{
+                "pumice.task.id": task.task_id,
+                "pumice.result.blocks": len(result.content),
+            },
+        ):
+            self._persist_inner(task, result, warnings)
+
+    def _persist_inner(
+        self, task: Task, result: ParsedFile, warnings: list[str]
+    ) -> None:
         payload = result.model_dump_json().encode("utf-8")
         result_inline: str | None = None
         result_ref: dict[str, object] | None = None

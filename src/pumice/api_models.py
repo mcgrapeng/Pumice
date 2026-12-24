@@ -42,6 +42,9 @@ class JobResponse(BaseModel):
     result: ParsedFile | ResultRef | None = None
     error: ErrorInfo | None = None
     warnings: list[str] = Field(default_factory=list)
+    #: 进度/耗时快照（可选）。不进 ``result``——耗时写进 ParsedFile 会破坏
+    #: NFR-OFF-3 的可复现性口径（research/15）。无数据时不出现，不伪造 0。
+    progress: JobProgress | None = None
 
 
 class JobSummary(BaseModel):
@@ -49,6 +52,25 @@ class JobSummary(BaseModel):
     status: JobState
     createdAt: str
     finishedAt: str | None = None
+
+
+class JobProgress(BaseModel):
+    """进度/耗时快照。全部字段可选：缺数据的调用方看 ``fallback``，不猜 0。"""
+
+    stages: list[dict[str, Any]] = Field(default_factory=list)
+    pages: list[dict[str, Any]] = Field(default_factory=list)
+    tiers: list[dict[str, Any]] = Field(default_factory=list)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    #: 快照是否来自近似值（旧任务 / 中断后补齐）——为 true 时不得当作精确耗时。
+    fallback: bool = False
+
+
+class JobTimings(BaseModel):
+    """``GET /v1/jobs/{jobId}/timings`` 的响应。"""
+
+    jobId: str
+    status: JobState
+    progress: JobProgress
 
 
 class JobEvent(BaseModel):

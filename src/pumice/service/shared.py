@@ -87,7 +87,7 @@ def job_body(task: Task) -> dict[str, object]:
             "message": task.error_message or "",
             "requestId": task.request_id,
         }
-    return {
+    body: dict[str, object] = {
         "jobId": task.task_id,
         "status": task.status,
         "requestId": task.request_id,
@@ -97,6 +97,10 @@ def job_body(task: Task) -> dict[str, object]:
         "error": error,
         "warnings": task.warnings,
     }
+    # 进度/耗时快照只在有数据时出现：没有数据的旧任务不能伪造 0（research/15）。
+    if task.progress:
+        body["progress"] = task.progress
+    return body
 
 
 def accepted(task: Task, *, location: str) -> JSONResponse:
@@ -161,22 +165,25 @@ async def event_stream(
     轮询而非订阅通知：DB 是权威状态源（ADR-006），轮询的间隔是可预期的
     延迟上限，且不引入 broker 这类新依赖。
     """
-    seen_status: str | None = None
+    seen_seq = 0
     while True:
         current = runtime.queue.get(task.task_id)
         if current is None:
-            yield ServerSentEvent(
-                data={"seq": task.status_seq, "status": STATUS_CANCELED},
-                event="progress",
-                id=str(task.status_seq),
-            )
+            seq = task.current_event_seq
+            if seq > last_event_id:
+                yield ServerSentEvent(
+                    data={"seq": seq, "status": STATUS_CANCELED},
+                    event="progress",
+                    id=str(seq),
+                )
             return
-        if current.status != seen_status:
-            seen_status = current.status
-            # 事件 id 用「状态序号」而不是连接内的本地计数器：同一个任务的
-            # 多次订阅（多个客户端、或断线重连）必须给出相同的 id，否则
-            # Last-Event-ID 的续传语义不成立（见 Task.status_seq）。
-            seq = current.status_seq
+        # 事件 id 用任务级事件序号（Task.current_event_seq）而不是连接内的本地
+        # 计数器：同一个任务的多次订阅（多个客户端、或断线重连）必须给出相同
+        # 的 id，否则 Last-Event-ID 的续传语义不成立。它同时是「有没有新东西」
+        # 的判据——逐页/阶段事件会让它递增，单看 status 变化会漏掉这些事件。
+        seq = current.current_event_seq
+        if seq > seen_seq:
+            seen_seq = seq
             if seq > last_event_id:
                 body = job_body(current)
                 yield ServerSentEvent(
@@ -194,8 +201,8 @@ async def event_stream(
                     event="progress",
                     id=str(seq),
                 )
-            if current.terminal:
-                return
+        if current.terminal:
+            return
         await asyncio.sleep(SSE_POLL_INTERVAL_S)
 
 

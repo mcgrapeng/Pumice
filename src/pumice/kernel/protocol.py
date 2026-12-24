@@ -62,6 +62,9 @@ class ParseResponse:
     error_code: str | None = None
     error_message: str | None = None
     engine_events: list[dict[str, str]] = field(default_factory=list)
+    #: 路由遥测（research/15 §3.4）：tiers / pages / metrics。
+    #: 只在非空时写入——老宿主读它时字段缺失就是空字典。
+    route_meta: dict[str, Any] = field(default_factory=dict)
 
     def to_line(self) -> str:
         payload: dict[str, Any] = {"ok": self.ok}
@@ -75,6 +78,8 @@ class ParseResponse:
             payload["error_message"] = self.error_message
         if self.engine_events:
             payload["engine_events"] = self.engine_events
+        if self.route_meta:
+            payload["route_meta"] = self.route_meta
         return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
     @classmethod
@@ -88,4 +93,5 @@ class ParseResponse:
             error_code=payload.get("error_code"),
             error_message=payload.get("error_message"),
             engine_events=list(payload.get("engine_events") or ()),
+            route_meta=dict(payload.get("route_meta") or {}),
         )

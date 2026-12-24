@@ -11,7 +11,7 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Mapping, Protocol
 
 STATUS_NOT_STARTED = "notStarted"
 STATUS_RUNNING = "running"
@@ -63,7 +63,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     started_at REAL,
     finished_at REAL,
     retain_source INTEGER NOT NULL DEFAULT 0,
-    options TEXT NOT NULL DEFAULT '{}'
+    options TEXT NOT NULL DEFAULT '{}',
+    event_seq INTEGER NOT NULL DEFAULT 0,
+    progress TEXT NOT NULL DEFAULT '{}'
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_idempotency
     ON tasks (tenant_id, endpoint, idempotency_key)
@@ -77,7 +79,7 @@ _COLUMNS = (
     "task_id, tenant_id, request_id, endpoint, status, plugin, format, file_name, "
     "input_path, input_bytes, param_fingerprint, idempotency_key, result_inline, "
     "result_ref, error_code, error_message, warnings, lease_owner, lease_expires_at, "
-    "created_at, started_at, finished_at, retain_source, options"
+    "created_at, started_at, finished_at, retain_source, options, event_seq, progress"
 )
 
 
@@ -118,6 +120,12 @@ class Task:
     finished_at: float | None = None
     retain_source: bool = False
     options: dict[str, Any] = field(default_factory=dict)
+    #: 任务已对外可见事件的最大序号（SSE 的 `id:`，见 research/15 §3.2）。
+    #: 0 表示旧任务（未写过）——对外取 `event_seq or status_seq`，与今天一致。
+    event_seq: int = 0
+    #: 进度/耗时快照（不进结果体，ADR-012 元数据比结果活得久）：
+    #: `{stages:[], pages:[], tiers:[], metrics:{}, fallback:false}`。
+    progress: dict[str, Any] = field(default_factory=dict)
 
     @property
     def terminal(self) -> bool:
@@ -135,8 +143,22 @@ class Task:
 
         终态之间（succeeded/failed/canceled）序号相同——它们互斥，一个
         任务只落一个终态。
+
+        **SSE 用 `event_seq`（任务级递增）而不是这个属性**：加了逐页/阶段
+        事件后同一个状态可能对应多个事件，单靠状态序号会让 `id:` 重复。
+        本属性保留为「无进度事件时的退路」。
         """
         return _STATUS_SEQ.get(self.status, 0)
+
+    @property
+    def current_event_seq(self) -> int:
+        """对外可见的最大事件序号：`event_seq` 或退到 `status_seq`。
+
+        无进度事件时两者相等（notStarted=1 / running=2 / 终态=3），与
+        UG-17 上线以来行为一致；有页/阶段事件时 `event_seq` 会递增，成为
+        任务级事件序号。
+        """
+        return max(self.event_seq, self.status_seq)
 
 
 class TaskQueue(Protocol):
@@ -177,6 +199,10 @@ class TaskQueue(Protocol):
         # 返回 (执行中, 排队中) 两个计数，用于租户配额判定
         ...
 
+    def update_progress(self, task_id: str, snapshot: dict[str, Any]) -> None:
+        # 写入进度/耗时快照并推进 event_seq（一次 UPDATE，原子）
+        ...
+
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """补齐新版本新增的列。
@@ -194,6 +220,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         )
     if "options" not in columns:
         conn.execute("ALTER TABLE tasks ADD COLUMN options TEXT NOT NULL DEFAULT '{}'")
+    if "event_seq" not in columns:
+        conn.execute("ALTER TABLE tasks ADD COLUMN event_seq INTEGER NOT NULL DEFAULT 0")
+    if "progress" not in columns:
+        conn.execute("ALTER TABLE tasks ADD COLUMN progress TEXT NOT NULL DEFAULT '{}'")
 
 
 class DbTaskQueue:
@@ -378,6 +408,29 @@ class DbTaskQueue:
             ).fetchone()
         return int(row["running"] or 0), int(row["queued"] or 0)
 
+    def update_progress(
+        self, task_id: str, snapshot: Mapping[str, Any]
+    ) -> int | None:
+        """写入进度/耗时快照并推进 `event_seq`（一次 UPDATE，原子）。
+
+        返回推进后的 `event_seq`；任务不存在返回 None。`snapshot` 与已有内容
+        浅合并，`event_seq` 每次 +1——SSE 的 `id:` 就取这个值。
+        """
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT progress, event_seq FROM tasks WHERE task_id = ?", (task_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            merged = json.loads(row["progress"] or "{}")
+            merged.update(snapshot)
+            seq = int(row["event_seq"] or 0) + 1
+            conn.execute(
+                "UPDATE tasks SET progress = ?, event_seq = ? WHERE task_id = ?",
+                (json.dumps(merged, ensure_ascii=False), seq, task_id),
+            )
+        return seq
+
 
 def _row_values(task: Task) -> tuple[Any, ...]:
     return (
@@ -405,6 +458,8 @@ def _row_values(task: Task) -> tuple[Any, ...]:
         task.finished_at,
         1 if task.retain_source else 0,
         json.dumps(task.options, ensure_ascii=False),
+        task.event_seq,
+        json.dumps(task.progress, ensure_ascii=False),
     )
 
 
@@ -434,4 +489,6 @@ def _to_task(row: sqlite3.Row) -> Task:
         finished_at=row["finished_at"],
         retain_source=bool(row["retain_source"]),
         options=json.loads(row["options"] or "{}"),
+        event_seq=int(row["event_seq"] or 0),
+        progress=json.loads(row["progress"] or "{}"),
     )

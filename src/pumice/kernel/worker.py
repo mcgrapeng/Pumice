@@ -113,12 +113,22 @@ def main() -> int:
         _log("worker.result_externalized", path=path, bytes=len(payload))
         _respond(
             protocol,
-            ParseResponse(ok=True, result_path=path, engine_events=outcome.events),
+            ParseResponse(
+                ok=True,
+                result_path=path,
+                engine_events=outcome.events,
+                route_meta=outcome.telemetry,
+            ),
         )
     else:
         _respond(
             protocol,
-            ParseResponse(ok=True, result=result, engine_events=outcome.events),
+            ParseResponse(
+                ok=True,
+                result=result,
+                engine_events=outcome.events,
+                route_meta=outcome.telemetry,
+            ),
         )
     return 0
 
