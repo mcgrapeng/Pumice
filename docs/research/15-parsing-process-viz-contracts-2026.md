@@ -98,11 +98,13 @@
   - 状态翻转 `notStarted→running` 时 `event_seq = 2`（与今天相同）；
   - 每次进度快照变化（新页完成 / 阶段起止）`event_seq += 1`；
   - 终态翻转时 `event_seq = max(event_seq, status_seq + 1)`（无页事件时 `max(2, 3) = 3`，**与今天完全一致**）。
-- 保留 `Task.status_seq` 属性不动 → `tests/test_sse_events.py` 四条断言继续成立。
+- 保留 `Task.status_seq` 属性不动 → `tests/test_sse_events.py`（3 个测试、5 处 assert）继续成立。
+- **回归风险（必看）**：`tests/test_sse.py` 两条会被实际实现打红：`:78-79` 断言 `seqs == sorted(seqs)` 且无重复；`:107` 断言「已终态任务再订阅只推 1 条」（`len(second) == 1`）。按 §3.2 的差集快照实现，终态后新订阅（`last_event_id=0`）会把历史 `page`/`stage` 事件一并补推 → `second` 长度 > 1。**需定义「终态后是否重放页事件」**（建议：终态后只推终态一条，页/阶段事件不重放）。
 - 兼容性：`/v1/jobs/{id}/events` 的 OpenAPI 条目是通用 `itemSchema`（`config/openapi-baseline.json` 里无 `JobEvent` 组件），`pumice-contract` 不会报 major；但**语义上 `id` 的含义从「状态序号」变成「任务事件序号」**，需在 `ADR-011`/UG-17 的说明里改口径（无字段增删，`seq` 字段名与类型不变）。事件对老客户端是超集：新事件带 `status`，老前端照常工作。
 - `_last_event_id` 已按整型解析（`app.py:330`），无需改动；非整数仍退 0（从头推）。
 - 事件名与 SSE `event:` 字段：现状统一 `event="progress"`。新增 `stage`/`page` 两种事件名可让新前端按类型 `switch`，但 `sse.ts` 只读 `data:` 行、不读 `event:`，所以**同时保留 `event="progress"` 之外的新名字**也不破坏老前端（老前端只看 data）。推荐：state 事件保持 `progress`；页/阶段事件用 `page`/`stage`。
-- 乱序：会话 `pagesDone` 用**已完成页数**而非页号算进度条（docling 同款注释）；`page` 字段仅作定位。`_event_stream` 每轮从 DB 读 `progress` 快照并做差集（已推过的页集合按 `seq` 切分即可，因为 `event_seq` 是单增的）。
+- **两处同构实现（**P0 要点**，否则界面看不到）**：`/v1/*` 的事件流在 `service/app.py::_event_stream:339-384`，而前端唯一订阅入口是 `frontend/src/sse.ts:35` → `/ui/api/jobs/{id}/events` → `service/ui_api.py:288` → **`service/shared.py::event_stream:155-198`**。响应体也走 `shared.py::job_body:74-98`（`ui_api.py:150/213/223` 用），错误码→HTTP 状态在 `shared.py:44-54` 与 `app.py:101-111` 各有一份重复的 `_STATUS_BY_CODE`。两处必须同构改动：（a）事件流按 `event_seq` 推送与快照差集两处都改；（b）`progress` 可选字段必须进 `job_body`，否则 `/ui/api/jobs/{id}` 与 `/v1/jobs/{id}` 形状分叉；（c）`memory_limit` 的状态码两处都要补，否则 `/ui/api/*` 退 500 与 `/v1/*` 分叉。
+- 乱序：会话 `pagesDone` 用**已完成页数**而非页号算进度条（docling 同款注释）；`page` 字段仅作定位。`_event_stream`（`app.py`）与 `shared.py::event_stream`（UI）每轮从 DB 读 `progress` 快照并做差集（已推过的页集合按 `seq` 切分即可，因为 `event_seq` 是单增的）。
 
 ### 3.3 存储与端点（问题 ②）
 
@@ -111,12 +113,12 @@
   - `event_seq INTEGER NOT NULL DEFAULT 0`
 - 队列协议（`queue.py::TaskQueue`，目前只有 `DbTaskQueue` 一个实现，改动面小）：新增 `update_progress(task_id, snapshot, event_seq)`；`complete()`/`fail()` 顺手写终态的 `progress.summary`。
 - **`GET /v1/jobs/{job_id}/timings`**（新端点，只读，鉴权与 `_owned_job` 同款）：返回 `{ "jobId", "fallback": bool, "stages": [...], "tiers": [...], "pages": [...], "metrics": {...} }`。语义面与轮询/SSE 共用同一份结构；任务未跑完时也返回当前快照（轮询恒 200 的原则）。OpenAPI diff 判 **minor（新增路径）**。
-- `JobResponse` 加**可选** `progress` 摘要字段（`{phase, pagesDone, pagesTotal, elapsedMs}`）供轮询客户端与 MCP `get_job` 看到「进行到哪」，判 minor。重型逐页数组只在 `/timings` 与 SSE 里给，不塞进轮询体（轮询 0.05s 间隔，体量要稳）。
+- `JobResponse` 加**可选** `progress` 摘要字段（`{phase, pagesDone, pagesTotal, elapsedMs}`）供轮询客户端与 MCP `get_job` 看到「进行到哪」，判 minor。**必须在 `service/app.py::_job_body`（`:635-658`）与 `service/shared.py::job_body`（`:74-98`）两处同构添加**（与 §3.2 的 (b) 同一条要求，否则 `/v1/jobs/{id}` 与 `/ui/api/jobs/{id}` 形状分叉）。重型逐页数组只在 `/timings` 与 SSE 里给，不塞进轮询体（轮询 0.05s 间隔，体量要稳）。
 - **不动** `ParsedFile`、`Diagnostics`、`extra`、`schema_version`（1.1.0 冻结面零改动）。
 
 ### 3.4 每档产出 + 为何降级 + 守恒式（问题 ③）
 
-`router.route` 目前能拿到的原料（`[仓内]`）：`events`（`[{plugin, outcome}]`，只有 str）、`produced[plugin]`（块数，注意 L157 在「页已填则 continue」**之前**累加，口径是「引擎声称产出的块数」）、`page_plugin`（页→引擎）、`escalated`、`fallback_used`、`degraded_to`/`degraded_reason`（单值，末次覆盖）、`known_pages`、`tier_index`、`rendered`。缺的是：**每档的页级进/出计数、每页的档位与原因、耗时、守恒式**。
+`router.route` 目前能拿到的原料（`[仓内]`）：`events`（`[{plugin, outcome}]`，只有 str）、`produced[plugin]`（块数，注意 `router.py:157` 在「页已填则 continue」**之前**累加，口径是「引擎声称产出的块数」）、`page_plugin`（页→引擎）、`escalated`、`fallback_used`、`degraded_to`/`degraded_reason`（单值，**首个**升档页写入，见 `router.py:170` 的 `degraded_to is None` 守卫）、`known_pages`、`tier_index`、`rendered`。缺的是：**每档的页级进/出计数、每页的档位与原因、耗时、守恒式**。
 
 `RouteOutcome` 扩展为结构化遥测（`[推断]`，与 §3.2 `progress` 里的 `tiers`/`pages`/`metrics` 同形）：
 
@@ -139,12 +141,19 @@
   "pagesFallback": 0,              // fallback_blocks 兜住的页
   "blocksProducedTotal": 421,      // 各档声称产出之和
   "blocksDroppedDuplicatePage": 0, // 页已填/被 blocked 而丢弃的块
+  "blocksDroppedByConverter": 0,   // 转换器重置（filled.clear）丢掉的已填页块
+  "blocksFallback": 0,             // fallback_blocks 补齐的块（不来自 produced）
   "blocksFinal": 410,              // len(result.content)
   "tablesFinal": 3
 }
 ```
 
-**守恒式（写进测试，不写进注释就算数）**：`pagesKnown ≥ pagesFilled + pagesUnfilled`；`pagesFilled ≥ pagesEscalated`；`blocksProducedTotal − blocksDroppedDuplicatePage == blocksFinal`。出唯一一处不满足说明路由有块丢失（RAGFlow 的 `BoxesInitial − TOC − HeaderFooter ≥ BoxesTextMerge` 是同一形式）。
+**守恒式（写进测试，不写进注释就算数）**：`pagesKnown ≥ pagesFilled + pagesUnfilled`；`pagesFilled ≥ pagesEscalated`；
+`blocksProducedTotal − blocksDroppedDuplicatePage − blocksDroppedByConverter + blocksFallback == blocksFinal`。
+**不能只写 `blocksProducedTotal − blocksDroppedDuplicatePage == blocksFinal`**：核验 `router.py` 后两条真实路径不闭合——
+① `produced` 只在 `:157` 累加 `result.blocks`，escalate 页的 `fallback_blocks` 从不进 `produced`，但 `:174-182` 把 `fallback_blocks` 塑成 `PageResult` 塞进 `filled` 并计入 `blocksFinal`；
+② converter 成功后 `:78` `filled.clear()` 但 `produced` 不清，`_RENDER` 路径（docx/pptx/doc/rtf/odt/ods/odp/epub）必有悬空差额。
+若坚持单档无转换器口径的简短等式，必须在测试里排除 fallback 与 converter 两类任务。出唯一一处不满足说明路由有块丢失（RAGFlow 的 `BoxesInitial − TOC − HeaderFooter ≥ BoxesTextMerge` 是同一形式）。
 
 **为何降级**：现在是单值 `degraded_reason ∈ {render_ocr, page_escalated}` 加 `warnings` 里的字符串（`page_unfilled:3`、`ocr_fallback_text:3`、`pdf_ocr_reason:…`、`plugin_rejected:…`）。改成页级枚举：
 `reason ∈ {ok, page_escalated（文本层空/needs_ocr）, render_ocr（转换器渲染后降级）, ocr_fallback_text（升档失败退回尽力文本）, page_unfilled（各档都没产出）, plugin_rejected, plugin_unavailable, circuit_open, adapter_error}`。`Diagnostics.degraded_*` 保持现状（冻结）；新枚举只进进度遥测，`warnings` 里的既有字符串**保留**（有消费方与测试依赖）。
@@ -163,13 +172,14 @@
   { "artifactType": "result-json", "mimeType": "application/json",
     "location": "/v1/jobs/{id}/result", "bytes": 84213, "expiresAt": "2026-12-25T06:00:00Z" },
   { "artifactType": "source", "mimeType": "application/pdf",
-    "location": "/v1/jobs/{id}/source", "bytes": 1203948, "expiresAt": null },
+    "location": "/v1/jobs/{id}/source", "bytes": 1203948, "expiresAt": "2026-12-25T06:00:00Z" },
   { "artifactType": "render-pdf", "mimeType": "application/pdf",
-    "location": "/v1/jobs/{id}/render", "bytes": 981234, "expiresAt": null }
+    "location": "/v1/jobs/{id}/render", "bytes": 981234, "expiresAt": "2026-12-25T06:00:00Z" }
 ]
 ```
 
-- `artifactType` 枚举沿用上游 10 值的可读风格但**按 Pumice 实际产物裁剪**：`result-json | source | render-pdf | page-image | chunks`；`location` 是**API 路径**（ADR-012 决策 2：不暴露存储端点/不默认预签名）。
+- `expiresAt` 必须是 ISO 时间、**不可为 null**：与 ADR-012 决策 4 一致（结果与原文同保留期 24 h），也与 `ResultRef.expiresAt` 的非可空 `str`（`api_models.py:31`）同形。过期后取回仍按现有码：`source_expired` 410 / `render_unavailable` 410。
+- `artifactType` 枚举沿用上游 10 值的可读风格但**按 Pumice 实际产物裁剪**：`result-json | source | render-pdf | page-image`（仓内无任何 chunk 产物/端点，不得列入）；`location` 是**API 路径**（ADR-012 决策 2：不暴露存储端点/不默认预签名）。
 - 页面图（`page-image`）：**默认不落盘**。前端已经用 pdf.js 渲染保留的原文（`/source` 或 `/render`），叠加 bbox 不需要服务端出图；只有「HTML-only 客户端」需要。需要时走**按需渲染** `GET /v1/jobs/{id}/pages/{page}.png`（`pypdfium2` 已在锁文件与白名单里，`config/requirements.lock.txt:46`），原文未保留时按 `/source` 的三态错误码（`source_not_retained` 404 / `source_expired` 410）。
 - `JobResponse.artifacts` 为可选、缺省 `None`（老客户端不读即无影响），OpenAPI diff 判 **minor**。
 
@@ -186,14 +196,15 @@ Pumice 错误码 → 分类（`[推断]`；`phase` 上游四值中 `source_enume
 | `error.code` | category | phase | retryable | 备注 |
 |---|---|---|---|---|
 | `encrypted` / `corrupt` / `unsupported` / `empty` | `policy` | `execution` | false | 文档自身的问题（`DOCUMENT_ERROR_CODES`） |
-| `too_large` | `policy` | `admission` | false | NFR-LIM-*，请求期拒收 |
+| `too_large` | `policy` | `admission` / `execution` | false | NFR-LIM-*；**分两路**：请求体超限在准入期拒（`api_models` 上传上限），而表格网格/ZIP/XML 预算大量在**内核解析期**抛（`plugins/common.py:75/79/115/120/123/134/148/159/208/218/255`、`pdf_inspector.py:48`、`office_xlsx.py:79/96`、`office_docx.py:124`） |
 | `timeout` | `timeout` | `execution` | **true** | 同 docling：超时可重试（换预算/降载） |
 | `memory_limit` | `capacity` | `execution` | true | docling `MemoryError→capacity, retryable=True` |
 | `spawn_failed` | `internal` | `orchestration` | true | 进程起不来是运行环境问题 |
 | `plugin_error` / `internal` | `internal` | `execution` / `orchestration` | false | 服务缺陷，重试无意义（docling 同判） |
 | `job_not_found` 等接入层 `ApiError` | `policy` | `admission` | false | 走 `ErrorResponse.error.failure` |
 
-**顺带修一个真缺口（本轮实测）**：`errors.ALL_ERROR_CODES` 不含 `memory_limit`，而 `kernel/runner.py:187-191` 在内存超限时 `raise ParseError("memory_limit", …)`——`ParseError.__init__` 先 `if code not in ALL_ERROR_CODES: raise ValueError`，于是超限被抛成 `ValueError("未知错误码 'memory_limit'")`，`worker._execute` 的通用 `except` 交给 `classify_error`，按文案匹配不到任何标记，落到 `corrupt`（422）。即**「进程被内存限额杀掉」对外报成「文档已损坏」**。修法：`errors.py` 的 `KERNEL_ERROR_CODES` 加 `memory_limit`、`PUBLIC_MESSAGES` 加固定文案、`app._STATUS_BY_CODE` 加 503/507 一档（建议 503），并在 `bench/fuzz.py::EXPECTED_ERROR_CODES` 已有 `memory_limit`（L35）这一事实下对齐。这条也说明分类通道的必要性：现在这类失败**连表示都表示不出来**。
+**顺带修一个真缺口（本轮实测）**：`errors.ALL_ERROR_CODES` 不含 `memory_limit`，而 `kernel/runner.py:187-191` 在内存超限时 `raise ParseError("memory_limit", …)`——`ParseError.__init__` 先 `if code not in ALL_ERROR_CODES: raise ValueError`，于是超限被抛成 `ValueError("未知错误码 'memory_limit'")`，`worker._execute` 的通用 `except` 交给 `classify_error`，按文案匹配不到任何标记，落到 `corrupt`（422）。即**「进程被内存限额杀掉」对外报成「文档已损坏」**。修法：`errors.py` 的 `KERNEL_ERROR_CODES` 加 `memory_limit`、`PUBLIC_MESSAGES` 加固定文案、**`app._STATUS_BY_CODE` 与 `service/shared.py::_STATUS_BY_CODE` 两处**加 503/507 一档（503 vs 507 尚未裁决，见 §六），**并往 `app._DECLARED_ERROR_STATUSES`（`:88-99`）加 `"503"`（或选定码）**——`_declare_responses`（`app.py:973-1003`，补响应码的循环在 `:980-981`）只按这张固定列表补 OpenAPI 响应，不加则实际可返 503 而 OpenAPI 里没有，违反 ADR-011「OpenAPI 先行」（contract diff 会报 minor 新增响应码，需重落基线），并在 `bench/fuzz.py::EXPECTED_ERROR_CODES` 已有 `memory_limit`（L35）这一事实下对齐。
+**为何长期绿**：`tests/test_limits.py:203` 断言 `"memory_limit" in message or "内存上限" in message`，而 `ParseError.__init__` 抛的是 `ValueError("未知错误码 'memory_limit'")`——文案里恰好含 `memory_limit`，断言被掩盖。修 bug 时**必须同时收紧这条断言**（断言异常是 `ParseError` 且 `code == "memory_limit"`）。这条也说明分类通道的必要性：现在这类失败**连表示都表示不出来**。
 
 ### 3.7 与 Core Schema 1.1.0 的关系（冻结面声明）
 
@@ -208,7 +219,7 @@ Pumice 错误码 → 分类（`[推断]`；`phase` 上游四值中 `source_enume
 ### 3.8 trace 后端选型（问题 ⑦）
 
 - Grafana `LICENSE` = **AGPL-3.0**、Tempo `LICENSE` = **AGPL-3.0**、chunkr = AGPL-3.0。`config/license-whitelist.json` 的 `default_licenses` 注释明写「AGPL-3.0、GPL 系与 OpenRAIL 系一律不在内」→ **Grafana/Tempo 不可能进默认镜像**；客户自带那是客户的事（走 OTLP，不进分发物）。
-- Jaeger（Apache-2.0）与 OTel Collector（Apache-2.0）许可上可进，但 ADR-008 要求他们把离线产物打进镜像且气隙可用——运维面换功能有限。**建议：默认不打包**；`PUMICE_OTLP_ENDPOINT` 不配就不导 span（`service/__main__.py` 现状 + NFR-OFF-6）。文档给一条「有 collector 的客户」路径即可。
+- Jaeger（Apache-2.0）与 OTel Collector（Apache-2.0）许可上可进，但 ADR-008 要求他们把离线产物打进镜像且气隙可用——运维面换功能有限。**本稿建议：默认不打包**；`PUMICE_OTLP_ENDPOINT` 不配就不导 span（`service/__main__.py` 现状 + NFR-OFF-6）。文档给一条「有 collector 的客户」路径即可。**注：该建议偏离 ADR-010 决策 6（`:61` collector 必须进离线交付物）**，需在 ADR-010 回填决策或交用户裁决（见 §六）。
 - **必须先修的事实**：`config/requirements.lock.txt` 只有 `opentelemetry-api==1.46.1`，而 `pyproject` 的 `otel` extra 才带 `opentelemetry-sdk` 与 `opentelemetry-exporter-otlp-proto-grpc`——**交付镜像（只吃 lock）里 `setup_tracing` 会走 `except ImportError` 并 log「OTel 组件缺失」**。要让 NFR-OBS-5 成立，先决定 sdk/exporter 是否进 lock（进则 `config/license-whitelist.json` 补 Apache-2.0 条目）。
 - **自建轻量视图**（推荐主路径）：不新增任何服务——解析界面的「过程」面板吃 SSE + `/timings`；排障走 `GET /v1/jobs/{id}/timings` 的全量 JSON；同一个 `durationMs` 既是界面数字也是 span 的 duration（一次测量两处消费，ADR-010 决策 4 的口径）。
 
@@ -253,12 +264,14 @@ pumice.job.submit        （service/app.py::_submit）        attr: pumice.task.
 | `src/pumice/quality.py` | 新 `classify_failure(code) -> {category, phase, retryable}` | 由错误码派生三元组，HTTP 与 MCP 共用一份（ADR-010 决策 4「一套判定两处使用」） | ⑥ |
 | `src/pumice/errors.py` | `KERNEL_ERROR_CODES`、`PUBLIC_MESSAGES` | 补 `memory_limit` 与固定文案（**修 bug**） | ⑥ |
 | `src/pumice/api_models.py` | `JobResponse`、`ErrorInfo`、新 `FailureInfo`/`JobProgress`/`JobTimings`/`ArtifactRef` | 加可选 `progress`/`artifacts`/`failure`；新增 `/timings` 响应模型；`JobEvent` 注释更新（`seq` 口径） | ①②⑤⑥ |
-| `src/pumice/service/app.py` | `_event_stream`、新增 `get_timings`、`_submit`、`_owned_job` 不变；`_STATUS_BY_CODE` | 事件流按 `event_seq` 推送，从 `progress` 快照差集生成 `stage`/`page` 事件（事件体带 `status`）；新增 `GET /v1/jobs/{id}/timings`；`_submit` 建 `pumice.job.submit` span 并写 `trace_parent` | ①②④⑤⑥ |
+| `src/pumice/service/app.py` | `_event_stream`、新增 `get_timings`、`_submit`、`_owned_job` 不变；`_STATUS_BY_CODE`、`_DECLARED_ERROR_STATUSES` | 事件流按 `event_seq` 推送，从 `progress` 快照差集生成 `stage`/`page` 事件（事件体带 `status`）；新增 `GET /v1/jobs/{id}/timings`；`_submit` 建 `pumice.job.submit` span 并写 `trace_parent`；`_DECLARED_ERROR_STATUSES` 补新状态码（503/507） | ①②④⑤⑥ |
+| **`src/pumice/service/shared.py`** | **`event_stream`（:155-198）、`job_body`（:74-98）、`_STATUS_BY_CODE`（:44-54）** | **与 `app.py` 同构改动（**P0**）**：UI 的唯一事件流就是这里的 `event_stream`（`ui_api.py:288` 调用），响应体是 `job_body`（`ui_api.py:150/213/223`），`progress` 可选字段与 `memory_limit` 状态码必须同步，否则前端看不到逐页事件、`/ui/api/*` 与 `/v1/*` 形状/状态码分叉 | ①②⑥ |
+| **`src/pumice/service/ui_api.py`** | `get_events`（:288）、`_owned_ui_job` | 不新增逻辑，只确认透传 `event_stream` / `job_body` 的新字段与新状态码（依赖 `shared.py` 改动） | ①②⑥ |
 | `src/pumice/observability.py` | 新 `tracer(name)`、`span(name, **attrs)`、`record_error(span, code)` | 端点为空返回 no-op；`setup_tracing` 保持「不配不出网」 | ④ |
 | `src/pumice/mcp_server.py` | `_body`、新增 `get_timings` 工具 | 透传 `progress`/`failure`；加一个 `get_timings`（MCP 与 HTTP 共用结构，ADR-013 单一契约） | ②⑥ |
 | `src/pumice/contract.py` 基线 | 重新 `freeze` | 加 `/timings` 与三个可选字段后必须重落 `config/openapi-baseline.json`，否则 `check` 会在 CI 报 minor（不拦但要更新） | ⑤⑥ |
 | `frontend/src/{api.ts,sse.ts}` + 组件 | `JobEvent`、`subscribeToJob`、新过程面板 | 事件类型扩展（读 `event.page/stage`）；`/timings` 面板（阶段条 + 逐页甘特/热力）；**前端不消费 `failure` 也能跑**，可选显示 | ①② |
-| `config/requirements.lock.txt` + `config/license-whitelist.json` | 包清单 | 决定 OTel sdk/exporter 是否进交付镜像（否则 NFR-OBS-5 静态不成立） | ④⑦ |
+| `config/requirements.lock.txt` + `config/license-whitelist.json` | 包清单 | 决定 OTel sdk/exporter 是否进交付镜像（否则 NFR-OBS-5 静态不成立）——**需用户裁决**（§六） | ④⑦ |
 | 文档 | `ADR-006`（进度快照与事件序号）、`ADR-010`（span 清单）、`ADR-011`（新端点与可选字段）、`ADR-012`（`artifacts`）、UG-17 事件名 | 四处口径同步；不改 Core Schema | 全部 |
 
 ---
@@ -266,7 +279,7 @@ pumice.job.submit        （service/app.py::_submit）        attr: pumice.task.
 ## 五、落地动作（按投入产出排序）
 
 1. **修 3 个让需求「说了做不到」的既成事实（最小 diff，先于新功能）**：① `errors.py` 补 `memory_limit`（现在超限被报成 `corrupt`）；② `requirements.lock.txt` 与白名单决定 OTel sdk/exporter 是否进镜像（否则 NFR-OBS-5 永远不成立）；③ `observability.py` 加 `span()` 助手并在 `worker._execute`/`_persist`/`service._submit` 埋 4 个 span（NFR-OBS-1 有第一版证据）。改动量 ≈ 60 行 + 2 个测试，收益：一条 P0 验收从「不满足」变「可断言」。
-2. **`RouteOutcome` 加 `tiers/pages/metrics` 并随 `ParseResponse` 回传（终态快照）**：零 live 通道、零 DB 改列，先让 `/v1/jobs/{id}` 与界面上能显示「每档产出 + 为何降级 + 守恒式」。守恒式写成测试（`blocksProducedTotal − blocksDroppedDuplicatePage == blocksFinal`）。改动量 ≈ 150 行。
+2. **`RouteOutcome` 加 `tiers/pages/metrics` 并随 `ParseResponse` 回传（终态快照）**：零 live 通道、零 DB 改列，先让 `/v1/jobs/{id}` 与界面上能显示「每档产出 + 为何降级 + 守恒式」。守恒式写成测试（`blocksProducedTotal − blocksDroppedDuplicatePage − blocksDroppedByConverter + blocksFallback == blocksFinal`，见 §3.4；仅单档无转换器时才能用简式）。改动量 ≈ 150 行。
 3. **`tasks.progress` + `event_seq` + `GET /v1/jobs/{id}/timings` + SSE 页事件**：解决 ① ②。`event_seq` 规则保证无页事件时序号仍为 1/2/3；`fallback: true` 替代 0/0（RAGFlow 先例）；任务行保留，结果过期后仍可看过程。改动量 ≈ 250 行 + 契约重冻结。
 4. **运行中逐页事件（`progress.jsonl` + runner 轮询回调）**：把终态快照升级为「看着它跑」。放在 2/3 之后：先有数据结构再要实时性，避免协议与字段同时变。附带把 `PageResult.duration_ms` 在 pdf-inspector/OCR 填上（逐页耗时）。
 5. **`failure{category,phase,retryable}` + `artifacts` 列表（可选字段）**：低风险收尾；`failure` 同时进 `ErrorResponse.error` 与 MCP。页面图按需渲染端点按真实需求再开（前端已用 pdf.js，不是必需）。
@@ -277,9 +290,20 @@ pumice.job.submit        （service/app.py::_submit）        attr: pumice.task.
 
 - **否定性结论的边界**：GitHub 代码搜索中途限流（403），「没有开源解析服务用 SSE 推解析进度」是在已读的 9 个项目（docling-serve/docling-jobkit/MinerU/RAGFlow/chunkr/olmOCR/liteparse/xberg/marker）范围内成立，不是全网枚举。若后续发现同类服务有 SSE 先例，值得回填本节。
 - **与 research/12 的两处出入（以源码为准）**：① §4.4「上游没有页级进度」——准确说法是「**HTTP 面**没有；`docling/datamodel/progress.py` 的库里已有 `PageCompletedProgress` 且 `DocumentConverter` 收 `progress_callback`，只是 `docling-jobkit` 没把它接出来」（grep `progress_callback` 在 jobkit 全仓 0 命中）；② §七把 marker 记成「整体 GPL-3.0」，源 LICENSE/pyproject/README 均为 Apache-2.0（权重 OpenRAIL-M）。两处都不改变「不抄 Marker 代码」的结论。
-- **`event_seq` 的语义变化是真口径变更**：`seq` 字段名与整数类型不变、老客户端不受影响，但「同一任务同一状态总是同一个 id」这句话将不再成立（状态翻转后可能有多个页事件 id）。`tests/test_sse_events.py` 只断言 `status_seq` 属性（保留不变），不会误报；**需要人工确认**的是没有外部文档把 `id` 写成「状态序号」而客户代码依赖（仓内只有 UG-17 一处文字）。
+- **`event_seq` 的语义变化是真口径变更**：`seq` 字段名与整数类型不变、老客户端不受影响，但「同一任务同一状态总是同一个 id」这句话将不再成立（状态翻转后可能有多个页事件 id）。`tests/test_sse_events.py` 只断言 `status_seq` 属性（保留不变），不会误报；**需要人工确认**的是没有外部文档把 `id` 写成「状态序号」而客户代码依赖。仓内至少 5 处按旧口径写，改时需同步：`frontend/src/sse.ts:9-10`、`src/pumice/ui/index.html:300-301`（回退页注释）、`src/pumice/api_models.py:59-62`（`JobEvent` docstring，会进 OpenAPI description）、`src/pumice/queue.py:122-138`（`Task.status_seq` docstring）、`docs/plans/capability-upgrade-tasks.md` UG-17（§17.2）。
 - **SQLite 写放大**：`progress` JSON 每完成一页重写一次，2000 页（NFR-LIM-2 上限）会写 2000 次整块 JSON。缓解：按页完成里程碑节流（如每 1 页或 ≥0.2 s 取先到者），或改子表 `task_pages`。**本稿按 JSON 列给最小实现，节流阈值待压测标定**（与 ADR-010「需要后续处理」同型的待标定项）。
 - **SSE 事件频率**：每页一个事件在最坏情形下 2000 个事件，`_event_stream` 的 0.2 s 轮询会把同一批页事件一次推完（差集），不会爆单次写；但单条连接的内存/背压未做（`EventSourceResponse` 无内置队列上限）。属于既有 SSE 的遗留风险，不在本次契约范围。
 - **逐页耗时的真实性**：`PageResult.duration_ms` 由插件填，是「插件自报」而非内核计时；不同插件精度不一致（MinerU 是文档级返回、无法拆到页）。界面必须能显示 `null`（不编 0）。
-- **OTel 依赖**：`opentelemetry-api` 已在 lock，但 sdk/exporter 只在 `pyproject` extra——**当前交付镜像装上后 span 一个都导不出去**。是否把 sdk/exporter 进 lock 要过 ADR-008（离线产物体积、气隙）与 ADR-009（白名单登记），本稿不替它决定。
+- **OTel 依赖**：`opentelemetry-api` 已在 lock，但 sdk/exporter 只在 `pyproject` extra——**当前交付镜像装上后 span 一个都导不出去**。是否把 sdk/exporter 进 lock 要过 ADR-008（离线产物体积、气隙）与 ADR-009（白名单登记），本稿不替它决定（**需用户裁决**）。
+- **collector 是否进离线交付物：与 ADR-010 决策 6 冲突**：`docs/adr/ADR-010:61` 明文写「collector 本身必须进 ADR-008 的离线交付物」；而 §3.8 的建议是「默认不打包 collector」。**这是对现行 ADR 的偏离**，需在 ADR-010 回填决策或交用户裁决（**需用户裁决**），本稿不预设结论。
 - **`/v1/capabilities`**：research/12 §6.4 建议 Pumice 补一个带 `features.sse: bool` 的自省端点；本轮未在 Pumice 找到对应物（`/v1/ready` 只报引擎）。可作为 ⑤ 之后的顺手项，不在本稿契约草案内。
+
+### 待用户裁决的 5 件事项（本稿不预设结论）
+
+| # | 事项 | 现象/依据 | 不裁定的代价 |
+|---|---|---|---|
+| 1 | **OTel sdk/exporter 是否进 `requirements.lock.txt` 与交付镜像** | lock 只有 `opentelemetry-api==1.46.1`（`:19`），sdk/exporter 只在 `pyproject` extra | NFR-OBS-5「起 collector 断言收到 span」静态不成立 |
+| 2 | **pdf.js 资源 vs 1 MB 预算（research/14）** | 全量补齐 +2.04 MB gz，与 gzip 1 MB 预算互斥 | CJK 非嵌入字体/JPX/JBIG2 扫描件渲染空白 |
+| 3 | **OTel Collector 是否进离线交付物** | 本稿 §3.8 建议默认不打包 vs `ADR-010:61` 决策 6 要求必须进 | 与现行 ADR 直接冲突 |
+| 4 | **SSE 事件 `id:` 语义从「状态序号」改「任务事件序号」是否对客户可见地放开** | §3.2 的方案；仓内 5 处文档/注释按旧口径写（见 §六第 3 条） | 口径不明会造成实现与文档矛盾 |
+| 5 | **`memory_limit` 的 HTTP 码：503 还是 507** | 任何 ADR 未固定；选定后要同时改 `app.py` 与 `shared.py` 两份 `_STATUS_BY_CODE` + `_DECLARED_ERROR_STATUSES` | 错误分类与 OpenAPI 响应不一致 |

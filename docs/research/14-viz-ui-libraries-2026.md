@@ -84,17 +84,17 @@
 
 ## 三、按 UI 场景：推荐库 + 实现要点 / 可抄源码路径
 
-### 3.1 bbox 叠加与反白（已经做得对，缺两处细节）
+### 3.1 bbox 叠加与反白（已经做得对，差三处细节）
 
 **现状**（`TraceLayer.tsx`，344 行）：SVG `viewBox` + `clipPath` + `clip-rule="evenodd"` 把「外框 + 选中块」合成一条 `path` 挖洞、渐变流线沿块左缘、`animateMotion` 光点、`useReducedMotion` 停光点保颜色。这是 research/12 推荐的路线，**不需要换库**。
 
 可再补三点，全部来自上游源码：
 
-1. **`vector-effect="non-scaling-stroke"`** —— `docling-trace`（[`docling-ts/docling-components/src/img/ImgTrace.ts`](https://github.com/docling-project/docling-ts/blob/main/docling-components/src/img/ImgTrace.ts)）的 halo(5px 白) + trace(3px 蓝) 双描边就靠它，缩放时线宽恒 1 物理像素。当前 `TraceLayer` 的 `strokeWidth` 是写死的 1.5/2.5，缩放后会变粗。
-2. **`fill-opacity: 0.0001`**（而非 `fill: none`）做命中区——[`ImgPage.ts`](https://github.com/docling-project/docling-ts/blob/main/docling-components/src/img/ImgPage.ts) 的原注：`fill:none` 收不到 `:hover`。
+1. **`vector-effect="non-scaling-stroke"`** —— `docling-trace`（[`docling-ts/docling-components/src/img/ImgTrace.ts`](https://github.com/docling-project/docling-ts/blob/main/docling-components/src/img/ImgTrace.ts)）的 halo(5px 白) + trace(3px 蓝) 双描边就靠它，缩放时线宽恒 1 物理像素。**命中 rect 已加**（`TraceLayer.tsx:331`）；缺的是**流线与节点描边**（`:208`/`:219`/`:237`/`:245`/`:282`/`:292` 的 `strokeWidth` 写死且未加 `vectorEffect`，实际值依次为 `{dimmed ? 5 : 9}`、`{dimmed ? 1.5 : 2.5}`、`2.5`、`8`、`{active ? 2 : 1.2}`、`1`，缩放后会变粗）。
+2. **`fill-opacity: 0.0001`**（而非 `fill: none`）做命中区——[`ImgPage.ts`](https://github.com/docling-project/docling-ts/blob/main/docling-components/src/img/ImgPage.ts) 的原注：`fill:none` 收不到 `:hover`。**本仓已有**（`TraceLayer.tsx:326` `fillOpacity={active ? 0.26 : hovered ? 0.14 : 0.0001}`），无需重做。
 3. **唯一坐标换算函数** [`item/index.ts normalBbox()`](https://github.com/docling-project/docling-ts/blob/main/docling-components/src/item/index.ts)（5 行）——本仓 `BBox` 已是 0..1 左上原点，不需要翻转，但值得在 `lib/utils.ts` 里放一个同名的 `toPageRect(bbox, viewport)`，把换算收敛到一处。
 
-**图层 pointer-events 四级规则**（`pdf.js` [`web/annotation_layer_builder.css`](https://github.com/mozilla/pdf.js/blob/master/web/annotation_layer_builder.css)）：层 `pointer-events: none` → 内容 `none` → 每个命中元素 `auto` → 选择态 `none`。`TraceLayer` 现在整层接收指针，会挡文本选择——加文本层后必须照这套改。
+**图层 pointer-events 分级**（`pdf.js` [`web/annotation_layer_builder.css`](https://github.com/mozilla/pdf.js/blob/master/web/annotation_layer_builder.css)）：层 `pointer-events: none` → 内容 `none` → 每个命中元素 `auto` → 选择态 `none`。**层已经是 `pointer-events-none`**（`TraceLayer.tsx:154`），只有命中 rect 是 `pointerEvents: "all"`（`:332`）——加文本层后需复核这个 `all` 是否遮挡文本选区，而不是重做分层。
 
 ### 3.2 缩放 / 平移
 
@@ -116,7 +116,7 @@
 
 ### 3.5 进度 / 流式体验
 
-- **逐页进度**：`@base-ui/react/progress`（3.55 KB gz，零新包）。数据侧要等服务端按 research/15 的 `event=page|stage` 出事件——**当前 `JobEvent` 只有 `seq` + `status`**（`api_models.py:64-72`），UI 拿不到逐页信息，现在动手只能做假进度条（不要做）。
+- **逐页进度**：`@base-ui/react/progress`（3.55 KB gz，零新包）。数据侧要等服务端按 research/15 的 `event=page|stage` 出事件——**前端 `api.ts:67-70` 的 `JobEvent` 只声明了 `seq` + `status`**（后端 `api_models.py:64-72` 已发全量状态字段 9 个：seq/status/jobId/requestId/createdAt/finishedAt/warnings/error/result，但没有逐页信息），UI 拿不到逐页数据，现在动手只能做假进度条（不要做）。
 - **块级渐显高亮**：`motion` 的 `staggerChildren` 慎用——`primitives.tsx` 里已写明「整组一次升起淡入即可；200 个块的文档逐个延迟会让人等十几秒」。要「块级渐显」应做**视口内触发**（IntersectionObserver + `whileInView`），且限前 N 项。
 - **toast**：`sonner`（9.7 KB gz）。当前失败反馈只有顶栏一行文字（`TopBar` 的 `error`）——SSE 断流、原文 410、渲染失败都会静默变成状态栏文本，用户会以为没反应。
 - **命令面板 / 图标**：已在（`cmdk` + `lucide-react`）。
@@ -128,7 +128,7 @@
 | **docling-serve** UI | 1,982★ / 2026-12-15 / MIT | React 19.3 + Vite 8.3 + Tailwind 4.3 + `radix-ui` 1.6 + `@tanstack/react-query` + `sonner` 2.0.8 + `@docling/docling-components` | ① **`DocumentView` 的做法是把 web components 首次使用时动态 `import()`**（注释原文 "Loaded on first use, so the web components stay out of the main bundle"）；② 图片 blob URL 必须在 `useEffect` 清理里 `revokeObjectURL`；③ timings 徽章 5 行 | **可抄**（技术栈几乎同构，MIT） |
 | **RAGFlow** web | 95,842★ / 2026-12-24 / Apache-2.0（主分支已是 Go） | React **18.2** + Vite **7.3** + Tailwind **3**（不是 19/8/4！） | ① [`web/src/utils/document-util.ts`](https://github.com/infiniflow/ragflow/blob/main/web/src/utils/document-util.ts) 的 `buildChunkHighlights`（坐标与页面尺寸解耦）；② [`web/src/components/document-preview/pdf-preview.tsx`](https://github.com/infiniflow/ragflow/blob/main/web/src/components/document-preview/pdf-preview.tsx) 用 `react-pdf-highlighter`（锁 `^6.1.0`）+ `workerSrc="/pdfjs-dist/pdf.worker.min.js"` 本地路径；③ 它依赖 `@tanstack/react-table`+`react-virtual` | **只抄契约**：它用的 highlighter 已两年未更新，别跟着引 |
 | **MinerU** WebUI | 85,640★ / 2026-12-24 / 代码 Apache-2.0（权重 AGPL） | **Gradio ≥6.21,<7**（`mineru/kit/commands/webui.py` 强制检查版本） | 无前端源码可抄；但它的「点原文区域 → 高亮解析结果 / 点结果 → 跳回原文」交互语义（`docs/en/usage/webui.md` §Compare results with the source）是产品级的参照 | **只作交互参照** |
-| **pdf.js 官方 demo**（`web/`） | 54,320★ / 2026-12-23 / Apache-2.0 | 原生 JS + 自研 CSS | 文本层/注释层 CSS 与本仓要补的东西完全对应（`web/text_layer_builder.css` 4.4 KB / `annotation_layer_builder.css` 12.2 KB） | **源码复制即可**（Apache-2.0，需带 NOTICE） |
+| **pdf.js 官方 demo**（`web/`） | 54,320★ / 2026-12-23 / Apache-2.0 | 原生 JS + 自研 CSS | 文本层/注释层 CSS 与本仓要补的东西完全对应（`web/text_layer_builder.css` 4.4 KB / `annotation_layer_builder.css` 12.2 KB） | **源码复制即可**（Apache-2.0，需带 NOTICE；注意本仓 `node_modules/pdfjs-dist/web/` 只有 `pdf_viewer.css`，builder 文件需从上游 repo 取） |
 | **label-studio** | 28,922★ / 2026-12-24 / Apache-2.0 | React 18.3 + konva 8 + d3 5 + `@tanstack/react-table` 8 | `web/libs/editor/src/tags/object/Pdf.jsx`（PDF 标注标签）；KonvaVector 一批组件 | **只作参照**（栈差异大、React 18） |
 | **2026 新项目** | `run-llama/liteparse`（13,783★，Apache-2.0，Rust，含 WASM 包）：`docs/.../visual-citations.mdx` 用 **PDF 点值 + 左上原点** 给 `text_items[{text,x,y,width,height}]`，与 Pumice 0..1 归一化可互转；`myhloli/DocVortex`（100★，MIT，与 research/12 §3.1 的 DocVortex ratio 结论一致）；`afizs/docnano`（71★，Python+Gradio） | — | — | 无可直接复用的 UI 组件；liteparse 的坐标口径可作对照 | **观察** |
 
@@ -141,7 +141,7 @@
 | PDF 逐页渲染 | `DocumentViewport.tsx`（350 行）：pdf.js canvas、5 档缩放、换缩放先 `cancel` 旧任务、选中块按 bbox 滚到 1/3 处 | pdf.js 官方 viewer | ⚠️ **每次缩放全量重画所有页**；无虚拟化 |
 | **文本层** | **无**（只有 canvas） | pdf.js `TextLayer`（`pdfjs-dist` 已导出，无需新包） | ❌ **文本不可选中 / 不可复制 / 不可搜索** —— 最大缺口 |
 | 注释层 | 无 | pdf.js `AnnotationLayer`（同样已导出） | 需要链接/表单热区时再补 |
-| bbox 反白叠加 | `TraceLayer.tsx`（344 行）：`viewBox` + `clipPath evenodd`、渐变流线、`animateMotion` 光点、reduced-motion 降级 | docling-ts `ImgPage.ts` / `ImgTrace.ts` | ⚠️ 缺 `vector-effect="non-scaling-stroke"`；缺 `fill-opacity:0.0001` 命中区；层未做 pointer-events 分级（会挡文本选择） |
+| bbox 反白叠加 | `TraceLayer.tsx`（344 行）：`viewBox` + `clipPath evenodd`、渐变流线、`animateMotion` 光点、reduced-motion 降级；命中 rect 已有 `fillOpacity=0.0001`（`:326`）与 `vectorEffect="non-scaling-stroke"`（`:331`） | docling-ts `ImgPage.ts` / `ImgTrace.ts` | ⚠️ 流线与节点描边（`:208/219/237/245/282/292`）缺 `vector-effect`；命中 rect `pointerEvents:"all"`（`:332`）在叠文本层后需复核是否遮挡选区 |
 | 缩放/平移 | 5 档按钮，无滚轮/拖拽/双指 | `react-zoom-pan-pinch` | ❌ 无手势 |
 | 逐页质量光谱 | `QualitySpectrum.tsx`（268 行）+ `Chart` | docling confidence 四档 | ✅ 已领先（上游 HTTP 面无逐页） |
 | 结构总览 / 每页分段条 | `StructureOverview.tsx`（229 行） | RAGFlow page 视图 / tremor `BarList` | ✅ 已有 |
@@ -151,7 +151,7 @@
 | 路由式视图过渡 | `primitives.tsx` `ViewSwap`（原生 `startViewTransition`） | `motion/react-animate-view` | ⚠️ **零调用**（`grep ViewSwap` 只命中定义）——死代码，且 Firefox 128–143 需回退 |
 | 数字滚动 | `Ticker.tsx`（72 行） | — | ✅ 已有 |
 | 落地态反馈 | `TopBar.tsx` 的 `error` 一行文本 | `sonner` | ❌ 无 toast：SSE 断流/410/渲染失败无声 |
-| 逐页进度 | 无（`JobEvent` 只有 `seq`+`status`） | research/15 §3 契约草案 | ❌ 依赖服务端先出事件 |
+| 逐页进度 | 无（前端 `api.ts:67-70` 的 `JobEvent` 只声明 `seq`+`status`） | research/15 §3 契约草案 | ❌ 依赖服务端先出事件 |
 | 页面图 / pdf.js 资源 | dist 内**无** `cmaps`/`standard_fonts`/`wasm`/`iccs` | Lector 默认从 CDN 取（不能抄） | ❌ **CJK 非嵌入字体、JPX/JBIG2 扫描件渲染空白** |
 | 虚拟化 / 表格 | 无 | TanStack | ❌ 无 |
 
@@ -161,7 +161,7 @@
 
 **体积（实测，2026-12-24）**
 
-- 当前 `src/pumice/ui/dist`：`du -sk` = **3,348 KB**；全文件 gzip 合计 **1,057,151 B = 1.008 MiB**。CI 门禁只查原始 <10 MB（`.github/workflows/ci.yml:47-50`），但 ADR-014 写的预算是「gzip 后 1 MB 内」——**已经贴着线超了 8 KB**。
+- 当前 `src/pumice/ui/dist`：`du -sk` = **3,348 KB**；全文件 gzip 合计 **1,057,151 B = 1.008 MiB**。CI 门禁只查原始 <10 MB（`.github/workflows/ci.yml:47-50`），其注释写「ADR-014 预算：gzip 后 1 MB 内」但 `docs/adr/ADR-014` 正文并无该预算条款，`grep 预算` 零命中——**gzip 预算只存在于 CI 注释，门禁并不查**，这是应补的缺口（照现状「已贴着线」这个事实不成立，只是无约束）。
 - 大头拆解：`pdf.worker.min` 378.4 KB gz、`echarts` 352.2 KB gz、`index` 204.5 KB gz、`react` 67.1 KB gz、`motion` 45.0 KB gz、`css` 7.7 KB gz。
 - **ECharts 按名导入实测**：改 `Chart.tsx` + 新增 `chart-parts.ts`（只导出 `BarChart`/`LineChart`/`Grid|Legend|Tooltip|CanvasRenderer`）→ 产物 2,828 KB / **886,486 B gz = 0.845 MiB**，省 **170,355 B（166.4 KB gz）**；`tsc -b` 退出 0、`vite build` 成功（在 `/tmp/fe2` 拷贝上跑，未动仓库）。带 `PieChart` 时 188.4 KB gz（`PieChart` 在 `Chart.tsx:27` 注册了但 `src/` 里**没有任何 option 用 `type: "pie"`** → 可以直接删）。
 - **pdf.js 资源绝不能全量随包**（实测 gzip）：`cmaps` 169 文件 982,813 B；`standard_fonts` 16 文件 544,973 B；`wasm` 15 文件 507,602 B（`jbig2.wasm` 41.1 KB、`openjpeg.wasm` 70.6 KB、`qcms_bg.wasm` 35.5 KB、`quickjs-eval.wasm` 216.7 KB，其余为 `*_nowasm_fallback.js` 与许可文件）；`iccs` 2 文件 10,484 B。合计 **+2.04 MB gz**。
@@ -191,11 +191,22 @@
 
 ## 六、落地动作（按投入产出排序）
 
+**先读：每引一个新前端依赖都要走完这 4 步（前 3 步有测试/CI 钉住，第 4 步靠人工同步）**
+
+1. `frontend/package.json` 声明（ADR-014:113-116：「依赖必须声明且与 lockfile 一致」，源码 import 的每个包都要声明）+ `npm install --package-lock-only` 重生成 `package-lock.json`（手拼 `node_modules` 会让 `npm ci` 失败；CI 的 `npm ci --prefix frontend`（`.github/workflows/ci.yml:20` 缓存 `frontend/package-lock.json`）就是这条的守卫）。
+2. 跑 `python3 frontend/scripts/collect-runtime-licenses.py --write` 重生成 `frontend/runtime-licenses.json`（`tests/test_ui_licenses.py:40-51` 要求白名单 `npm:` 集合与它完全相等；`:93-107` 还禁止「登记了但产物里没有」的死依赖）。
+3. `config/license-whitelist.json` 的 `npm:` 前缀登记新包及其传递依赖 → 再 `cp config/license-whitelist.json src/pumice/data/license-whitelist.json`（`tests/test_delivery_deps.py:143-161` 的 `test_packaged_whitelist_copy_matches_the_source_of_truth` 逐字节比对两份，`assert packaged == source` 在 `:157`）。
+4. 更新 `src/pumice/ui/vendor/LICENSES.md` 的「运行时依赖（N 个）」计数与条目——**这一步没有测试断言**（`tests/test_ui.py:49-53` 只查 `/ui/vendor/LICENSE` 正文含 "Apache License"，不查 `LICENSES.md` 的计数），靠人工同步。
+
+---
+
+### 落地动作清单
+
 1. **`frontend/src/components/Chart.tsx` + 新 `frontend/src/components/chart-parts.ts`：ECharts 改按名导入，删掉未用的 `PieChart`。**
    改法（已验证编译通过）：新文件只 `export { BarChart, LineChart } from "echarts/charts"`、`export { GridComponent, LegendComponent, TooltipComponent } from "echarts/components"`、`export { CanvasRenderer } from "echarts/renderers"`；`Chart.tsx` 里把 `Promise.all([import("echarts/core"), import("echarts/charts"), import("echarts/components"), import("echarts/renderers")])` 换成 `Promise.all([import("echarts/core"), import("./chart-parts")])`，`use` 用 `parts.XXX`。收益：**−166.4 KB gz**（1.008 → 0.845 MiB），零新依赖、零许可变更、零外网串。风险：`EChartsOption` 类型仍从 `"echarts"` 引（保持原样即可，不影响运行时）。
 
 2. **`frontend/src/components/DocumentViewport.tsx`：加 pdf.js 文本层。**
-   `import { TextLayer } from "pdfjs-dist"`（`build/pdf.mjs` 已导出，`types/src/display/text_layer.d.ts` 给出 `new TextLayer({ textContentSource: page.streamTextContent(), container, viewport })` + `render()`）；每页在 `<canvas>` 之上加一个 `<div className="textLayer">`；CSS 只抄 `pdfjs-dist/web/pdf_viewer.css` 的 `.textLayer` 段（或 `text_layer_builder.css` 4.4 KB），**并自己把 `--total-scale-factor` 与 `--scale-round-x/y` 设到 `.page-wrap` 上**（pdf.js 自己的 `.pdfViewer .page` 才定义这两个变量，见 `pdf_viewer.css:6370-6374`；`TextLayer` 构造函数会调 `setLayerDimensions` 用它们算宽高，不设就是 0 尺寸）。配套把 `TraceLayer` 改成 `pointer-events: none` + 命中元素 `auto`（§三.1 的四级规则）。收益：文本可选/可复制/可搜索 + 高亮，是本轮**视觉体验**最大提升。
+   `import { TextLayer } from "pdfjs-dist"`（`build/pdf.mjs` 已导出，`types/src/display/text_layer.d.ts` 给出 `new TextLayer({ textContentSource: page.streamTextContent(), container, viewport })` + `render()`）；每页在 `<canvas>` 之上加一个 `<div className="textLayer">`；CSS 直接从本仓已有的 `node_modules/pdfjs-dist/web/pdf_viewer.css` 拄 `.textLayer` 段（本仓该目录**无** `text_layer_builder.css`）：**并自己把 `--total-scale-factor` 与 `--scale-round-x/y` 设到 `.page-wrap` 上**（pdf.js 自己的 `.pdfViewer .page` 才定义这两个变量，见 `pdf_viewer.css:6370-6374`；`TextLayer` 构造函数会调 `setLayerDimensions`，这两个变量未定义时 width 声明无效、尺寸算不出）。配套把 `TraceLayer` 的**命中 rect** `pointerEvents:"all"`（`:332`）复核是否遮挡文本选区（层本身已 `pointer-events-none`，`:154`）。收益：文本可选/可复制/可搜索 + 高亮，是本轮**视觉体验**最大提升。
 
 3. **`frontend/src/components/DocumentViewport.tsx` + 新 `frontend/src/hooks/useViewportZoom.ts`：手势缩放平移，并只重画视口内页面。**
    优先 `react-zoom-pan-pinch@4.4.0`（15.9 KB gz）；同时把现有 `for (const view of pages)` 的全量渲染改成「可见页 ±1」，保留 `renderTasksRef` 的 cancel 语义。收益：去掉「点一次缩放等 20 个 canvas」的卡顿。
@@ -203,8 +214,8 @@
 4. **`frontend/src/components/BlockList.tsx` + `DocumentViewport.tsx`：`@tanstack/react-virtual`（13.4 KB gz）虚拟化块列表与页面列表。**
    注意 `BlockList` 的 `spotlightRefs`（`Map<index, span>`）在虚拟化后会随卸载消失，需要改成事件内联查 `e.currentTarget.querySelector`；选中项滚入视野的 `querySelector` 也要换成 `virtualizer.scrollToIndex`。
 
-5. **`frontend/src/main.tsx` / `App.tsx` + 新 `frontend/src/components/Toaster.tsx`：接 `sonner`（9.7 KB gz），并把死代码 `ViewSwap` 换成 `motion/react-animate-view` 的 `AnimateView`（3.4 KB gz，React 19.3 原生 ViewTransition）。**
-   `sonner` 用在：SSE 断流（`sse.ts` 的 `onError`）、原文 410、渲染失败；`AnimateView` 用在分栏/视图切换。需在 `package.json` 加 `sonner`、登记（无传递依赖）、`import "sonner/dist/styles.css"`。
+5. **`frontend/src/main.tsx` / `App.tsx` + 新 `frontend/src/components/Toaster.tsx`：接 `sonner`（9.7 KB gz），并把 `motion/react-animate-view` 的 `AnimateView`（3.4 KB gz，React 19.3 原生 ViewTransition）引到具体视图切换点（需先定落点；`ViewSwap` 零调用，单独决定删留）。**
+   `sonner` 用在：SSE 断流（`sse.ts` 的 `onError`）、原文 410、渲染失败；`AnimateView` 用在分栏/视图切换。需走上方「4 步」（无传递依赖）、`import "sonner/dist/styles.css"`。
    逐页进度条（`@base-ui/react/progress`，3.55 KB gz 零新包）**排在服务端按 research/15 出 `event=page|stage` 之后**——现在做只能画假进度。
 
 ---

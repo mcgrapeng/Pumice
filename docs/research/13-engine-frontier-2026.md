@@ -35,7 +35,7 @@ GPU OCR 自建已删除（`capability-upgrade-tasks.md` UG-14）；Office 不走
 | run-llama/liteparse | 13,783 | 12-24 | node-v2.26.0 12-17 | Apache-2.0 | OCRia-nano 单独许可（opt-in，未取到） | **可选插件** |
 | opendatalab/MinerU-Diffusion | 623 | 06-18 | 无 | MIT | 论文项目，未取到 | 仅借鉴（结构模型思路） |
 | poloclub/unitable | 539 | 04-21 | 无 | MIT | 未取到 | 仅借鉴（TSR 研究） |
-| PaddlePaddle/PaddleOCR | 94,905 | 12-03 | v3.8.0 12-03 | Apache-2.0 | PaddleOCR-VL-1.8(0.9B) + PP-DocLayoutV4，待核 | **可选插件**（GPU，例外通道） |
+| PaddlePaddle/PaddleOCR | 94,905 | 12-03 | v3.8.0 12-03 | Apache-2.0 | PaddleOCR-VL-1.8(0.9B) + PP-DocLayoutV4，待核 | **观察**（本轮不做；客户自备 HTTP 服务才走例外通道，不重开 UG-14） |
 | zai-org/GLM-OCR | 7,642 | 10-14 | v0.1.5 04-08 | Apache-2.0 | README 自述模型 MIT、PP-DocLayoutV3 Apache-2.0 | **可选插件**（须先裁定 pymupdf AGPL 传递） |
 | studio-dots-ai/dots.ocr（→ rednote-hilab/dots.mocr 431★） | 9,285 | 03-24 | 无 | MIT + `dots.mocr LICENSE AGREEMENT`（附加条款全文已读） | 附加条款即权重条款 | **可选插件**（条款有硬约束，见 §四） |
 | deepseek-ai/DeepSeek-OCR-2 | 3,749 | 02-03 | 无 | Apache-2.0 | 待核 | **可选插件** |
@@ -155,14 +155,14 @@ Pumice `formats.py:267 detect_format` 用 magic + 扩展名，已满足；magika
 
 ### 2.3 新增可选插件（走例外通道 `PUMICE_ALLOW_EXCEPTION_PLUGINS`，不进默认镜像）
 
-统一形态建议：**一律走 HTTP 外部服务**（如 `mineru.py:512` 的 `local_service=("127.0.0.1:8000",)` +
+统一形态建议：**一律走 HTTP 外部服务**（如 `mineru.py:519` 的 `local_service=("127.0.0.1:8000",)` +
 `egress=()` 模式），Pumice 侧只写一个 `PluginSpec`，不改 `formats.py` 既有档位、
 只在 `_PDF_TIER` 之后追加一个新的**可选档**（不进 `_PDF_TIER`，避免默认路由把客户环境带崩）。
 
 | 候选 | 建议形态 | 理由 |
 |---|---|---|
 | MinerU 4.x | **改 `mineru.py` 协议，仍是 HTTP 插件** | 见 2.5 关键风险；权重 AGPL 与附加条款留在服务侧，Pumice 只发 HTTP |
-| PaddleOCR-VL-1.8 / PP-StructureV3 | 新增 `paddleocr-vl` 插件，`requires_gpu=True`、`egress=()`、`local_service` | 提供表格单元坐标（PP-StructureV3 文档自述），是 `pdf_blocks.py` 目前缺的 span 来源；GPU 需求与 UG-14「不自建 GPU OCR」不冲突——它是**客户既有服务** |
+| PaddleOCR-VL-1.8 / PP-StructureV3 | 新增 `paddleocr-vl` 插件（本轮观察，形态备查），`requires_gpu=True`、`egress=()`、`local_service` | 提供表格单元坐标（PP-StructureV3 文档自述），是 `pdf_blocks.py` 目前缺的 span 来源；GPU 需求与 UG-14「不自建 GPU OCR」不冲突——它是**客户既有服务** |
 | GLM-OCR | 新增 `glm-ocr` 插件（HTTP），**先裁定 pymupdf 传递** | README 自述代码 Apache-2.0 + 模型 MIT + PP-DocLayoutV3 Apache-2.0，许可很干净；但 PyPI `glmocr` 0.1.5 的 deps **含 `pymupdf`（AGPL）** → 若走 HTTP 服务侧则 AGPL 不过 Pumice 边界，若 `pip install glmocr` 则直接污染默认镜像 |
 | dots.mocr | 新增 `dots-ocr` 插件（HTTP） | 权重受 `dots.mocr LICENSE AGREEMENT` 约束（见 §四），条款禁止「未经授权的出版物数字化/批量抓取」，还带「中国法 + 杭州仲裁」与「90 天内迁移到新版本否则自动终止」。**装插件本身可，但必须在 `install_hint` 与文档里逐条列出这些义务** |
 | DeepSeek-OCR-2 | 可选插件（HTTP） | 代码 Apache-2.0；权重许可待核 → 在核清前只能作 `exception=True` |
@@ -243,7 +243,7 @@ Pumice 侧的**能力已经有、只是没接进 `content_origin`**（这是零�
 - `office_docx.py:364` 已读 `word/footnotes.xml`、`word/endnotes.xml`、`word/comments.xml`
   → 可分别标 `footnote`/`endnote`/`annotation`，但当前统一落 `body`（16 号文档 §3.4 的 C 类）。
 - `office_docx.py:193 _heading_level` 已算标题层级 → 可标 `title`。
-- `office_pptx.py:237 _comments_by_slide`、`:445 pumice__blocks` 的 chart 分支（`:365`）
+- `office_pptx.py:237 _comments_by_slide`、`:445 pumice__blocks` 的 chart 分支（`:365 has_chart` 守卫，`:367 _chart_text`）
   → 可标 `annotation`/`chart`/`notes`。
 - `office_xlsx.py:246 pumice__sheets` + `office_xlsx_xml.py:176 parse_sheet_fine`
   → 公式已读（`:213 formulas`），可标 `formula`；图表点数可标 `chart`。
@@ -258,12 +258,12 @@ Pumice 侧的**能力已经有、只是没接进 `content_origin`**（这是零�
 | `xlsx_conditional_formatting`（`:97`）/`xlsx_charts`（`:99`）/`xlsx_pivot_count`（`:384`）/`xlsx_external_links`（`:500`） | 有 | 部分（`office_xlsx_xml.py:201 conditional`、图表、`part_inventory` 计数） | 需提升为可断言字段 |
 | `pptx_group_max_depth`（`:524`）/`slide_animations`（`:510`） | 有 | group 坐标已处理（`office_pptx.py:126 grpSpPr`），**动画无** | 动画需读 `p:timing`，本轮无任何候选能提供 |
 | `reading_order: List[int]`（`:343`） | 有 | 无字段，**靠列表序表达**（16 号文档 §3.4 归 D） | 与 `bench/corpus.py` 的 `pdf_columns` **当前必失败**直接相关 |
-| `pdf_struct_elements`（`:540`）/`pdf_page_struct_map`（`:545`） | 有 | 无 | `pdf_inspector.py:396-397` 未用 `extract_structure_elements_bytes` → 本轮最容易补的一项 |
+| `pdf_struct_elements`（`:540`）/`pdf_page_struct_map`（`:542`） | 有 | 无 | `pdf_inspector.py:396-397` 未用 `extract_structure_elements_bytes` → 本轮最容易补的一项 |
 | `footnote_anchors`（`:107`）/`comment_anchors`（`:109`） | 有 | 无 | `office_docx.py:371-380` 已读注释/脚注正文，未建锚点索引 |
 | `caption`（`:254 CaptionEntry{index,text,content_type,anchor_paragraph_index}`） | 有 | 无 | `ImageBlock.caption`（`schema.py:128`）只有字符串 |
 | `char_basis_length`（`:234`）/`char_segments`（`:252`） | 有 | `schema.py` 只有 `char_start/char_end/char_basis`（`:115-119`） | 16 号文档矛盾 5 已记 |
 | `source_quality`（`:260`，5 值） | 有 | 无 | `ImageTextSource`（`:23`）同样无 |
-| `is_hidden`（`:105`） | 有 | 无（`office_pptx.py:302` 只产 warning `pptx_hidden_slide`） | 隐藏页已检出、未进字段 |
+| `is_hidden`（`:105`） | 有 | 无（`office_pptx.py:304` 只产 warning `pptx_hidden_slide`） | 隐藏页已检出、未进字段 |
 | `image_index`（`:119`）/ 图片字节出口 | 有（`include_image=true`） | `ImageBlock` 只有 `image_id`（`schema.py:129`） | 16 号文档 §3.3 已列为真实能力差 |
 | `ole_objects` / `shape_hyperlink_urls` / `pptx_custom_properties` | 有 | 有处理（`office_pptx.py`）但无字段化 | 同上 |
 
@@ -299,7 +299,7 @@ Pumice 已继承并加强：warn/to_engine_warnings_dict（`base.py:1085`）、`
 | DocVortex | MIT（PyPI 表达式 `MIT AND Apache-2.0 AND BSD-3-Clause`） | 无（magika 的 ONNX 内置随包） | 无 httpx/requests、无 telemetry（全仓 grep 仅 tools 命中） | 仅借鉴，不接入（与 MinerU 版本强绑定） |
 | hayro | Apache-2.0 / MIT | 无 | 无 | 可选插件，待核绑定形态 |
 | liteparse | Apache-2.0，deps 空 | **OCRia-nano 单独许可**（opt-in，未取到） | Office 需 LibreOffice；默认不开 OCR 则无模型 | 可选插件，OCR 路径须单独裁定 |
-| PaddleOCR-VL | Apache-2.0 | PP-DocLayoutV4 等权重待核 | 可用 `BUILD_FOR_OFFLINE=true` 范本（07 号文档） | 可选（GPU 例外通道） |
+| PaddleOCR-VL | Apache-2.0 | PP-DocLayoutV4 等权重待核 | 可用 `BUILD_FOR_OFFLINE=true` 范本（07 号文档） | 观察（本轮不做；同 §五「不建议本轮做」） |
 | GLM-OCR | README 自述代码 Apache-2.0 / 模型 MIT | 同上 | PyPI `glmocr` deps **含 `pymupdf`（AGPL）**；另有 hosted 云 API（禁止用于气隙） | **先裁定传递**；走 HTTP 服务侧可绕开 |
 | dots.mocr | MIT + `LICENSE AGREEMENT`：禁止未经授权的出版物数字化/批量抓取；隐私与 GDPR/HIPAA 条款；**中国法 + 杭州仲裁**；发布前需「Built with dots.mocr」；**90 天内迁移到新版否则自动终止**；发现漏洞不得披露 | 附加条款即权重条款 | API-Service Exception（`:2.4`）：只经 API 访问则不适用该协议 | 可选插件 + 条款全文写入 install_hint |
 | datalab 全系（marker/surya/chandra） | Apache-2.0 | **modified OpenRAIL-M：$5M 收入门槛 + Output 传染** | — | 否决 |
@@ -369,7 +369,7 @@ Pumice 已继承并加强：warn/to_engine_warnings_dict（`base.py:1085`）、`
    Unlimited-OCR、DeepSeek-OCR-2、LightOnOCR、Dolphin、MiniCPM-OCR、liteparse 的 OCRia-nano
    权重许可全部**未当日复核**。
 3. GOT-OCR2.0 仓根无 LICENSE（只在 `GOT-OCR-2.0-master/` 子目录）；DeepSeek-OCR-1 权重许可未核。
-4. `hayro` 的 Python/CLI 绑定形态、`liteparse` 的 Python API 覆盖面，本轮只核了仓库元数据与 wheel 体积。
+4. `hayro` 的 Python/CLI 绑定形态、`liteparse` 的 Python API 覆盖面，本轮只核了**仓库元数据**（hayro 是 Rust crate，PyPI 查不到包；liteparse 已在 PyPI 直查到 `liteparse==2.26.0`，见 §一与 §Sources，但 Python API 覆盖面未核）。
 
 **仓内矛盾（沿用 16 号文档，本轮新增或确认）**
 5. `docs/research/11-capability-upgrade-recheck.md:9` 说默认栈「不引入模型权重或 ONNX Runtime」，
@@ -398,6 +398,11 @@ Pumice 已继承并加强：warn/to_engine_warnings_dict（`base.py:1085`）、`
 
 ## Sources
 
+**可复算命令**（`stars` / `pushed_at` / `license.spdx_id` / 最新 release）：
+`gh api repos/<owner>/<repo> --jq '.stargazers_count,.pushed_at,.license.spdx_id'` 与
+`gh api repos/<owner>/<repo>/releases/latest --jq '.tag_name,.published_at'`；
+PyPI 侧：`curl -s https://pypi.org/pypi/<name>/json`（取 `info.version`/`info.requires_dist`/`urls[].size`）。
+查询日期均为 2026-12-24（UTC）。
 **本次 GitHub API 直查（2026-12-24）**：`opendatalab/MinerU`、`firecrawl/pdf-inspector`、
 `firecrawl/anydoc`、`myhloli/DocVortex`、`LaurenzV/hayro`、`run-llama/liteparse`、
 `opendatalab/MinerU-Diffusion`、`poloclub/unitable`、`PaddlePaddle/PaddleOCR`、`zai-org/GLM-OCR`、

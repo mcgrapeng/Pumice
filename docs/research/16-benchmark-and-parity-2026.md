@@ -43,12 +43,12 @@
 
 | 指标 | 源码路径 | 实现事实 | 许可风险 |
 |---|---|---|---|
-| **TEDS** | `OmniDocBench:src/metrics/table_metric.py`（`TEDS.load_html_tree` / `evaluate`，用 `apted.APTED` + `lxml.html`）；`opendataloader-bench:src/evaluator_table.py`（同源，头注写明源自 PubTabNet/Apache-2.0）；`docling-eval:docling_eval/evaluators/table/teds.py`（`TEDScorer`） | 树编辑距离相似度；`structure_only` 变体忽略单元格文本 | **`OmniDocBench` 的 table_metric.py 为 Apache-2.0（IBM 版权头），但 `cal_metric.py` `import Levenshtein`** |
+| **TEDS** | `OmniDocBench:src/metrics/table_metric.py`（`TEDS.load_html_tree` / `evaluate`，用 `apted.APTED` + `lxml.html`）；`opendataloader-bench:src/evaluator_table.py`（同源，头注写明源自 PubTabNet/Apache-2.0）；`docling-eval:docling_eval/evaluators/table/teds.py`（`TEDScorer`） | 树编辑距离相似度；`structure_only` 变体忽略单元格文本 | **`OmniDocBench` 的 table_metric.py 头为 Apache-2.0（IBM 版权头），但该文件自身 `:12 import Levenshtein`（GPL-2.0-or-later）与 `:14 from apted import APTED`**——与 `cal_metric.py` 同属**不可抄** |
 | **TextED** | `OmniDocBench:src/metrics/cal_metric.py:359 @METRIC_REGISTRY.register("Edit_dist")` | `Levenshtein.distance(pred, gt) / max(len(pred), len(gt))`，按页聚合 | 🔴 **`Levenshtein`/`python-Levenshtein` 是 GPL-2.0-or-later `[已核验·GitHub 2026-12-24: rapidfuzz/Levenshtein LICENSE]`** → **不可抄 ODB 的度量源码** |
 | **BLEU / METEOR** | 同上 `call_BLEU` / `call_METEOR`，走 `evaluate.load(...)` | 依赖 HF `evaluate` + nltk | 工具许可宽松；数据仍不可商用 |
 | **阅读顺序（ODB）** | `OmniDocBench:src/dataset/end2end_dataset.py:240 get_order_paired` | `Levenshtein.distance(gt, pred) / max(len)`，序列是**匹配到的 GT 块序号按预测顺序重排**；配置在 `configs/end2end.yaml` 的 `reading_order.metric: [Edit_dist]` | 同上 GPL 依赖 |
 | **CDM（公式）** | `OmniDocBench:src/metrics/cdm_metric.py` + `src/metrics/cdm/modules/*`（katex/mediapipe/ransac） | 渲染后视觉比对，需 TeX/node 环境 | 重依赖，不适合进 CI |
-| **NID / NID-S（阅读顺序）** | `opendataloader-bench:src/evaluator_reading_order.py` | 去空白后 `rapidfuzz.fuzz.ratio(gt, pred)/100`；`-S` 先去 `<table>` | 依赖 **rapidfuzz（MIT）** `[已核验·GitHub 2026-12-24]` |
+| **NID / NID-S（阅读顺序）** | `opendataloader-bench:src/evaluator_reading_order.py`（单函数 `evaluate_reading_order(gt, pred)` 在 `:22-24`，返回 `(nid_score, nid_s_score)`） | 两个值同一函数里相邻两行算完：`:37 nid_score = fuzz.ratio(gt_normalized, pred_normalized) / 100.0`（全文）；`:38 nid_s_score = fuzz.ratio(gt_stripped_normalized, pred_stripped_normalized) / 100.0`（`-S`，去 `<table>` 靠 `:17-19 _strip_tables` + `:25-35` 预先算好 stripped 串）。`rapidfuzz.fuzz.ratio` 文档自述为 **normalized Indel similarity**，与 README §3.1 的 `1 − distance/(len(gt)+len(pred))` 实测逐值相等（本机 rapidfuzz 3.14.3 对 500 对随机串逐对对比 0 偏差）。 | 依赖 **rapidfuzz（MIT）** `[已核验·GitHub 2026-12-24；上述行号 2026-12-24 重取原文确认]` |
 | **TEDS-S** | `opendataloader-bench:src/evaluator_table.py` | 结构专用变体 | 依赖 apted（MIT） |
 | **MHS / MHS-S（Markdown Hierarchical Similarity）** | `opendataloader-bench:src/evaluator_heading_level.py`（`evaluate_heading_level`） | 把 Markdown 解析成 heading/content 树，APTED 求编辑距离，`1 − edit/max_nodes`；`-S` 忽略文本 | 依赖 **apted（MIT）** `[已核验·GitHub 2026-12-24]` |
 | **opendataloader-bench 门槛** | 仓根 `thresholds.json` | `nid:0.90, teds:0.49, mhs:0.74, table_detection_f1:0.55, elapsed_per_doc:3.0, regression_tolerance:0.02` | **形态可直接照搬**（回归容差 2%） |
@@ -61,7 +61,10 @@
    → Pumice 若做同类指标，只能按**定义自写**（`rapidfuzz` MIT 已允许、或纯 Python Levenshtein），
    不得复制其文件，也**无需**它的 NOTICE（未抄代码即不构成衍生）。
 2. **MHS / NID / TEDS-S 的实现都在 `opendataloader-bench`（Apache-2.0，110★）**，
-   依赖全 MIT/BSD，是本次找到的**最贴合 Pumice 现状的指标集**（它评的正是 Markdown 产物）。
+   运行时依赖已核：`apted>=1.0.3`、`rapidfuzz>=3.14.3`、`beautifulsoup4>=4.14.3`、`lxml>=6.1.0`
+   均为 MIT/BSD 系（`pyproject.toml` 原文）；注意它还有 `easyocr` / `matplotlib` / `pdf2image` / `py-cpuinfo` 四个重依赖
+   （仅跑 OCR/出图时才需要，许可仍宽松）——是本次找到的**最贴合 Pumice 现状的指标集**（它评的正是 Markdown 产物）。
+   与 13 号否决 `opendataloader-pdf` 的理由（`python-certifi` MPL-2.0）**不相干**：那是另一个仓。
 3. OPB 把「**每类错误一条测试**」而非「一个总分」作为一等公民——这直接对得上 Pumice
    现基准「只有一个 text_recall」的短板。
 
@@ -148,7 +151,7 @@
     （节点 = `table/tr/td` + colspan/rowspan 属性，结构编辑距离 / max_nodes）。
 - 若要算带文本的 TEDS，也可自实现（`apted` 是 MIT `[已核验·GitHub 2026-12-24: DatabaseGroup/apted]`），
   但**不引入新依赖**更好：先把「单元格节点 + span 属性」的树算出来即可，文本对齐用 gold 子串兜底。
-- **不得**复制 OmniDocBench 的 `table_metric.py`/`cal_metric.py`（后者引 GPL 的 `Levenshtein`）。
+- **不得**复制 OmniDocBench 的 `table_metric.py`/`cal_metric.py`（**两者都引 GPL 的 `Levenshtein`**：`table_metric.py:12`、`cal_metric.py` 的 `Edit_dist`）。
 
 **(c) 阅读顺序指标**
 
@@ -359,6 +362,12 @@
 ---
 
 ## Sources
+
+**可复算命令**：`gh api repos/<owner>/<repo> --jq '.stargazers_count,.pushed_at,.license.spdx_id'`、
+`gh api repos/<owner>/<repo>/releases/latest --jq '.tag_name,.published_at'`，
+指标源码用 `gh api repos/<owner>/<repo>/contents/<path> --jq '.content' | base64 -d`。
+查询日期 2026-12-24（UTC）。opendataloader-bench 的 `pyproject.toml`、`thresholds.json`、
+`src/evaluator_reading_order.py` 当日已直读原文。
 
 **本次 GitHub API 直查（2026-12-24）**：`opendatalab/OmniDocBench`、`allenai/olmocr`、`datalab-to/omni_parse_bench`、
 `run-llama/ParseBench`、`zhihengli-casia/PureDocBench`、`opendataloader-project/opendataloader-bench`、
