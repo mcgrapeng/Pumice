@@ -132,7 +132,15 @@
     "npm:tslib": "0BSD",
     "npm:use-callback-ref": "MIT",
     "npm:use-sidecar": "MIT",
-    "npm:zrender": "BSD-3-Clause"
+    "npm:zrender": "BSD-3-Clause",
+    "googleapis-common-protos": "Apache-2.0",
+    "grpcio": "Apache-2.0",
+    "opentelemetry-sdk": "Apache-2.0",
+    "opentelemetry-semantic-conventions": "Apache-2.0",
+    "opentelemetry-exporter-otlp-proto-grpc": "Apache-2.0",
+    "opentelemetry-exporter-otlp-proto-common": "Apache-2.0",
+    "opentelemetry-exporter-otlp-common": "Apache-2.0",
+    "opentelemetry-proto": "Apache-2.0"
   },
   "system_binaries": {
     "tesseract": {
@@ -149,6 +157,11 @@
       "license_id": "OFL-1.1",
       "package": "fonts-noto-cjk",
       "note": "CJK 字体，装完 fc-cache -fv"
+    },
+    "otelcol": {
+      "license_id": "Apache-2.0",
+      "package": "otelcol (opentelemetry-collector-releases v0.167.0)",
+      "note": "OTel Collector，ADR-010 决策 6 随离线交付物进镜像；默认只本机收 OTLP"
     }
   },
   "external_services": {
