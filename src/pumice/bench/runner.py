@@ -22,6 +22,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pumice.bench import metrics as bench_metrics
 from pumice.bench.corpus import Sample, build_all
 from pumice.plugins.registry import load_modules
 from pumice.router import route
@@ -29,8 +30,9 @@ from pumice.schema import ParsedFile, TableBlock, TextBlock
 
 THRESHOLD_FILE = Path("bench/thresholds.json")
 
-# 文本召回低于此值算样本失败（0..1）
-DEFAULT_MIN_TEXT_RECALL = 0.99
+# 文本召回低于此值算样本失败（0..1）。与 bench/thresholds.json 的 1.0 对齐——
+# 阈值文件缺失时不能静默放宽（research/16 §2.2 漂移项）。
+DEFAULT_MIN_TEXT_RECALL = 1.0
 
 
 @dataclass
@@ -43,6 +45,13 @@ class SampleMetrics:
     text_recall: float = 0.0
     expected_tables: int = 0
     actual_tables: int = 0
+    #: 阅读顺序（order_nid，1.0 = 与 gold 序列一致）；None = 该样本无顺序 gold
+    order_nid: float | None = None
+    #: 表格结构的 span F1 与结构相似度；None = 该样本无表格结构 gold
+    span_f1: float | None = None
+    teds_struct: float | None = None
+    #: CJK 字符错误率（中文样本）；None = 非中文样本
+    cer: float | None = None
     pages: int = 0
     min_pages: int = 0
     degraded: bool = False
@@ -59,6 +68,10 @@ class FormatMetrics:
     passed: int = 0
     text_recall: float = 0.0
     table_recall: float = 0.0
+    order_nid: float | None = None
+    span_f1: float | None = None
+    teds_struct: float | None = None
+    cer: float | None = None
     avg_duration_ms: float = 0.0
     failures: list[str] = field(default_factory=list)
 
@@ -171,6 +184,57 @@ def evaluate_sample(sample: Sample) -> SampleMetrics:
         if needle not in warning_blob:
             metrics.failures.append(f"missing_warning:{needle}")
 
+    # 阅读顺序：gold 给有序锚点序列，实际取「文本块按出现序」的锚点序列。
+    # 这是能抓到多栏交错的那一项（research/16 §2.2 实跑证据）。
+    order_gold = sample.gold.get("order")
+    if order_gold:
+        anchors = [str(item) for item in order_gold]
+        # 实际阅读顺序 = 锚点在解析文本里的出现位置排序。比的是**锚点的先后**，
+        # 不是整块文本对锚点的编辑距离——后者会被锚点之外的正文拉低分。
+        positions = [(text.find(anchor), anchor) for anchor in anchors]
+        missing_anchors = [anchor for offset, anchor in positions if offset < 0]
+        for anchor in missing_anchors:
+            metrics.failures.append(f"order_missing_anchor:{anchor}")
+        found = sorted(
+            ((offset, anchor) for offset, anchor in positions if offset >= 0),
+            key=lambda item: item[0],
+        )
+        actual_order = [anchor for _offset, anchor in found]
+        metrics.order_nid = bench_metrics.order_nid(
+            [anchor for anchor in anchors if anchor in actual_order], actual_order
+        )
+        minimum = float(sample.gold.get("min_order_nid", 1.0))
+        if metrics.order_nid < minimum:
+            metrics.failures.append(
+                f"order_nid:{metrics.order_nid:.4f}<{minimum:.4f}"
+            )
+
+    # 表格结构：span 集合与结构相似度（合并表头回归最敏感）。
+    table_gold = sample.gold.get("table_structure")
+    if table_gold:
+        gt_grid = bench_metrics.parse_table_grid(str(table_gold))
+        pred_grid: dict[tuple[int, int], tuple[int, int, str]] = {}
+        for table in tables:
+            pred_grid.update(bench_metrics.parse_table_grid(table.html))
+        metrics.span_f1 = bench_metrics.span_f1(gt_grid, pred_grid)
+        metrics.teds_struct = bench_metrics.teds_struct(gt_grid, pred_grid)
+        min_span = float(sample.gold.get("min_span_f1", 1.0))
+        min_teds = float(sample.gold.get("min_teds_struct", 0.95))
+        if metrics.span_f1 < min_span:
+            metrics.failures.append(f"span_f1:{metrics.span_f1:.4f}<{min_span:.4f}")
+        if metrics.teds_struct < min_teds:
+            metrics.failures.append(
+                f"teds_struct:{metrics.teds_struct:.4f}<{min_teds:.4f}"
+            )
+
+    # CJK：字符级 CER（阈值与 config.garble_ratio_ceiling 同口径 0.02）。
+    cjk_gold = sample.gold.get("cjk_text")
+    if cjk_gold is not None:
+        metrics.cer = bench_metrics.cer(str(cjk_gold), text)
+        ceiling = float(sample.gold.get("max_cer", 0.02))
+        if metrics.cer > ceiling:
+            metrics.failures.append(f"cer:{metrics.cer:.4f}>{ceiling:.4f}")
+
     metrics.ok = not metrics.failures
     return metrics
 
@@ -197,6 +261,10 @@ def run(samples: list[Sample] | None = None) -> BenchReport:
             passed=passed,
             text_recall=sum(recalls) / len(recalls) if recalls else 0.0,
             table_recall=table_hits / len(items) if items else 0.0,
+            order_nid=_mean_optional(item.order_nid for item in items),
+            span_f1=_mean_optional(item.span_f1 for item in items),
+            teds_struct=_mean_optional(item.teds_struct for item in items),
+            cer=_mean_optional(item.cer for item in items),
             avg_duration_ms=sum(item.duration_ms for item in items) / len(items),
             failures=[f"{item.name}:{item.failures}" for item in items if not item.ok],
         )
@@ -204,6 +272,14 @@ def run(samples: list[Sample] | None = None) -> BenchReport:
 
     report.total_duration_ms = (time.perf_counter() - started) * 1000
     return report
+
+
+def _mean_optional(values: Any) -> float | None:
+    """有值的项求平均；一个都没有返回 None（不伪造 0）。"""
+    present = [float(value) for value in values if value is not None]
+    if not present:
+        return None
+    return sum(present) / len(present)
 
 
 def load_thresholds(path: str | Path | None = None) -> dict[str, Any]:
@@ -221,11 +297,36 @@ def check(report: BenchReport, thresholds: dict[str, Any] | None = None) -> list
     per_format = limits.get("per_format", {})
     problems: list[str] = []
     for format_id, fmt in sorted(report.formats.items()):
-        limit = float(per_format.get(format_id, {}).get("min_text_recall", default_min))
+        fmt_limits = per_format.get(format_id, {})
+        limit = float(fmt_limits.get("min_text_recall", default_min))
         if fmt.text_recall < limit:
             problems.append(
                 f"{format_id}:text_recall={fmt.text_recall:.4f}<{limit:.4f}"
             )
+        # table_recall 以前只算不判——飙到 0 也没人知道（research/16 §2.2）。
+        if "min_table_recall" in fmt_limits:
+            min_table = float(fmt_limits["min_table_recall"])
+            if fmt.table_recall < min_table:
+                problems.append(
+                    f"{format_id}:table_recall={fmt.table_recall:.4f}<{min_table:.4f}"
+                )
+        for field_name in ("min_order_nid", "min_span_f1", "min_teds_struct", "max_cer"):
+            if field_name not in fmt_limits:
+                continue
+            metric_name = field_name[4:]
+            value = getattr(fmt, metric_name, None)
+            if value is None:
+                continue
+            bound = float(fmt_limits[field_name])
+            if field_name.startswith("max_"):
+                if value > bound:
+                    problems.append(
+                        f"{format_id}:{metric_name}={value:.4f}>{bound:.4f}"
+                    )
+            elif value < bound:
+                problems.append(
+                    f"{format_id}:{metric_name}={value:.4f}<{bound:.4f}"
+                )
         for failure in fmt.failures:
             problems.append(f"{format_id}:{failure}")
     return problems

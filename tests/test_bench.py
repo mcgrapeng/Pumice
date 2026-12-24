@@ -125,3 +125,108 @@ def test_gate_reports_per_sample_failures():
     report.formats["pdf"].failures = ["broken:missing_text:X"]
     problems = check(report, {"min_text_recall": 0.0})
     assert any("missing_text:X" in problem for problem in problems)
+
+
+# --- research/16 §四 A 的指标与门禁 --------------------------------
+
+
+def test_every_sample_declares_the_new_metrics_when_expected():
+    """gold 漂移守卫：样本声称的能力必须有对应 gold 字段。
+
+    语料 docstring 说覆盖什么、gold 就声明什么；否则「声称测了、其实没测」
+    会一直漂移下去（research/16 §2.2 记录了三处漂移）。
+    """
+    samples = {sample.name: sample for sample in build_all()}
+
+    # 多栏样本必须有阅读顺序 gold
+    assert "order" in samples["pdf_columns"].gold
+    # 每张已知结构的表都要有结构 gold（合并表头是回归最敏感处）
+    for name in (
+        "pdf_table",
+        "docx_merged_table",
+        "pptx_group_and_table",
+        "xlsx_merged",
+        "markdown_structure",
+    ):
+        assert "table_structure" in samples[name].gold, name
+    # 中文样本必须有 CJK gold
+    assert "cjk_text" in samples["markdown_structure"].gold
+
+
+def test_metrics_module_is_pure_and_matches_the_defined_formulas():
+    from pumice.bench.metrics import cer, order_nid, parse_table_grid, span_f1, teds_struct
+
+    assert order_nid(["a", "b", "c"], ["a", "b", "c"]) == 1.0
+    assert order_nid(["a", "b"], ["b", "a"]) < 0.6
+    assert order_nid([], []) == 1.0
+
+    grid = (
+        '<table><tr><td colspan="2">头</td></tr>'
+        "<tr><td>A</td><td>B</td></tr></table>"
+    )
+    parsed = parse_table_grid(grid)
+    assert parsed[(0, 0)][1] == 2  # colspan
+    assert span_f1(parsed, parsed) == 1.0
+    assert teds_struct(parsed, parsed) == 1.0
+
+    flat = '<table><tr><td>头</td><td>头</td></tr><tr><td>A</td><td>B</td></tr></table>'
+    assert span_f1(parsed, parse_table_grid(flat)) < 1.0
+    assert teds_struct(parsed, parse_table_grid(flat)) < 1.0
+
+    assert cer("中文测试", "中文测试") == 0.0
+    assert 0 < cer("中文测试", "中文测式") < 0.5
+
+
+def test_gate_reads_the_new_threshold_keys():
+    """`check` 必须真的读 order/span/teds/cer 的阈值——不能只算不判。"""
+    report = run()
+    report.formats["docx"].cer = 0.5
+    problems = check(
+        report,
+        {
+            "min_text_recall": 1.0,
+            "per_format": {
+                "pdf": {"min_text_recall": 1.0, "min_order_nid": 1.01},
+                "docx": {"min_text_recall": 1.0, "min_span_f1": 1.01, "max_cer": 0.02},
+                "pptx": {"min_text_recall": 1.0, "min_teds_struct": 1.01},
+                "markdown": {"min_text_recall": 1.0},
+            },
+        },
+    )
+    assert any("order_nid" in problem for problem in problems), problems
+    assert any("span_f1" in problem for problem in problems), problems
+    assert any("teds_struct" in problem for problem in problems), problems
+    assert any("cer" in problem for problem in problems), problems
+
+
+def test_table_recall_participates_in_the_gate():
+    """`table_recall` 以前只算不判（research/16 §2.2）——现在要能拦住。"""
+    report = run()
+    assert report.formats["docx"].table_recall == 1.0
+    report.formats["docx"].table_recall = 0.5
+    problems = check(
+        report,
+        {
+            "min_text_recall": 1.0,
+            "per_format": {"docx": {"min_text_recall": 1.0, "min_table_recall": 1.0}},
+        },
+    )
+    assert any("table_recall" in problem for problem in problems), problems
+
+
+def test_thresholds_file_covers_every_format_in_the_corpus():
+    """五档齐备：少配一档就没有门禁（markdown 之前就是缺的）。"""
+    from pumice.bench.corpus import build_all as _build
+
+    formats = {sample.format_id for sample in _build()}
+    thresholds = runner.load_thresholds()
+    assert set(thresholds["per_format"]) >= formats
+
+
+def test_columns_sample_is_really_detected_as_two_columns():
+    """多栏样本要真的被栏检测认出来，否则 order gold 量的是退化结果。"""
+    import pdf_inspector as inspector
+
+    sample = {s.name: s for s in build_all()}["pdf_columns"]
+    extraction = inspector.extract_pages_markdown_bytes(sample.data)
+    assert extraction.pages_with_columns, "多栏样本没被栏检测识别"

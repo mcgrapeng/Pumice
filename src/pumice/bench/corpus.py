@@ -294,15 +294,30 @@ def _pdf_samples() -> list[Sample]:
 
     out: list[Sample] = []
 
-    # 多栏：左右两栏各一串锚点文本，检查阅读顺序与分栏不串行
+    # 多栏：左右两栏各一串锚点文本，检查阅读顺序与分栏不串行。
+    #
+    # 每栏 20 行、行距 12pt、行文足够长——pdf-inspector 的栏检测（以及它按栏
+    # 重排阅读顺序）只在「每栏有多行、行宽占过半页」时才触发。原来的 6 行
+    # 短锚点样本触发不了栏检测，左右两栏的同一基线被合并成一行，于是基准
+    # 量到的所谓「阅读顺序」其实是退化结果（research/16 §2.2 实跑证据）。
     buffer = _BytesSink()
     pdf = canvas.Canvas(buffer, pagesize=A4)
     width, height = A4
-    pdf.setFont("Helvetica", 11)
-    for index in range(6):
-        pdf.drawString(60, height - 120 - index * 20, f"LEFT-{index}-{SENTINEL}")
-    for index in range(6):
-        pdf.drawString(width / 2 + 20, height - 120 - index * 20, f"RIGHT-{index}-{SENTINEL}")
+    # 字号 8：字号 ≥10 时两栏的文本行会贴到栏间，pdf-inspector 不再判定为多栏
+    # （实测 10/9 都判不出，8 才稳定触发 pages_with_columns）。
+    pdf.setFont("Helvetica", 8)
+    for index in range(20):
+        pdf.drawString(
+            50,
+            height - 90 - index * 12,
+            f"LEFT-{index}-{SENTINEL} left column body text line {index}",
+        )
+    for index in range(20):
+        pdf.drawString(
+            width / 2 + 20,
+            height - 90 - index * 12,
+            f"RIGHT-{index}-{SENTINEL} right column body text {index}",
+        )
     pdf.showPage()
     pdf.save()
     out.append(
@@ -311,8 +326,11 @@ def _pdf_samples() -> list[Sample]:
             "pdf",
             buffer.getvalue(),
             {
-                "text_contains": [f"LEFT-{i}-{SENTINEL}" for i in range(6)]
-                + [f"RIGHT-{i}-{SENTINEL}" for i in range(6)],
+                "text_contains": [f"LEFT-{i}-{SENTINEL}" for i in range(20)]
+                + [f"RIGHT-{i}-{SENTINEL}" for i in range(20)],
+                # 阅读顺序：先整栏左侧，再整栏右侧（逐行交错是错的）
+                "order": [f"LEFT-{i}-{SENTINEL}" for i in range(20)]
+                + [f"RIGHT-{i}-{SENTINEL}" for i in range(20)],
                 "min_pages": 1,
                 "expect_tables": 0,
             },
@@ -342,6 +360,11 @@ def _pdf_samples() -> list[Sample]:
                 "min_pages": 1,
                 "expect_tables": 1,
                 "table_contains": ["<table", "NAME", "alpha"],
+                "table_structure": (
+                    "<table><tr><td>NAME</td><td>VALUE</td></tr>"
+                    "<tr><td>alpha</td><td>1</td></tr>"
+                    "<tr><td>beta</td><td>2</td></tr></table>"
+                ),
             },
         )
     )
@@ -429,6 +452,12 @@ def _docx_samples() -> list[Sample]:
                 "min_pages": 1,
                 "expect_tables": 1,
                 "table_contains": ["colspan", "rowspan", "跨列头"],
+                "cjk_text": "跨列头纵向头B1C1",
+                "table_structure": (
+                    '<table><tr><td colspan="3">跨列头</td></tr>'
+                    '<tr><td rowspan="2">纵向头</td><td>B1</td><td>C1</td></tr>'
+                    "<tr><td>B2</td><td>C2</td></tr></table>"
+                ),
             },
         )
     )
@@ -510,6 +539,10 @@ def _pptx_samples() -> list[Sample]:
                 "min_pages": 1,
                 "expect_tables": 1,
                 "table_contains": ["colspan", "跨列"],
+                "table_structure": (
+                    '<table><tr><td colspan="2">跨列</td></tr>'
+                    "<tr><td>行1甲</td><td>行1乙</td></tr></table>"
+                ),
             },
         )
     )
@@ -576,6 +609,11 @@ def _xlsx_samples() -> list[Sample]:
                 "min_pages": 1,
                 "expect_tables": 1,
                 "table_contains": ["colspan", "跨列头"],
+                "table_structure": (
+                    '<table><tr><td colspan="3">跨列头</td></tr>'
+                    "<tr><td>甲</td><td>乙</td><td></td></tr>"
+                    "<tr><td>1</td><td></td><td></td></tr></table>"
+                ),
             },
         )
     )
@@ -660,6 +698,12 @@ def _markdown_samples() -> list[Sample]:
                 "min_pages": 1,
                 "expect_tables": 1,
                 "table_contains": ["列甲", "值二"],
+                "table_structure": (
+                    "<table><tr><th>列甲</th><th>列乙</th></tr>"
+                    "<tr><td>值一</td><td>值二</td></tr></table>"
+                ),
+                # 中文样本：CER 在纯 CJK 投影上算（metrics.cjk_only）
+                "cjk_text": "标题正文段落带粗体与行内代码二级标题列表项甲列表项乙有序一有序二列甲列乙值一值二",
             },
         )
     ]

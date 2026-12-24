@@ -2,9 +2,41 @@
   "_comment": "基准门槛阈值（UG-12）。标定后再改；改这里等于改 CI 门禁。",
   "min_text_recall": 1.0,
   "per_format": {
-    "pdf": { "min_text_recall": 1.0 },
-    "docx": { "min_text_recall": 1.0 },
-    "pptx": { "min_text_recall": 1.0 },
-    "xlsx": { "min_text_recall": 1.0 }
+    "pdf": {
+      "min_text_recall": 1.0,
+      "min_table_recall": 1.0,
+      "min_order_nid": 1.0,
+      "min_span_f1": 1.0,
+      "min_teds_struct": 0.95,
+      "max_cer": 0.02
+    },
+    "docx": {
+      "min_text_recall": 1.0,
+      "min_table_recall": 1.0,
+      "min_span_f1": 1.0,
+      "min_teds_struct": 0.95,
+      "max_cer": 0.02
+    },
+    "pptx": {
+      "min_text_recall": 1.0,
+      "min_table_recall": 1.0,
+      "min_span_f1": 1.0,
+      "min_teds_struct": 0.95,
+      "max_cer": 0.02
+    },
+    "xlsx": {
+      "min_text_recall": 1.0,
+      "min_table_recall": 1.0,
+      "min_span_f1": 1.0,
+      "min_teds_struct": 0.95,
+      "max_cer": 0.02
+    },
+    "markdown": {
+      "min_text_recall": 1.0,
+      "min_table_recall": 1.0,
+      "min_span_f1": 1.0,
+      "min_teds_struct": 0.95,
+      "max_cer": 0.02
+    }
   }
 }
