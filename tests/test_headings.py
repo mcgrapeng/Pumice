@@ -221,3 +221,28 @@ def test_heading_level_is_consistent_across_pages(pdf_with_headings):
     ]
     assert len(chapters) == 2
     assert chapters[0].heading_level == chapters[1].heading_level == 1
+
+
+def test_heading_levels_never_exceed_schema_limit():
+    """推断出的层级要落在 Core Schema 的 `le=6` 之内。
+
+    深编号（1.1.1.1.1.1.1）或连续降字号会把层级推到 7 以上，直接撞
+    `TextBlock.heading_level` 的校验——任务以 500 挂掉，而不是产出一份
+    标题层级偏深的文档。
+    """
+    deep = ["1." + "1." * depth + f" 层{depth}" for depth in range(1, 9)]
+    levels = infer_heading_levels([(text, 12.0, False, False) for text in deep])
+
+    assert levels, "深编号也要判成标题"
+    assert max(levels.values()) <= 6
+
+    # 相同判定走一遍 schema：给了 heading_level 就必须是 content_origin='title'
+    from pumice.schema import TextBlock
+
+    block = TextBlock(
+        page_number=0,
+        text=deep[-1],
+        heading_level=max(levels.values()),
+        content_origin="title",
+    )
+    assert block.heading_level is not None and block.heading_level <= 6

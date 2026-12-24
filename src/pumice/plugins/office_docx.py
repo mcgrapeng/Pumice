@@ -12,6 +12,7 @@ from io import BytesIO
 from typing import Any
 
 from pumice.errors import ParseError
+from pumice.headings import MAX_HEADING_LEVEL
 from pumice.plugins.base import EngineContext, PageResult
 from pumice.plugins.common import (
     apply_render_locations,
@@ -193,7 +194,9 @@ def _style_name_cached(paragraph: Any, style_index: dict[str, str]) -> str:
 def _heading_level(p_element: Any, style_name: str) -> int | None:
     match = re.match(r"(?i)heading\s*([1-9])", style_name)
     if match:
-        return int(match.group(1))
+        # "Heading 7".."Heading 9" 存在，但 Core Schema 的 heading_level
+        # 是 1..6（HTML h1..h6 口径）——超出就截到 6，否则 TextBlock 校验失败。
+        return min(int(match.group(1)), MAX_HEADING_LEVEL)
     if style_name.lower() == "title":
         return 1
     p_pr = p_element.find(_q("w:pPr"))
@@ -205,7 +208,7 @@ def _heading_level(p_element: Any, style_name: str) -> int | None:
             except ValueError:
                 level = 9
             if 0 <= level <= 8:
-                return level + 1
+                return min(level + 1, MAX_HEADING_LEVEL)
     return None
 
 

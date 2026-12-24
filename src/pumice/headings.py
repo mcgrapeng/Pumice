@@ -66,6 +66,10 @@ _ROMAN_L = re.compile(r"^\(([ivxlcdm]+)\)\s", re.IGNORECASE)
 
 # 字号容差：相差 5% 内算同一级（Docling 的 style_size_tolerance 默认值）。
 SIZE_TOLERANCE = 0.05
+# 层级上限：Core Schema 的 `heading_level` 是 1..6（HTML h1..h6 口径）。
+# 推断按文档内样式聚类，候选多了会超出 6 级——超出的必须截到 6，
+# 否则 `TextBlock` 校验失败、整个任务 500（生产上已被一份 PDF 撞到）。
+MAX_HEADING_LEVEL = 6
 # 标题的最大字符数：正文里字号偏大的段落不是标题。
 MAX_HEADING_CHARS = 200
 
@@ -183,12 +187,13 @@ def infer_heading_levels(
         num = numbering[index]
         if num is not None:
             # 编号信号：同方案内按深度细分（1. / 1.1 / 1.1.1）
-            result[index] = numbering_values.index(num) + 1
-            continue
-        # 样式信号：按样式排名在文档内出现的样式集合里的位置
-        rank = style_ranks[index]
-        key = (_cluster_key(rank[0], clusters), rank[1], rank[2], rank[3])
-        result[index] = style_values.index(key) + 1
+            level = numbering_values.index(num) + 1
+        else:
+            # 样式信号：按样式排名在文档内出现的样式集合里的位置
+            rank = style_ranks[index]
+            key = (_cluster_key(rank[0], clusters), rank[1], rank[2], rank[3])
+            level = style_values.index(key) + 1
+        result[index] = min(level, MAX_HEADING_LEVEL)
     return result
 
 
