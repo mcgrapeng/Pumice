@@ -116,9 +116,40 @@ export interface JobSummary {
   finishedAt: string | null;
 }
 
-export interface JobList {
-  items: JobSummary[];
+/**
+ * 任务台列表的一行。
+ *
+ * 比正式面的 `JobSummary` 多几样操作台真正要用的：文件名、格式、体积、
+ * 重解析血缘。列表里全是 32 位十六进制 ID 的话，操作员认不出哪个是
+ * 自己的文件——这是 UI 通道自己的形状，与 `/v1/*` 的冻结契约无关。
+ */
+export interface UiJobSummary {
+  jobId: string;
+  status: JobStatus["status"];
+  createdAt: string;
+  finishedAt: string | null;
+  fileName: string;
+  format: string;
+  inputBytes: number;
+  /** 重解析血缘：从哪个任务派生而来。原始提交为 null。 */
+  parentJobId: string | null;
+  retainSource: boolean;
+}
+
+export interface UiJobList {
+  items: UiJobSummary[];
   nextCursor: string | null;
+}
+
+/**
+ * 批量提交的结果。
+ *
+ * 逐文件的账：成功的进 `jobIds`，失败的进 `rejected`（带自己的错误码）。
+ * 一个加密文件不该让整批失败。
+ */
+export interface UiBatchResult {
+  jobIds: string[];
+  rejected: { fileName: string; code: string; message: string }[];
 }
 
 export class ApiError extends Error {
@@ -177,8 +208,75 @@ export function fetchResult(jobId: string): Promise<JobStatus> {
 }
 
 /** 任务列表。UI 的「历史」——操作员上传完就能回来找。 */
-export function fetchJobs(limit = 20): Promise<JobList> {
-  return request<JobList>(`/jobs?limit=${limit}`);
+export function fetchJobs(limit = 20): Promise<UiJobList> {
+  return request<UiJobList>(`/jobs?limit=${limit}`);
+}
+
+/**
+ * 批量上传并解析。
+ *
+ * 字段名 `file` **可重复**——对应 `<input type="file" multiple>`。
+ * 逐文件成败：能进队列的进 `jobIds`，不能的进 `rejected`。
+ */
+export async function uploadDocuments(files: File[]): Promise<UiBatchResult> {
+  const form = new FormData();
+  for (const file of files) form.append("file", file);
+  const res = await fetch(`${BASE}/jobs/batch`, {
+    method: "POST",
+    body: form,
+    credentials: "include",
+  });
+  if (!res.ok) {
+    let code = String(res.status);
+    let message = `${res.status} ${code}`;
+    try {
+      const body = await res.json();
+      code = body?.error?.code ?? code;
+      message = body?.error?.message ?? message;
+    } catch {
+      /* 响应体不是 JSON 时保留状态码 */
+    }
+    throw new ApiError(res.status, code, message);
+  }
+  return (await res.json()) as UiBatchResult;
+}
+
+/**
+ * 重解析：用同一个原文再解一遍。
+ *
+ * 产出的是**新任务**（带 `parentJobId` 指回原任务），原任务的结果不动。
+ * 原文没保留时服务端返回 403 `source_not_retained`。
+ */
+export function reparseDocument(jobId: string): Promise<JobStatus> {
+  return request<JobStatus>(
+    `/jobs/${encodeURIComponent(jobId)}/reparse`,
+    { method: "POST" },
+  );
+}
+
+/**
+ * 删除任务。
+ *
+ * 任务行 + 原文 + 结果 + 渲染视图一起消失。运行中的任务服务端返回
+ * 409 `job_running`——要先取消再删。
+ */
+export async function deleteDocument(jobId: string): Promise<void> {
+  const res = await fetch(`${BASE}/jobs/${encodeURIComponent(jobId)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!res.ok) {
+    let code = String(res.status);
+    let message = `${res.status} ${code}`;
+    try {
+      const body = await res.json();
+      code = body?.error?.code ?? code;
+      message = body?.error?.message ?? message;
+    } catch {
+      /* 响应体不是 JSON 时保留状态码 */
+    }
+    throw new ApiError(res.status, code, message);
+  }
 }
 
 /**

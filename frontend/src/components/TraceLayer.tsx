@@ -1,5 +1,4 @@
 import { memo, useMemo } from "react";
-import { useReducedMotion } from "motion/react";
 import type { ContentBlock } from "@/api";
 import { BLOCK_COLORS } from "@/lib/utils";
 
@@ -15,16 +14,31 @@ interface PageView {
 }
 
 /**
- * 叠加层：bbox 反白 + 阅读顺序流线。
+ * 叠加层：bbox 反白 + 阅读顺序连线。
  *
  * 三层分工：
- * - bbox 层：命中区 + 边框 + 序号徽标（DOM 定位在缩放时会抖，SVG text 不会）。
- * - 流线层：沿块的**左侧边缘**串成折线，不穿过文字——穿过文字会盖住
- *   可读内容，流线应该示意顺序，不是遮挡正文。
- * - 光点层：一个辉光点沿路径奔跑，只动 transform，交给合成器。
+ * - bbox 层：命中区 + 边框（DOM 定位在缩放时会抖，SVG text 不会）。
+ * - 连线层：沿块的**左侧留白**串起来，示意阅读顺序。
+ * - 徽标层：只在选中时显示当前块的序号。
  *
  * 坐标口径：后端给 0..1 归一化左上原点坐标，渲染时乘当前 viewport——
  * 缩放、换设备不必重新解析（抄 RAGFlow 的 document-util.ts）。
+ *
+ * **连线为什么这么素**（2026-12-24 改）：
+ *
+ * 早先这里是一条带渐变、双层辉光、奔跑光点的「流线」，走 9px 宽的辉光
+ * 描边。它有两个问题：
+ *
+ * 1. **压正文**。辉光一扩散就盖住左侧文字，表格行被糊掉——操作员最先
+ *    怀疑的是「解析把字吃了吗」。设计文档写的是「不穿过正文」，但辉光
+ *    的扩散半径让 10px 的留白远远不够。
+ * 2. **答错了问题**。流线回答的是「解析算法按什么顺序排的」——这是排障
+ *    信息，不是操作员判断「解析对不对」时需要的东西。操作员要的是
+ *    「这个块对应原文哪一块」，那是 bbox 边框的事。
+ *
+ * 所以现在：连线是 1px 的虚线、只画在留白里、不发光、不动；序号徽标
+ * 只在选中时出现。阅读顺序的信息没丢（连线的形状就是顺序），但不再
+ * 抢正文的注意力。
  */
 export const TraceLayer = memo(function TraceLayer({
   page,
@@ -42,12 +56,7 @@ export const TraceLayer = memo(function TraceLayer({
   onHover: (index: number | null) => void;
 }) {
   const { width, height } = page;
-  const gradId = `trace-grad-${page.pageNumber}`;
-  const pathRef = `trace-path-${page.pageNumber}`;
   const clipRef = `trace-clip-${page.pageNumber}`;
-  // reduced-motion 下光点停住，但渐变与辉光保留——那是信息，不是装饰。
-  // （CSS 的 display:none 对 SVG 动画元素无效，只能在 React 层不渲染它。）
-  const reduce = useReducedMotion();
 
   const boxes = useMemo(
     () =>
@@ -69,15 +78,15 @@ export const TraceLayer = memo(function TraceLayer({
   );
 
   /**
-   * 流线路径：沿块的左侧边缘走，读起来像「从上到下串行」。
+   * 阅读顺序连线：沿块的左侧留白走，读起来像「从上到下串行」。
    *
    * 每个块取左边缘中点作为锚点，往下连到下一块的左边缘中点，
-   * 用二次贝塞尔做平滑转弯。锚点在块外侧（x - 6），不压正文。
+   * 用二次贝塞尔做平滑转弯。锚点在块外侧（x - gutter），不压正文。
    */
   const tracePath = useMemo(() => {
     if (boxes.length < 2) return "";
     const sorted = [...boxes].sort((a, b) => a.index - b.index);
-    const gutter = 10; // 流线走在 bbox 左侧留白里
+    const gutter = 10; // 连线走在 bbox 左侧留白里
     const anchors = sorted.map((b) => ({
       x: Math.max(4, b.x - gutter),
       y: b.y + b.h / 2,
@@ -94,7 +103,7 @@ export const TraceLayer = memo(function TraceLayer({
     return d;
   }, [boxes]);
 
-  /** 节点位置：徽标锚点，跟流线一致。 */
+  /** 节点位置：徽标锚点，跟连线一致。 */
   const nodes = useMemo(() => {
     if (boxes.length < 2) return [];
     const sorted = [...boxes].sort((a, b) => a.index - b.index);
@@ -158,18 +167,9 @@ export const TraceLayer = memo(function TraceLayer({
       aria-hidden
     >
       <defs>
-        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="var(--color-primary)" />
-          <stop offset="50%" stopColor="var(--color-accent)" />
-          <stop offset="100%" stopColor="var(--color-warm)" />
-        </linearGradient>
-        <filter id={`${gradId}-glow`} x="-60%" y="-60%" width="220%" height="220%">
-          <feGaussianBlur stdDeviation="4" result="b" />
-          <feMerge>
-            <feMergeNode in="b" />
-            <feMergeNode in="SourceGraphic" />
-          </feMerge>
-        </filter>
+        <clipPath id={clipRef}>
+          <path clipRule="evenodd" d={clipPathD} />
+        </clipPath>
       </defs>
 
       {/*
@@ -181,120 +181,76 @@ export const TraceLayer = memo(function TraceLayer({
         外框与选中块重叠的区域按奇偶规则被排除，选中区保持原样。
       */}
       {hasSelection && (
-        <>
-          <clipPath id={clipRef}>
-            <path clipRule="evenodd" d={clipPathD} />
-          </clipPath>
-          <rect
-            x={0}
-            y={0}
-            width={width}
-            height={height}
-            fill="oklch(0.08 0.02 265)"
-            opacity={0.6}
-            clipPath={`url(#${clipRef})`}
-          />
-        </>
+        <rect
+          x={0}
+          y={0}
+          width={width}
+          height={height}
+          fill="oklch(0.08 0.02 265)"
+          opacity={0.6}
+          clipPath={`url(#${clipRef})`}
+        />
       )}
 
-      {/* 阅读顺序流线 */}
+      {/*
+        阅读顺序连线：细虚线、只画在左侧留白里。
+
+        **不发光、不动**（2026-12-24）。早先这里是 9px 宽的辉光描边加一个
+        奔跑的光点，它压住了左侧正文（截图里表格首列被糊掉），而它回答的
+        是「算法怎么排的」——排障信息，不是操作员判断解析对错时需要的。
+        顺序的信息没丢：连线的走向就是顺序。
+      */}
       {tracePath && (
         <>
-          {/* 底层辉光：加宽的模糊副本，制造光晕 */}
           <path
             d={tracePath}
             fill="none"
-            stroke={`url(#${gradId})`}
-            strokeWidth={dimmed ? 5 : 9}
-            strokeLinecap="round"
-            opacity={dimmed ? 0.08 : 0.22}
-            filter={`url(#${gradId}-glow)`}
-            className="trace-breath"
-          />
-          {/* 主线 */}
-          <path
-            d={tracePath}
-            fill="none"
-            stroke={`url(#${gradId})`}
-            strokeWidth={dimmed ? 1.5 : 2.5}
+            stroke="var(--color-fg-subtle)"
+            strokeWidth={1}
+            strokeDasharray="2 4"
             strokeLinecap="round"
             strokeLinejoin="round"
-            opacity={dimmed ? 0.28 : 0.95}
-            className={dimmed ? undefined : "trace-breath"}
+            opacity={dimmed ? 0.15 : 0.35}
+            vectorEffect="non-scaling-stroke"
           />
-          {/* 隐藏的路径本体，供 animateMotion 引用 */}
-          <path id={pathRef} d={tracePath} fill="none" stroke="none" />
+          {/* 选中段：从当前块到下一个块，连线加深——「现在读到哪」一眼可见。 */}
           {focusPath && (
-            <path id={`${pathRef}-focus`} d={focusPath} fill="none" stroke="none" />
-          )}
-          {/* 选中段：压暗的底线上叠一条亮线，指明当前阅读位置 */}
-          {focusPath && dimmed && (
-            <>
-              <path
-                d={focusPath}
-                fill="none"
-                stroke={`url(#${gradId})`}
-                strokeWidth={2.5}
-                strokeLinecap="round"
-                opacity={0.95}
-              />
-              <path
-                d={focusPath}
-                fill="none"
-                stroke={`url(#${gradId})`}
-                strokeWidth={8}
-                strokeLinecap="round"
-                opacity={0.22}
-                filter={`url(#${gradId}-glow)`}
-              />
-            </>
-          )}
-          {/* 辉光光点：只动 transform。交互时沿选中段跑，速度翻倍。 */}
-          {!reduce && (
-            <circle r={dimmed ? 3.5 : 4} fill="white" filter={`url(#${gradId}-glow)`}>
-              <animateMotion
-                dur={dimmed ? "1.8s" : "3.6s"}
-                repeatCount="indefinite"
-                rotate="auto"
-              >
-                <mpath href={`#${focusPath && dimmed ? `${pathRef}-focus` : pathRef}`} />
-              </animateMotion>
-            </circle>
+            <path
+              d={focusPath}
+              fill="none"
+              stroke="var(--color-primary)"
+              strokeWidth={1.5}
+              strokeLinecap="round"
+              opacity={0.75}
+              vectorEffect="non-scaling-stroke"
+            />
           )}
         </>
       )}
 
-      {/* 节点：外圈光环 + 序号徽标 */}
+      {/*
+        序号徽标：只在选中或悬停时出现。
+
+        常显的一排徽标（早先的行为）会在正文左侧排成一列数字——20 个块
+        就是 20 个圆圈叠在文字上。它回答「这是第几块」，而操作员在正文上
+        更需要知道「选中的是哪个」。所以只给当前关注的那一个。
+      */}
       {nodes.map((n) => {
         const active = n.index === selectedIndex;
         const hovered = n.index === hoveredIndex;
+        if (!active && !hovered) return null;
         const color = BLOCK_COLORS[n.type] ?? BLOCK_COLORS.text;
-        const r = active ? 11 : hovered ? 10 : 8;
+        const r = active ? 9 : 8;
         return (
-          <g key={n.index} opacity={dimmed && !active ? 0.3 : 1}>
-            {/* 外圈光环 */}
+          <g key={n.index}>
             <circle
               cx={n.x}
               cy={n.y}
               r={r}
-              fill="oklch(0.13 0.02 265)"
+              fill="var(--color-surface)"
               stroke={color}
               strokeWidth={active ? 2 : 1.2}
-              opacity={active ? 0.95 : 0.65}
             />
-            {active && (
-              <circle
-                cx={n.x}
-                cy={n.y}
-                r={r + 4}
-                fill="none"
-                stroke={color}
-                strokeWidth={1}
-                opacity={0.4}
-                filter={`url(#${gradId}-glow)`}
-              />
-            )}
-            {/* 序号 */}
             <text
               x={n.x}
               y={n.y + 3.5}
@@ -302,7 +258,7 @@ export const TraceLayer = memo(function TraceLayer({
               fontSize={9}
               fontFamily="var(--font-mono)"
               fontWeight={700}
-              fill={active ? "#fff" : color}
+              fill={color}
             >
               {n.index + 1}
             </text>

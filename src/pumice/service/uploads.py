@@ -61,6 +61,25 @@ async def read_upload(request: Request, settings: Settings) -> Upload:
     )
 
 
+def build_upload(
+    file_name: str,
+    data: bytes,
+    *,
+    plugin: str | None = None,
+    retain_source: bool = False,
+    options: dict[str, Any] | None = None,
+) -> Upload:
+    """从一个已读入内存的文件构造 `Upload`（定格式、定引擎链）。
+
+    给「批量提交」与「重解析」用——两者拿到的都是「文件名字 + 字节」，
+    走同一条格式识别与插件校验路径，与单文件上传完全一致。
+
+    公开它而不是让调用方各写一份：格式识别与插件可用性判定必须只有一处，
+    否则「重解析能过的格式，重上传却报错」这类不一致迟早出现。
+    """
+    return _build(file_name, data, plugin, retain_source, options or {})
+
+
 async def _from_multipart(request: Request, settings: Settings) -> Upload:
     # NFR-LIM-1：在解析 multipart 之前先看声明大小——`request.form()` 会把
     # 整个请求体读进来，等它返回再判 413 已经落盘了 500 MB。

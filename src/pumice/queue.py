@@ -65,7 +65,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     retain_source INTEGER NOT NULL DEFAULT 0,
     options TEXT NOT NULL DEFAULT '{}',
     event_seq INTEGER NOT NULL DEFAULT 0,
-    progress TEXT NOT NULL DEFAULT '{}'
+    progress TEXT NOT NULL DEFAULT '{}',
+    parent_job_id TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_idempotency
     ON tasks (tenant_id, endpoint, idempotency_key)
@@ -79,7 +80,8 @@ _COLUMNS = (
     "task_id, tenant_id, request_id, endpoint, status, plugin, format, file_name, "
     "input_path, input_bytes, param_fingerprint, idempotency_key, result_inline, "
     "result_ref, error_code, error_message, warnings, lease_owner, lease_expires_at, "
-    "created_at, started_at, finished_at, retain_source, options, event_seq, progress"
+    "created_at, started_at, finished_at, retain_source, options, event_seq, progress, "
+    "parent_job_id"
 )
 
 
@@ -126,6 +128,11 @@ class Task:
     #: 进度/耗时快照（不进结果体，ADR-012 元数据比结果活得久）：
     #: `{stages:[], pages:[], tiers:[], metrics:{}, fallback:false}`。
     progress: dict[str, Any] = field(default_factory=dict)
+    #: 重解析血缘：这次解析是从哪个任务派生的（UI 通道的重解析功能）。
+    #: 空表示这是一次原始提交。派生任务与原任务是**两个独立任务**——
+    #: 原任务的结果不动（排障要能看到「当时解析成什么样」），派生任务
+    #: 才是新结果。
+    parent_job_id: str | None = None
 
     @property
     def terminal(self) -> bool:
@@ -195,6 +202,14 @@ class TaskQueue(Protocol):
 
     def cancel(self, task_id: str) -> bool: ...
 
+    def delete(self, task_id: str) -> bool:
+        # 从任务表里彻底删掉一行。UI 通道的「删除任务」用它。
+        ...
+
+    def set_parent(self, task_id: str, parent_id: str) -> bool:
+        # 记下重解析血缘。任务不存在返回 False。
+        ...
+
     def count_active(self, tenant_id: str) -> tuple[int, int]:
         # 返回 (执行中, 排队中) 两个计数，用于租户配额判定
         ...
@@ -224,6 +239,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE tasks ADD COLUMN event_seq INTEGER NOT NULL DEFAULT 0")
     if "progress" not in columns:
         conn.execute("ALTER TABLE tasks ADD COLUMN progress TEXT NOT NULL DEFAULT '{}'")
+    if "parent_job_id" not in columns:
+        conn.execute("ALTER TABLE tasks ADD COLUMN parent_job_id TEXT")
 
 
 class DbTaskQueue:
@@ -391,6 +408,34 @@ class DbTaskQueue:
             )
         return cur.rowcount > 0
 
+    def delete(self, task_id: str) -> bool:
+        """从任务表里删掉一行。
+
+        只删**终态**任务——还在跑的任务删了，worker 手里的租约会悬着，
+        它的 lease 到期后会被重新领走，却已经找不到任务行，落不了结果。
+        运行中的任务要删，先 cancel（它会落成 canceled 终态），再删。
+        """
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM tasks WHERE task_id = ? AND status IN (?, ?, ?)",
+                (
+                    task_id,
+                    STATUS_SUCCEEDED,
+                    STATUS_FAILED,
+                    STATUS_CANCELED,
+                ),
+            )
+        return cur.rowcount > 0
+
+    def set_parent(self, task_id: str, parent_id: str) -> bool:
+        """记下重解析血缘：``task_id`` 是从 ``parent_id`` 派生的。"""
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE tasks SET parent_job_id = ? WHERE task_id = ?",
+                (parent_id, task_id),
+            )
+        return cur.rowcount > 0
+
     def count_active(self, tenant_id: str) -> tuple[int, int]:
         with self._connect() as conn:
             row = conn.execute(
@@ -477,6 +522,7 @@ def _row_values(task: Task) -> tuple[Any, ...]:
         json.dumps(task.options, ensure_ascii=False),
         task.event_seq,
         json.dumps(task.progress, ensure_ascii=False),
+        task.parent_job_id,
     )
 
 
@@ -508,4 +554,5 @@ def _to_task(row: sqlite3.Row) -> Task:
         options=json.loads(row["options"] or "{}"),
         event_seq=int(row["event_seq"] or 0),
         progress=json.loads(row["progress"] or "{}"),
+        parent_job_id=row["parent_job_id"],
     )

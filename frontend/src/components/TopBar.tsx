@@ -3,6 +3,7 @@ import {
   Command,
   Eye,
   EyeOff,
+  LayoutList,
   Loader2,
   Monitor,
   Moon,
@@ -10,6 +11,7 @@ import {
   Sun,
 } from "lucide-react";
 import { EASE_OUT } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import { useTheme, type Theme } from "@/theme";
 import type { JobStatus } from "@/App";
 
@@ -26,14 +28,18 @@ export function TopBar({
   status,
   error,
   sourceVisible,
+  consoleOpen,
   onToggleSource,
+  onToggleConsole,
   onOpenPalette,
   onNewUpload,
 }: {
   status: JobStatus;
   error: string | null;
   sourceVisible: boolean;
+  consoleOpen: boolean;
   onToggleSource: () => void;
+  onToggleConsole: () => void;
   onOpenPalette: () => void;
   onNewUpload: () => void;
 }) {
@@ -61,6 +67,21 @@ export function TopBar({
       >
         <Plus className="h-3.5 w-3.5" />
         新建
+      </button>
+
+      <button
+        onClick={onToggleConsole}
+        aria-pressed={consoleOpen}
+        title={consoleOpen ? "收起任务台" : "展开任务台"}
+        className={cn(
+          "flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[13px] transition-colors",
+          consoleOpen
+            ? "border-[var(--color-primary)] text-[var(--color-primary)]"
+            : "border-[var(--color-border)] text-[var(--color-fg-muted)] hover:border-[var(--color-primary)] hover:text-[var(--color-primary)]",
+        )}
+      >
+        <LayoutList className="h-3.5 w-3.5" />
+        任务台
       </button>
 
       <button

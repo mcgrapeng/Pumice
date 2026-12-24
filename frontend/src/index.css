@@ -247,26 +247,6 @@
   }
 
   /*
-   * 流线呼吸：未交互时缓慢明暗交替，像「活着」。
-   *
-   * 只改 opacity——SVG 的 opacity 不触发重绘，走合成器。
-   * 4.5s 一个周期：慢到不抢注意力，快到能看出在动。
-   */
-  .trace-breath {
-    animation: trace-breathe 4.5s ease-in-out infinite;
-  }
-
-  @keyframes trace-breathe {
-    0%,
-    100% {
-      opacity: 0.72;
-    }
-    50% {
-      opacity: 1;
-    }
-  }
-
-  /*
    * 选中态指示条 —— Base UI 自动算出激活 tab 的位置，
    * 通过 --active-tab-* 四个变量暴露出来（TabsIndicatorCssVars）。
    * 不自己算位置是这个组件库比手写方案强的地方。
@@ -323,17 +303,6 @@
   .shimmer::after {
     opacity: 0.35;
     transform: none;
-  }
-  /*
-   * 降级：光点停、流动停，但**颜色与辉光全部保留**——
-   * 渐变流线是信息（阅读顺序方向），不是装饰。
-   */
-  .trace-breath {
-    animation: none;
-    opacity: 0.95;
-  }
-  svg animateMotion {
-    display: none;
   }
   *,
   *::before,

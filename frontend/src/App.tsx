@@ -14,6 +14,8 @@ import { InspectorPanel, type BlockFilter } from "@/components/InspectorPanel";
 import { BlockDetailBar } from "@/components/BlockDetailBar";
 import { CommandPalette } from "@/components/CommandPalette";
 import { UploadDropzone } from "@/components/UploadDropzone";
+import { JobConsole } from "@/components/JobConsole";
+import { Toaster, type Toast } from "@/components/Toaster";
 import { EASE_OUT } from "@/lib/utils";
 
 export type JobStatus =
@@ -64,11 +66,27 @@ export function App() {
   });
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sourceVisible, setSourceVisible] = useState(true);
+  /** 任务台是否展开。默认展开——这是操作台的主要入口，不是附属功能。 */
+  const [consoleOpen, setConsoleOpen] = useState(true);
+  const [toasts, setToasts] = useState<Toast[]>([]);
   const [filter, setFilter] = useState<BlockFilter>({
     text: true,
     table: true,
     image: true,
   });
+
+  /** 弹一条全局提示。 */
+  const notify = useCallback((message: string, tone: "info" | "error" = "info") => {
+    const id = Date.now() + Math.random();
+    setToasts((prev) => [...prev, { id, message, tone }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4000);
+  }, []);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
 
   const loadJob = useCallback(async (jobId: string) => {
     const trimmed = jobId.trim();
@@ -80,6 +98,8 @@ export function App() {
       error: null,
       result: null,
       selectedIndex: null,
+      // 进度快照也清：上一个任务的耗时闪在新任务上是假信息。
+      progress: null,
     }));
 
     try {
@@ -149,7 +169,8 @@ export function App() {
    */
   const handleUpload = useCallback(
     async (file: File) => {
-      setState((s) => ({ ...s, status: "running", error: null }));
+      // 换文件重解析：旧任务的进度快照不能带过来。
+      setState((s) => ({ ...s, status: "running", error: null, progress: null }));
       try {
         const job = await uploadDocument(file);
         if (job.status === "succeeded") {
@@ -262,7 +283,9 @@ export function App() {
         status={state.status}
         error={state.error}
         sourceVisible={sourceVisible}
+        consoleOpen={consoleOpen}
         onToggleSource={() => setSourceVisible((v) => !v)}
+        onToggleConsole={() => setConsoleOpen((v) => !v)}
         onOpenPalette={() => setPaletteOpen(true)}
         onNewUpload={() => {
           setState({
@@ -273,11 +296,40 @@ export function App() {
             selectedIndex: null,
             hoveredIndex: null,
             viewportReady: false,
+            progress: null,
           });
         }}
       />
 
       <main className="flex min-h-0 flex-1">
+        {/*
+          任务台侧栏：管理闭环的入口。
+
+          为什么常驻在左边而不是收进菜单：操作员来这个界面的主要动作不是
+          「看一次结果」，而是「有一批文件要解」——那是一连串的操作（选文件、
+          提交、看哪些失败、重解析不满意的、删掉不要的）。收进菜单就等于
+          把主路径藏起来了。
+        */}
+        <AnimatePresence initial={false}>
+          {consoleOpen && (
+            <motion.aside
+              key="console"
+              className="glass-raised flex w-[300px] shrink-0 flex-col border-r"
+              initial={{ opacity: 0, x: -12 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -12 }}
+              transition={{ duration: 0.22, ease: EASE_OUT }}
+            >
+              <JobConsole
+                activeJobId={state.jobId || null}
+                onOpenJob={(jobId) => void loadJob(jobId)}
+                onRefresh={() => undefined}
+                notify={notify}
+              />
+            </motion.aside>
+          )}
+        </AnimatePresence>
+
         <AnimatePresence initial={false}>
           {sourceVisible && (
             <motion.section
@@ -332,6 +384,8 @@ export function App() {
           setPaletteOpen(false);
         }}
       />
+
+      <Toaster toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

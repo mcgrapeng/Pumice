@@ -33,7 +33,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.sse import EventSourceResponse
 
-from pumice.api_models import JobList, JobResponse, JobSummary
+from pumice.api_models import JobResponse
 from pumice.auth import Identity
 from pumice.errors import ApiError
 from pumice.queue import STATUS_CANCELED, STATUS_FAILED, STATUS_SUCCEEDED, Task
@@ -50,13 +50,22 @@ from pumice.service.shared import (
     source_media_type,
     task_error,
 )
-from pumice.service.uploads import read_upload
+from pumice.service.ui_models import UiBatchResult, UiJobList, UiJobSummary
+from pumice.service.uploads import build_upload, read_upload
 from pumice.storage import render_key, result_key, source_key
 from pumice.ui_session import COOKIE_NAME, UiSession
 
 logger = logging.getLogger("pumice.ui")
 
 router = APIRouter(prefix="/ui/api", include_in_schema=False)
+
+#: 一次批量提交最多收多少个文件。批量是给「一整个文件夹」用的，不是无限量——
+#: 无上限时一个恶意请求能把队列一次塞满（ADR-006 的队列深度是另一道闸，
+#: 但这里先把明显过量的请求挡在读 body 之前）。
+_BATCH_FILES_LIMIT = 50
+
+#: multipart 的边界与头部开销余量（同 uploads.py 的口径）。
+_MULTIPART_OVERHEAD = 1 << 20
 
 
 def _runtime(request: Request) -> Any:
@@ -180,28 +189,217 @@ async def create_job(request: Request) -> Response:
     return await _submit_upload(request, runtime, identity)
 
 
+@router.post("/jobs/batch")
+async def create_jobs_batch(request: Request) -> Response:
+    """批量上传并解析。
+
+    **一个文件失败不影响其余**。批量里混进一个加密文件、一个不支持的
+    格式、一个超出体积上限的文件是常态——让整批 422 等于让操作员一个
+    个试。所以逐文件处理：能进队列的进队列，不能的进 ``rejected`` 并带上
+    自己的错误码。
+
+    请求体是 ``multipart/form-data``，字段名 ``file`` **可重复**（浏览器
+    的 ``<input type=file multiple>`` 直接对得上）。
+
+    同步还是异步？**异步**。批量等同步没有意义——等 120 秒后只回来一串
+    jobId，不如立刻返回、让前端自己去订阅每个任务的进度。
+    """
+    runtime = _runtime(request)
+    identity = _identity(request, runtime)
+
+    declared = request.headers.get("content-length")
+    if (
+        declared
+        and declared.isdigit()
+        and int(declared)
+        > runtime.settings.max_upload_bytes * _BATCH_FILES_LIMIT + _MULTIPART_OVERHEAD
+    ):
+        raise ApiError(
+            413,
+            "too_large",
+            f"批量上传内容超过 {runtime.settings.max_upload_bytes * _BATCH_FILES_LIMIT} 字节上限",
+        )
+
+    form = await request.form()
+    files = form.getlist("file")
+    if not files:
+        raise ApiError(422, "missing_file", "multipart 请求缺少 file 字段")
+    if len(files) > _BATCH_FILES_LIMIT:
+        raise ApiError(
+            413,
+            "too_many_files",
+            f"一次最多批量提交 {_BATCH_FILES_LIMIT} 个文件",
+        )
+
+    job_ids: list[str] = []
+    rejected: list[dict[str, str]] = []
+    for item in files:
+        name = getattr(item, "filename", "") or "upload"
+        try:
+            upload = await _upload_from_file(
+                item, name, runtime.settings, retain_source=True
+            )
+            task = _submit_task(runtime, identity, upload, request)
+            job_ids.append(task.task_id)
+        except ApiError as exc:
+            rejected.append(
+                {"fileName": name, "code": exc.code, "message": exc.message}
+            )
+
+    return json_response(
+        UiBatchResult(jobIds=job_ids, rejected=rejected).model_dump(mode="json")
+    )
+
+
+@router.post("/jobs/{job_id}/reparse")
+async def reparse_job(job_id: str, request: Request) -> Response:
+    """用同一个原文重新解析一次。
+
+    **重解析产出的是新任务，不是覆盖原任务。** 原任务的结果保持不变——
+    排障时「当时解析成什么样」和「现在换个引擎再解一遍」要能并排看。
+    新任务带 ``parentJobId`` 指回原任务，血缘关系在任务台上能看出来。
+
+    前提：原任务必须保留了原文。没保留就没什么可重解析——原文已经不在
+    了，只能重新上传（403 `source_not_retained`）。
+    """
+    runtime = _runtime(request)
+    identity = _identity(request, runtime)
+    task = owned_task(runtime, identity, job_id)
+    if not task.retain_source:
+        raise ApiError(403, "source_not_retained", "该任务未保留原始文档，无法重解析")
+
+    key = source_key(task.tenant_id, task.task_id)
+    try:
+        data = runtime.store.get(key)
+    except (FileNotFoundError, KeyError):
+        raise ApiError(
+            410, "source_expired", "原始文档已过保留期并被回收，无法重解析"
+        ) from None
+
+    # 走正式面的格式识别与引擎选择（同一套校验），不走捷径——
+    # 重解析得到的结果要和重新上传同一个文件完全一致。
+    upload = build_upload(
+        task.file_name,
+        data,
+        plugin=task.plugin,
+        retain_source=True,
+        options=task.options,
+    )
+    new_task = _submit_task(runtime, identity, upload, request)
+    # 血缘：父子关系在任务台里显示。
+    _set_parent(runtime, new_task.task_id, task.task_id)
+    return json_response(
+        JobResponse.model_validate(job_body(new_task)).model_dump(mode="json")
+    )
+
+
+def _set_parent(runtime: Any, child_id: str, parent_id: str) -> None:
+    """记下重解析血缘。写失败不影响任务本身（任务已经入队了）。"""
+    try:
+        runtime.queue.set_parent(child_id, parent_id)
+    except Exception:  # noqa: BLE001 — 血缘是元信息，不阻断
+        logger.warning("ui.reparse.parent_link_failed", extra={"child": child_id})
+
+
+@router.delete("/jobs/{job_id}")
+async def delete_job(job_id: str, request: Request) -> Response:
+    """删除任务。
+
+    删三样东西：任务行、结果对象、原文与渲染视图。留下结果对象是泄漏——
+    客户最敏感的就是原文。
+
+    **运行中的任务不能直接删**（409 `job_running`）：worker 手里的租约会
+    悬着，lease 到期后它会被重新领走，却已经找不到任务行，落不了结果。
+    要删就先 cancel（它会落成 canceled 终态），再删。
+    """
+    runtime = _runtime(request)
+    identity = _identity(request, runtime)
+    task = owned_task(runtime, identity, job_id)
+
+    if not task.terminal:
+        raise ApiError(409, "job_running", "任务还在进行中，请先取消再删除")
+
+    _purge_objects(runtime, task)
+    deleted = runtime.queue.delete(task.task_id)
+    if not deleted:
+        raise ApiError(409, "delete_failed", "任务删除失败，请重试")
+
+    return json_response({"jobId": task.task_id, "deleted": True})
+
+
+def _purge_objects(runtime: Any, task: Task) -> None:
+    """删掉任务关联的对象存储内容。
+
+    逐个删、逐个吞异常——某个对象不在了（已过保留期）不该让整个删除失败。
+    """
+    keys = [
+        result_key(task.tenant_id, task.task_id),
+        source_key(task.tenant_id, task.task_id),
+        render_key(task.tenant_id, task.task_id),
+    ]
+    for key in keys:
+        try:
+            runtime.store.delete(key)
+        except Exception:  # noqa: BLE001 — 尽力清理，不阻断删除
+            logger.warning(
+                "ui.delete.object_failed",
+                extra={"task_id": task.task_id, "key": key},
+            )
+
+
+async def _upload_from_file(
+    item: Any, name: str, settings: Any, *, retain_source: bool
+) -> Any:
+    """把一个 multipart 文件条目变成 `Upload`。
+
+    体积上限、格式识别、插件可用性全部走 `uploads.py` 的同一套实现——
+    批量提交不能有一套比单文件宽松的校验（那会变成绕过限流的口子）。
+    """
+    size = getattr(item, "size", None)
+    if size is not None and size > settings.max_upload_bytes:
+        raise ApiError(
+            413, "too_large", f"上传内容超过 {settings.max_upload_bytes} 字节上限"
+        )
+    data = await item.read()
+    if len(data) > settings.max_upload_bytes:
+        raise ApiError(
+            413, "too_large", f"上传内容超过 {settings.max_upload_bytes} 字节上限"
+        )
+    return build_upload(name, data, retain_source=retain_source)
+
+
 @router.get("/jobs")
 async def list_jobs(
     request: Request, cursor: str | None = None, limit: int = 20
-) -> JobList:
+) -> UiJobList:
     """列出本会话租户名下的任务。
 
     这是 UI 的「历史」——操作员上传完就能回来找，不用手抄任务 ID。
+
+    返回的是 **UI 自己的** summary 形状（带文件名/格式/体积），不是正式面
+    的 `JobSummary`：正式面的形状在 ADR-011 的冻结契约里，只有 jobId 与
+    状态——列表里全是 32 位十六进制串的话，操作员认不出哪个是自己的文件。
     """
     runtime = _runtime(request)
     identity = _identity(request, runtime)
     tasks, next_cursor = runtime.queue.list_tasks(identity.tenant_id, cursor, limit)
-    return JobList(
-        items=[
-            JobSummary(
-                jobId=task.task_id,
-                status=task.status,
-                createdAt=iso(task.created_at),
-                finishedAt=iso(task.finished_at) if task.finished_at else None,
-            )
-            for task in tasks
-        ],
+    return UiJobList(
+        items=[_summary(task) for task in tasks],
         nextCursor=next_cursor,
+    )
+
+
+def _summary(task: Task) -> UiJobSummary:
+    return UiJobSummary(
+        jobId=task.task_id,
+        status=task.status,
+        createdAt=iso(task.created_at),
+        finishedAt=iso(task.finished_at) if task.finished_at else None,
+        fileName=task.file_name,
+        format=task.format,
+        inputBytes=task.input_bytes,
+        parentJobId=task.parent_job_id,
+        retainSource=task.retain_source,
     )
 
 
