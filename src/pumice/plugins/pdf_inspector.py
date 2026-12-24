@@ -33,19 +33,31 @@ _OCR_REASONS_KEY = "engine__pdf_ocr_reasons"
 MAX_PAGES = 2000
 
 
-def _check_page_limit(inspector: Any, data: bytes) -> None:
-    """NFR-LIM-2：进入提取前拒绝超页数文档，避免把整份超大 PDF 拉进内存。"""
+def _page_count(inspector: Any, data: bytes) -> int:
+    """探测页数；分类失败返回 0（交给主提取器给稳定错误）。"""
     try:
         classification = inspector.classify_pdf_bytes(data)
     except ValueError as exc:
         if "encrypted" in str(exc).lower():
             raise ParseError("encrypted", "PDF 已加密，需要口令") from exc
-        return
+        return 0
     except Exception:  # noqa: BLE001 - 分类失败交给主提取器给稳定错误
-        return
-    count = int(getattr(classification, "page_count", 0) or 0)
-    if count > MAX_PAGES:
+        return 0
+    return int(getattr(classification, "page_count", 0) or 0)
+
+
+def _check_page_limit(inspector: Any, data: bytes, truncate: bool = False) -> int | None:
+    """NFR-LIM-2：超页数拒收；`truncate=True` 时改为降级为前 MAX_PAGES 页。
+
+    返回被截断前的总页数（截断发生时为 > MAX_PAGES 的整数），未截断返回 None。
+    降级路径要 `mark_truncated`（`truncate_reasons`），消费方据此知道结果不完整。
+    """
+    count = _page_count(inspector, data)
+    if count <= MAX_PAGES:
+        return None
+    if not truncate:
         raise ParseError("too_large", "PDF 页数超出上限")
+    return count
 
 
 def _block_text(block: ContentBlock) -> str:
@@ -399,7 +411,13 @@ def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
     targets = ctx.pages
     if targets is not None and not targets:
         return []
-    _check_page_limit(inspector, data)
+    truncate_pages = bool((ctx.options or {}).get("truncatePages"))
+    truncated_from = _check_page_limit(inspector, data, truncate=truncate_pages)
+    if truncated_from is not None:
+        # NFR-LIM-2 的降级路径：只取前 MAX_PAGES 页，并在第 0 页挂截断原因。
+        targets = tuple(range(MAX_PAGES)) if targets is None else tuple(
+            page for page in targets if page < MAX_PAGES
+        )
     page_list = list(targets) if targets is not None else None
     try:
         extraction = extract_markdown(data, pages=page_list)
@@ -489,7 +507,17 @@ def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
     if results:
         # 合并而不是覆盖——标题清单在 _apply_heading_levels 里已挂进第 0 页。
         merged = {**results[0].extra, **extra}
-        results[0] = replace(results[0], extra=merged)
+        if truncated_from is not None:
+            warnings_note = f"pdf_pages_truncated:{MAX_PAGES}/{truncated_from}"
+            results[0] = replace(
+                results[0],
+                extra=merged,
+                warnings=results[0].warnings + (warnings_note,),
+                truncate_reasons=results[0].truncate_reasons
+                + (f"pdf_pages_truncated:{MAX_PAGES}",),
+            )
+        else:
+            results[0] = replace(results[0], extra=merged)
     return results
 
 

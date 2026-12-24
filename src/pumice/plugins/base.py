@@ -36,6 +36,10 @@ class PageResult:
     `blocks` 为空表示这页没拿到内容，需要升档。`escalate=True` 表示引擎
     明确判定这页应由更高档位处理（如同文件里的扫描页），同档后续插件不要
     再抢这一页；`fallback_blocks` 是升档失败时的最佳努力文本。
+
+    `truncate_reasons` 是本页内容被截断的原因（如 `xlsx_table_truncated_shape`）。
+    与 `warnings` 分开：警告是给人看的字符串，截断是**结构化的诚实上报**
+    （baseline `mark_truncated` 语义）——路由汇总进 `Diagnostics.truncated`。
     """
 
     page_number: int
@@ -45,6 +49,7 @@ class PageResult:
     fallback_blocks: tuple[ContentBlock, ...] = ()
     warnings: tuple[str, ...] = ()
     extra: dict[str, Any] = field(default_factory=dict)
+    truncate_reasons: tuple[str, ...] = ()
 
 
 Handler = Callable[[bytes, EngineContext], list[PageResult]]

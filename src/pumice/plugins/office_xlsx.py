@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from io import BytesIO
 from typing import Any
 
@@ -61,7 +62,9 @@ def _trim_rows(rows: list[list[str]]) -> list[list[str]]:
     return rows
 
 
-def _sheet_rows(sheet: Any, warnings: list[str]) -> tuple[list[list[str]], int]:
+def _sheet_rows(
+    sheet: Any, warnings: list[str], truncate: list[str] | None = None
+) -> tuple[list[list[str]], int]:
     start = sheet.start
     end = sheet.end
     if start is None or end is None:
@@ -98,6 +101,8 @@ def _sheet_rows(sheet: Any, warnings: list[str]) -> tuple[list[list[str]], int]:
         rows.append(values)
     if truncated:
         warnings.append("xlsx_table_truncated_shape")
+        if truncate is not None:
+            truncate.append("xlsx_table_truncated_shape")
     return rows, non_empty
 
 
@@ -170,6 +175,7 @@ def _read_workbook(
 
     targets = ctx.pages
     warnings: list[str] = [f"xlsx_part_xml_oversize:{part}" for part in soft_skipped]
+    truncate_reasons: list[str] = []
     results: list[PageResult] = []
     sheet_meta: list[dict[str, Any]] = []
     for index, meta in enumerate(metadata):
@@ -183,7 +189,7 @@ def _read_workbook(
             warnings.append(f"xlsx_hidden_sheet:{name}")
         try:
             sheet = workbook.get_sheet_by_index(index)
-            rows, non_empty = _sheet_rows(sheet, warnings)
+            rows, non_empty = _sheet_rows(sheet, warnings, truncate_reasons)
             rows = _trim_rows(rows)
             spans = _merge_spans(list(sheet.merged_cell_ranges or []))
         except ParseError:
@@ -212,8 +218,13 @@ def _read_workbook(
         if fine:
             if fine.get("formulas_truncated"):
                 warnings.append(f"xlsx_formulas_truncated:{name}")
+                truncate_reasons.append(f"xlsx_formulas_truncated:{name}")
+            if fine.get("hyperlinks_truncated"):
+                warnings.append(f"xlsx_hyperlinks_truncated:{name}")
+                truncate_reasons.append(f"xlsx_hyperlinks_truncated:{name}")
             fine["name"] = name
             fine.pop("formulas_truncated", None)
+            fine.pop("hyperlinks_truncated", None)
         sheet_meta.append(
             {
                 "index": index,
@@ -238,7 +249,11 @@ def _read_workbook(
         )
     defined_names = workbook_defined_names(archive)
     properties = workbook_properties(archive)
-    charts = chart_summaries(archive, warnings)
+    chart_warnings: list[str] = []
+    charts = chart_summaries(archive, chart_warnings)
+    warnings.extend(chart_warnings)
+    if "xlsx_chart_points_truncated" in chart_warnings:
+        truncate_reasons.append("xlsx_chart_points_truncated")
     inventory = part_inventory(archive)
     if results:
         first = results[0]
@@ -261,6 +276,7 @@ def _read_workbook(
             engine_id=first.engine_id,
             warnings=tuple(warnings),
             extra=meta_extra,
+            truncate_reasons=tuple(dict.fromkeys(truncate_reasons)),
         )
     return results
 
@@ -302,13 +318,8 @@ def _apply_xlsx_render_locations(
                 update={"bbox": bbox, "page_number": page_number}
             )
             break
-        results[sheet_index] = PageResult(
-            page_number=results[sheet_index].page_number,
-            blocks=tuple(blocks),
-            engine_id=results[sheet_index].engine_id,
-            warnings=results[sheet_index].warnings,
-            extra=results[sheet_index].extra,
-        )
+        # 用 replace 而不是重建：重建会丢掉 truncate_reasons/extra 等既有字段。
+        results[sheet_index] = replace(results[sheet_index], blocks=tuple(blocks))
 
 
 register(

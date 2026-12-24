@@ -63,6 +63,7 @@ def route(
     dropped_duplicate = 0
     dropped_by_converter = 0
     blocks_fallback = 0
+    truncate_reasons: list[str] = []
     extra_meta: dict[str, Any] = {}
     known_pages: int | None = None
     current = data
@@ -198,6 +199,9 @@ def route(
                 else:
                     known_pages = max(known_pages, result.page_number + 1)
                 warnings.extend(result.warnings)
+                for reason in result.truncate_reasons:
+                    if reason not in truncate_reasons:
+                        truncate_reasons.append(reason)
                 _merge_extra(extra_meta, result.extra)
                 produced[plugin_name] = produced.get(plugin_name, 0) + len(result.blocks)
                 tier_blocks_produced += len(result.blocks)
@@ -268,11 +272,16 @@ def route(
         degraded_reason = "render_ocr" if rendered else "page_escalated"
     degraded_from = _degraded_from(tiers, produced, tier0_attempted) if degraded else None
 
+    # baseline `mark_truncated` 语义：截断必须结构化上报，不能只留在 warnings
+    # 字符串里——消费方要靠 truncated 字段判断「这份输出不完整」，
+    # truncated_total 指标也吃 truncate_reasons[0]。
     diagnostics = Diagnostics(
         degraded=degraded,
         degraded_from=degraded_from,
         degraded_to=degraded_to,
         degraded_reason=degraded_reason,
+        truncated=bool(truncate_reasons),
+        truncate_reasons=truncate_reasons,
         warnings=warnings,
     )
     extra = dict(extra_meta)

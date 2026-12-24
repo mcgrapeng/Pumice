@@ -299,6 +299,9 @@ def parse_pptx(data: bytes, ctx: EngineContext) -> list[PageResult]:
             break
         page_label = str(index + 1)
         warnings: list[str] = []
+        # 截断要结构化上报（baseline mark_truncated）：warnings 是给人看的，
+        # truncate_reasons 进 Diagnostics.truncated。
+        truncate_reasons: list[str] = []
         hidden = str(slide._element.get("show", "1")).lower() in {"0", "false"}
         if hidden:
             warnings.append(f"pptx_hidden_slide:{index}")
@@ -330,6 +333,7 @@ def parse_pptx(data: bytes, ctx: EngineContext) -> list[PageResult]:
         for shape, (left, top, width, height) in flat:
             if len(blocks) >= _MAX_BLOCKS:
                 warnings.append("pptx_block_limit")
+                truncate_reasons.append("pptx_block_limit")
                 break
             box = _bbox(left, top, width, height, slide_w, slide_h)
             shape_type = getattr(shape, "shape_type", None)
@@ -469,6 +473,16 @@ def parse_pptx(data: bytes, ctx: EngineContext) -> list[PageResult]:
                 engine_id="office-pptx",
                 warnings=tuple(warnings),
                 extra=extra,
+                truncate_reasons=tuple(
+                    dict.fromkeys(
+                        truncate_reasons
+                        + [
+                            reason
+                            for reason in ("pptx_chart_points_truncated",)
+                            if reason in warnings
+                        ]
+                    )
+                ),
             )
         )
     return results
