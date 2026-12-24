@@ -1,0 +1,201 @@
+{
+  "_comment": [
+    "ADR-009 组件准入白名单：默认栈的 SPDX 事实源。",
+    "default_licenses：允许出现在默认栈里的许可 id；AGPL-3.0、GPL 系与 OpenRAIL 系一律不在内。",
+    "components：pip 依赖与本服务自身逐项的 license_id，SBOM 比对的事实源（licenses §五）。",
+    "system_binaries：镜像内的系统二进制清单（ADR-008 细则 4），逐条注明许可与来源。",
+    "exception：例外通道。非白名单组件不进默认镜像，客户点名才装，许可义务自负。",
+    "npm: 前缀的是前端构建产物里的运行时依赖（ADR-014）。构建期依赖（vite/rolldown/tailwind 等）不进 wheel，不需登记。"
+  ],
+  "default_licenses": [
+    "MIT",
+    "MIT-0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Apache-2.0",
+    "ISC",
+    "PSF-2.0",
+    "Python-2.0",
+    "Zlib",
+    "Unicode-3.0",
+    "OFL-1.1",
+    "MIT-CMU",
+    "0BSD",
+    "CC0-1.0",
+    "CC-BY-4.0"
+  ],
+  "components": {
+    "annotated-doc": "MIT",
+    "annotated-types": "MIT",
+    "pip": "MIT",
+    "pumice": "MIT",
+    "typing-inspection": "MIT",
+    "anyio": "MIT",
+    "cffi": "MIT-0",
+    "click": "BSD-3-Clause",
+    "cryptography": "Apache-2.0 OR BSD-3-Clause",
+    "fastapi": "MIT",
+    "h11": "MIT",
+    "idna": "BSD-3-Clause",
+    "opentelemetry-api": "Apache-2.0",
+    "packaging": "Apache-2.0 OR BSD-2-Clause",
+    "prometheus-client": "Apache-2.0 AND BSD-2-Clause",
+    "pydantic": "MIT",
+    "pydantic-core": "MIT",
+    "PyJWT": "MIT",
+    "psutil": "BSD-3-Clause",
+    "pycparser": "BSD-3-Clause",
+    "python-multipart": "Apache-2.0",
+    "sniffio": "MIT OR Apache-2.0",
+    "starlette": "BSD-3-Clause",
+    "typing-extensions": "PSF-2.0",
+    "uvicorn": "BSD-3-Clause",
+    "et-xmlfile": "MIT",
+    "lxml": "BSD-3-Clause",
+    "markdown-it-py": "MIT",
+    "mdurl": "MIT",
+    "pdfplumber": "MIT",
+    "pdfminer.six": "MIT",
+    "pypdfium2": "BSD-3-Clause AND Apache-2.0 AND CC-BY-4.0",
+    "openpyxl": "MIT",
+    "Pillow": "MIT-CMU",
+    "pypdf": "BSD-3-Clause",
+    "pdf-inspector": "MIT",
+    "python-calamine": "MIT",
+    "python-docx": "MIT",
+    "python-pptx": "MIT",
+    "reportlab": "BSD-3-Clause",
+    "XlsxWriter": "BSD-2-Clause",
+    "attrs": "MIT",
+    "httpcore": "BSD-3-Clause",
+    "httpx": "BSD-3-Clause",
+    "httpx-sse": "MIT",
+    "jsonschema": "MIT",
+    "jsonschema-specifications": "MIT",
+    "mcp": "MIT",
+    "pydantic-settings": "MIT",
+    "python-dotenv": "BSD-3-Clause",
+    "referencing": "MIT",
+    "rpds-py": "MIT",
+    "sse-starlette": "BSD-3-Clause",
+    "rapidocr": "Apache-2.0",
+    "onnxruntime": "MIT",
+    "opencv-python-headless": "Apache-2.0",
+    "pyclipper": "MIT",
+    "numpy": "BSD-3-Clause",
+    "six": "MIT",
+    "Shapely": "BSD-3-Clause",
+    "PyYAML": "MIT",
+    "omegaconf": "BSD-3-Clause",
+    "colorlog": "MIT",
+    "charset-normalizer": "MIT",
+    "urllib3": "MIT",
+    "flatbuffers": "Apache-2.0",
+    "protobuf": "BSD-3-Clause",
+    "npm:@base-ui/react": "MIT",
+    "npm:@base-ui/utils": "MIT",
+    "npm:@floating-ui/utils": "MIT",
+    "npm:@radix-ui/react-compose-refs": "MIT",
+    "npm:@radix-ui/react-context": "MIT",
+    "npm:@radix-ui/react-dialog": "MIT",
+    "npm:@radix-ui/react-dismissable-layer": "MIT",
+    "npm:@radix-ui/react-focus-guards": "MIT",
+    "npm:@radix-ui/react-focus-scope": "MIT",
+    "npm:@radix-ui/react-id": "MIT",
+    "npm:@radix-ui/react-portal": "MIT",
+    "npm:@radix-ui/react-presence": "MIT",
+    "npm:@radix-ui/react-primitive": "MIT",
+    "npm:@radix-ui/react-slot": "MIT",
+    "npm:@radix-ui/react-use-callback-ref": "MIT",
+    "npm:@radix-ui/react-use-controllable-state": "MIT",
+    "npm:@radix-ui/react-use-effect-event": "MIT",
+    "npm:@radix-ui/react-use-layout-effect": "MIT",
+    "npm:@radix-ui/utils": "MIT",
+    "npm:@tanstack/query-core": "MIT",
+    "npm:@tanstack/react-query": "MIT",
+    "npm:clsx": "MIT",
+    "npm:cmdk": "MIT",
+    "npm:echarts": "Apache-2.0",
+    "npm:framer-motion": "MIT",
+    "npm:get-nonce": "MIT",
+    "npm:lucide-react": "ISC",
+    "npm:motion-dom": "MIT",
+    "npm:motion-utils": "MIT",
+    "npm:pdfjs-dist": "Apache-2.0",
+    "npm:react": "MIT",
+    "npm:react-dom": "MIT",
+    "npm:react-remove-scroll": "MIT",
+    "npm:react-remove-scroll-bar": "MIT",
+    "npm:react-style-singleton": "MIT",
+    "npm:scheduler": "MIT",
+    "npm:tailwind-merge": "MIT",
+    "npm:tslib": "0BSD",
+    "npm:use-callback-ref": "MIT",
+    "npm:use-sidecar": "MIT",
+    "npm:zrender": "BSD-3-Clause"
+  },
+  "system_binaries": {
+    "tesseract": {
+      "license_id": "Apache-2.0",
+      "package": "tesseract-ocr",
+      "note": "OCR 引擎，默认栈内"
+    },
+    "tessdata": {
+      "license_id": "Apache-2.0",
+      "package": "tesseract-ocr-chi-sim,tesseract-ocr-eng",
+      "note": "语言包，写死 TESSDATA_PREFIX"
+    },
+    "fonts-noto-cjk": {
+      "license_id": "OFL-1.1",
+      "package": "fonts-noto-cjk",
+      "note": "CJK 字体，装完 fc-cache -fv"
+    }
+  },
+  "external_services": {
+    "_comment": "需要外部资源的插件：复用客户既有部署的外部服务（不 import 服务端库），或需要 GPU 算力。与 exception（许可例外通道）不同：这里登记的是服务依赖与算力要求，不是许可问题；插件自身的 license_id 仍走 components/default_licenses 判定。",
+    "mineru": {
+      "license_id": "MIT",
+      "service_url_env": "PUMICE_MINERU_URL",
+      "service_protocol": "MinerU 3.2.3 POST /file_parse（multipart/form-data）",
+      "note": "复用客户既有的 MinerU 部署做 PDF 版面分析与表格识别。服务端依赖闭包含 PyMuPDF（AGPL-3.0 OR Artifex Commercial），整个留在服务端，不传染到 Pumice 交付的私有化镜像"
+    }
+  },
+  "exception": {
+    "soffice-pdf": {
+      "license_id": "MPL-2.0",
+      "note": "LibreOffice；licenses §八 未核 LICENSE 原文，客户自备许可义务，仅子进程隔离使用"
+    },
+    "pdftotext": {
+      "license_id": "GPL-2.0-only",
+      "note": "poppler-utils；GPL 系不进默认栈，客户点名才装，仅子进程隔离使用"
+    },
+    "certifi": {
+      "license_id": "MPL-2.0",
+      "note": "httpx 的 CA 证书包；弱 copyleft，只在客户装了 client/mcp extra 时才进镜像，未改动分发，义务限于保留许可声明"
+    },
+    "rapidocr": {
+      "license_id": "Apache-2.0 AND MPL-2.0",
+      "note": "RapidOCR 代码与权重均 Apache-2.0；例外原因是依赖闭包含 MPL-2.0（certifi、tqdm、ORT 内 Eigen）、OpenCV wheel 内 LGPL 系、numpy/OpenCV wheel 内 GPL-3.0-with-GCC-exception。客户点名才装，仅子进程隔离使用"
+    },
+    "rapidocr-pdf": {
+      "license_id": "Apache-2.0 AND MPL-2.0",
+      "note": "同 rapidocr：PDF 档，栅格化依赖 poppler（GPL-2.0，已在 pdftotext 条目登记）"
+    },
+    "tqdm": {
+      "license_id": "MPL-2.0 AND MIT",
+      "note": "rapidocr 直接依赖；弱 copyleft，义务限于保留许可声明"
+    },
+    "numpy-libgfortran": {
+      "license_id": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "note": "numpy 与 opencv-python-headless 的 wheel 内置 libgfortran；GPL 系但带 GCC Runtime Library Exception，随二进制分发不传染本项目代码"
+    },
+    "opencv-third-party": {
+      "license_id": "LGPL-2.1-only AND LGPL-3.0-only AND MPL-2.0",
+      "note": "opencv-python-headless wheel 内置的 FFmpeg/GMP/idn2/unistring/srt 等第三方组件；需随镜像分发其 LICENSE-3RD-PARTY.txt"
+    },
+    "onnxruntime-third-party": {
+      "license_id": "MPL-2.0",
+      "note": "onnxruntime wheel 内置 Eigen；需随镜像分发其 ThirdPartyNotices.txt"
+    }
+  }
+}

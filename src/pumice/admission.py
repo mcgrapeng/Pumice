@@ -41,12 +41,22 @@ class Whitelist:
 
 
 def whitelist_path() -> Path:
-    """白名单文件位置：环境变量优先，其次当前工作目录，最后包旁的 config/。"""
+    """白名单文件位置。
+
+    依次尝试：环境变量显式指定 → 当前工作目录的 config/ → 包内随包分发的
+    副本 → 仓库根的 config/。
+
+    包内副本（`pumice/data/license-whitelist.json`）是裸 `pip install` 形态
+    的唯一指望：wheel 里没有仓库根，`config/` 不在旁边，容器镜像又靠
+    `PUMICE_LICENSE_WHITELIST` 显式指定。三条路都断了时，准入闸门会把所有
+    解析任务拒掉（AdmissionError），看上去像文档坏了。
+    """
     raw = os.environ.get(ENV_WHITELIST, "").strip()
     if raw:
         return Path(raw).expanduser()
     candidates = (
         Path.cwd() / "config" / _WHITELIST_NAME,
+        Path(__file__).resolve().parent / "data" / _WHITELIST_NAME,
         Path(__file__).resolve().parents[2] / "config" / _WHITELIST_NAME,
     )
     for candidate in candidates:

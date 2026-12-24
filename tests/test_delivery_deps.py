@@ -140,6 +140,57 @@ def test_whitelist_covers_pypdfium2_real_license_bundle():
     assert "CC-BY-4.0" in whitelist["default_licenses"]
 
 
+def test_packaged_whitelist_copy_matches_the_source_of_truth():
+    """包内那份白名单副本必须与 `config/` 里的事实源逐字节一致。
+
+    裸 `pip install` 之后 `config/` 不在旁边（wheel 里没有仓库根），
+    准入闸门只能读包内副本。副本一旦漂移——比如新登记了 npm 依赖却忘了
+    同步——客户机就会按旧许可集做准入判定：要么误拒合法插件，要么漏放
+    越界组件。后者更糟。
+
+    所以两份必须是同一份内容，不是一份快照。
+    """
+    source = (ROOT / "config" / "license-whitelist.json").read_text(encoding="utf-8")
+    packaged = (ROOT / "src" / "pumice" / "data" / "license-whitelist.json").read_text(
+        encoding="utf-8"
+    )
+    assert packaged == source, (
+        "包内白名单副本与 config/license-whitelist.json 不一致——"
+        "改了事实源要同步副本（cp config/license-whitelist.json "
+        "src/pumice/data/license-whitelist.json）"
+    )
+
+
+def test_whitelist_resolves_without_a_repository_checkout():
+    """白名单路径解析必须能在没有仓库根的情况下命中包内副本。
+
+    裸 wheel 安装后从任意目录启动：`Path.cwd()/config/` 与
+    `parents[2]/config/` 都读不到，只有包内副本可用。读不到的后果是
+    准入闸门把所有解析任务拒掉（AdmissionError），报错还长得像「文档
+    坏了」。
+    """
+    from pumice.admission import whitelist_path
+
+    resolved = whitelist_path()
+    assert resolved.is_file(), f"解析出的白名单路径不存在：{resolved}"
+    assert resolved.name == "license-whitelist.json"
+
+    # 环境变量仍然优先——客户可以用它指向自己的许可集。
+    import os
+
+    from pumice import admission
+
+    original = os.environ.get(admission.ENV_WHITELIST)
+    try:
+        os.environ[admission.ENV_WHITELIST] = "/nonexistent/custom.json"
+        assert admission.whitelist_path() == admission.Path("/nonexistent/custom.json")
+    finally:
+        if original is None:
+            os.environ.pop(admission.ENV_WHITELIST, None)
+        else:
+            os.environ[admission.ENV_WHITELIST] = original
+
+
 @pytest.mark.parametrize("arch", ["amd64", "arm64"])
 def test_offline_artifacts_cover_the_lock_file(arch):
     """产物目录里必须有锁定清单要求的每个包。

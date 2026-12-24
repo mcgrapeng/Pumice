@@ -61,6 +61,10 @@ where = ["src"]
 [tool.setuptools.package-data]
 "pumice.ui" = ["*.html", "dist/*.html", "dist/assets/*"]
 "pumice.ui.vendor" = ["*.mjs", "LICENSE"]
+# 许可白名单随包分发：裸 `pip install` 后 config/ 不在旁边，准入闸门读不到
+# 白名单会把所有解析任务拒掉。包内这份副本是事实源的拷贝，
+# tests/test_delivery_deps.py 有漂移断言钉住两者一致。
+"pumice.data" = ["license-whitelist.json"]
 # 前端构建产物随 wheel 分发（ADR-014）：客户机零 Node、离线可用。
 # 用 "pumice.ui" + glob 的形式而不是 "pumice.ui.dist"——dist 不是 Python 包
 # （没有 __init__.py），Vite 的 emptyOutDir 会清掉放在里面的 .py 文件。
