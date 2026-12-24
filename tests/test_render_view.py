@@ -32,14 +32,32 @@ def _docx_bytes() -> bytes:
     return buffer.getvalue()
 
 
-def _soffice_available() -> bool:
+def _soffice_runs() -> bool:
+    """soffice 不只是存在——还得真能跑起来。
+
+    `find_binary` 只查二进制在不在。沙箱里二进制在、但它依赖的 dylib 被
+    file-system sandbox 挡住（`dyld: Library not loaded: libuno_sal.dylib.3
+    … file system sandbox blocked open()`）——只查存在性会让 4 条测试
+    在沙箱里假失败。跑一次 `--version` 确认可用。
+    """
+    import subprocess
+
     from pumice.plugins.registry import find_binary
 
-    return find_binary("soffice") is not None
+    binary = find_binary("soffice")
+    if binary is None:
+        return False
+    try:
+        proc = subprocess.run(
+            [binary, "--version"], capture_output=True, timeout=60, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
 
 
 needs_soffice = pytest.mark.skipif(
-    not _soffice_available(), reason="环境里没有 soffice"
+    not _soffice_runs(), reason="soffice 不存在或跑不起来（缺依赖/沙箱挡住）"
 )
 
 
