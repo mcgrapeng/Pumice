@@ -98,7 +98,18 @@ export function DocumentViewport({
 
       try {
         const buf = await payload.blob.arrayBuffer();
-        const doc = await pdfjsLib.getDocument({ data: buf }).promise;
+        // pdf.js 的非嵌入字体（CJK）、JPX/JBIG2 扫描件、ICC 颜色都需要这些
+        // 附加资源；不配它们时 pdf.js 会抛 “Ensure that the ... API parameter
+        // is provided”，页子白页。资源随包分发在 /ui/vendor/pdfjs/（离线可用）。
+        const assetBase = new URL("./vendor/pdfjs/", window.location.href).href;
+        const doc = await pdfjsLib.getDocument({
+          data: buf,
+          cMapUrl: `${assetBase}cmaps/`,
+          cMapPacked: true,
+          standardFontDataUrl: `${assetBase}standard_fonts/`,
+          wasmUrl: `${assetBase}wasm/`,
+          iccUrl: `${assetBase}iccs/`,
+        }).promise;
         if (cancelled) return;
         setPdf(doc);
         setSourceKind(kind);

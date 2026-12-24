@@ -63,6 +63,34 @@ def test_vendor_files_exist_in_package():
     assert (VENDOR_DIR / "LICENSE").exists()
 
 
+def test_pdfjs_extra_assets_are_vendored(client: TestClient):
+    """pdf.js 的附加资源必须本地可访问。
+
+    不配 cMapUrl/standardFontDataUrl/wasmUrl/iccUrl 时，CJK 非嵌入字体与
+    JPX/JBIG2 扫描件会渲染成空白页（pdf.js 自己抛 API parameter 错误）。
+    私有化环境没有外网，这些资源只能随包分发。
+    """
+    for name in (
+        "pdfjs/cmaps/UniGB-UCS2-H.bcmap",
+        "pdfjs/standard_fonts/FoxitFixed.pfb",
+        "pdfjs/wasm/openjpeg.wasm",
+        "pdfjs/wasm/jbig2.wasm",
+    ):
+        response = client.get(f"/ui/vendor/{name}")
+        assert response.status_code == 200, name
+        assert response.content, name
+
+
+def test_pdfjs_assets_are_in_package():
+    """附加资源必须真的在 wheel 的 package-data 里（否则客户机上又没了）。"""
+    from pumice.ui import VENDOR_DIR
+
+    assert (VENDOR_DIR / "pdfjs" / "cmaps").is_dir()
+    assert (VENDOR_DIR / "pdfjs" / "standard_fonts").is_dir()
+    assert (VENDOR_DIR / "pdfjs" / "wasm").is_dir()
+    assert (VENDOR_DIR / "pdfjs" / "iccs").is_dir()
+
+
 def test_ui_html_uses_absolute_vendor_path():
     """回退页面的 vendor 引用必须是绝对路径。
 
