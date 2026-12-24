@@ -7,7 +7,7 @@ DOCUMENT_ERROR_CODES = frozenset({"encrypted", "corrupt", "unsupported", "empty"
 
 # 宿主与运行环境的问题
 KERNEL_ERROR_CODES = frozenset(
-    {"timeout", "spawn_failed", "plugin_error", "too_large", "internal"}
+    {"timeout", "spawn_failed", "plugin_error", "too_large", "memory_limit", "internal"}
 )
 
 ALL_ERROR_CODES = DOCUMENT_ERROR_CODES | KERNEL_ERROR_CODES
@@ -24,6 +24,7 @@ PUBLIC_MESSAGES: dict[str, str] = {
     "spawn_failed": "无法启动解析进程",
     "plugin_error": "解析引擎内部错误",
     "too_large": "文档超出解析上限",
+    "memory_limit": "解析进程超出内存上限，任务已被终止",
     "internal": "服务内部错误",
 }
 

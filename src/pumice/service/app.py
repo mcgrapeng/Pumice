@@ -95,6 +95,7 @@ _DECLARED_ERROR_STATUSES = (
     "422",
     "429",
     "500",
+    "503",
     "504",
 )
 
@@ -107,6 +108,7 @@ _STATUS_BY_CODE = {
     "spawn_failed": 500,
     "plugin_error": 500,
     "too_large": 413,
+    "memory_limit": 503,
     "internal": 500,
 }
 

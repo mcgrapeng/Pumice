@@ -50,6 +50,7 @@ _STATUS_BY_CODE = {
     "spawn_failed": 500,
     "plugin_error": 500,
     "too_large": 413,
+    "memory_limit": 503,
     "internal": 500,
 }
 

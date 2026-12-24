@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from pumice.errors import ParseError
 from pumice.kernel.limits import (
     GIB,
     MemoryWatchdog,
@@ -199,5 +200,8 @@ def test_kernel_reports_memory_limit_exceeded(tmp_path: Path, monkeypatch) -> No
     )
     with pytest.raises(Exception) as excinfo:
         kernel.parse("txt", "hog-plugin", sample)
-    message = str(excinfo.value)
-    assert "memory_limit" in message or "内存上限" in message
+    # 断言异常本身就是 `ParseError` 且码正确——只查文字会被
+    # `ValueError("未知错误码 'memory_limit'")` 的文案蒙混过关（以前就发生过）。
+    error = excinfo.value
+    assert isinstance(error, ParseError), f"应抛 ParseError，实际 {type(error)}"
+    assert error.code == "memory_limit", f"错误码应保留 memory_limit，实际 {error.code!r}"
