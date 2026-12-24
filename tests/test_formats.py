@@ -23,7 +23,7 @@ from pumice.plugins.registry import CANDIDATES, PLUGINS, load_modules
 
 # 默认栈直接受理的格式；其余格式靠 LibreOffice 渲染，属例外组件
 NATIVE_FORMATS = ("pdf", "docx", "pptx", "xlsx", "txt", "mhtml")
-LEGACY_FORMATS = ("doc", "rtf", "odt", "ods", "odp", "epub")
+LEGACY_FORMATS = ("doc", "rtf", "odt", "ods", "odp", "epub", "xls", "ppt")
 IMAGE_FORMATS = ("png", "jpg", "gif", "bmp", "tiff", "webp")
 
 
@@ -166,3 +166,66 @@ def test_zip_container_of_another_kind_is_not_that_format():
     """docx 的 ZIP 壳不能被当成 odt 收下——按内容判就是 docx。"""
     docx = _zip({"word/document.xml": "<w:document/>"})
     assert detect_format("a.odt", docx) == "docx"
+
+
+def _encrypted_ooxml() -> bytes:
+    """加密 OOXML：ZIP 里只剩 EncryptionInfo + EncryptedPackage。"""
+    return _zip(
+        {
+            "EncryptionInfo": "\x04\x00",
+            "EncryptedPackage": "not-a-real-package",
+        }
+    )
+
+
+def test_encrypted_ooxml_is_not_classified_as_unsupported():
+    """加密文档要报 encrypted（422），不是 unsupported（415）。
+
+    「打不开因为要口令」与「格式不支持」是两种排障方向（NFR-AVL-8，
+    research/16 §2.5-5）。
+    """
+    from pumice.plugins.formats import is_encrypted_container
+
+    assert is_encrypted_container(_encrypted_ooxml()) is True
+    assert detect_format("a.docx", _encrypted_ooxml()) is None
+
+
+def test_plain_ooxml_is_not_mistaken_for_encrypted():
+    from pumice.plugins.formats import is_encrypted_container
+
+    plain = _zip({"word/document.xml": "<w:document/>"})
+    assert is_encrypted_container(plain) is False
+
+
+def test_macro_enabled_ooxml_extensions_are_declared():
+    """宏启用 OOXML 与普通 OOXML 同容器，扩展名要声明，否则入口按未知拒。"""
+    assert format_for_extension(".docm") == "docx"
+    assert format_for_extension(".xlsm") == "xlsx"
+    assert format_for_extension(".pptm") == "pptx"
+    assert format_for_extension(".ppsm") == "pptx"
+
+
+def test_macro_enabled_extension_routes_to_the_same_format():
+    payload = _zip({"word/document.xml": "<w:document/>"})
+    assert detect_format("a.docm", payload) == "docx"
+    assert detect_format("a.xlsm", _zip({"xl/workbook.xml": "<workbook/>"})) == "xlsx"
+    assert detect_format("a.pptm", _zip({"ppt/slides/slide1.xml": "<p:sld/>"})) == "pptx"
+
+
+def test_legacy_ole2_formats_have_their_own_ids():
+    """.xls/.ppt 不再被归到 doc——它们各有独立格式 id。
+
+    OLE2 头完全相同，靠流名区分（see `_ole2_kind`）。没有 olefile 时退回
+    doc 是已知降级，这条测试用的是带合法 OLE2 头的字节。
+    """
+    ole2 = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 512
+    assert format_for_extension(".xls") == "xls"
+    assert format_for_extension(".ppt") == "ppt"
+    # 结构不完整时退回 doc（粗粒度判定），但仍不能是 None
+    assert detect_format("a.xls", ole2) in {"xls", "doc"}
+
+
+def test_html_is_a_declared_format():
+    assert format_for_extension(".html") == "html"
+    assert format_for_extension(".htm") == "html"
+    assert detect_format("a.html", b"<html><body>hi</body></html>") == "html"

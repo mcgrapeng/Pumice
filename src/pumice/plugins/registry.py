@@ -37,6 +37,7 @@ BUILTIN_MODULES = (
     "pumice.plugins.office_pptx",
     "pumice.plugins.office_xlsx",
     "pumice.plugins.mhtml",
+    "pumice.plugins.html",
     "pumice.plugins.soffice",
     "pumice.plugins.rapidocr",
     "pumice.plugins.mineru",

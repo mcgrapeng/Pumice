@@ -174,3 +174,35 @@ def test_undecodable_text_is_rejected_as_corrupt():
     with pytest.raises(ParseError) as exc:
         parse_txt(b"\xff\xfe\x00bad", ctx)
     assert exc.value.code == "corrupt"
+
+
+def test_multipart_oversize_is_rejected_before_reading_the_body():
+    """NFR-LIM-1：流式阶段即拒，不能等 `request.form()` 把 500 MB 读进来。
+
+    research/16 §2.2-2 的残留：multipart 分支在 `await request.form()` 之后
+    才判 413，Starlette 那时已经把请求体解析落盘。
+    """
+    import asyncio
+
+    from pumice.config import Settings
+    from pumice.errors import ApiError
+    from pumice.service.uploads import read_upload
+
+    class _NeverReadForm:
+        headers = {
+            "content-type": "multipart/form-data; boundary=b",
+            "content-length": str(1 << 30),
+        }
+
+        async def form(self):  # pragma: no cover - 走到这里就是没挡住
+            raise AssertionError("超过上限时不该进入 form 解析")
+
+        async def json(self):  # pragma: no cover
+            raise AssertionError("不会走 JSON 分支")
+
+    settings = Settings(data_dir="/tmp/pumice-unused", auth_file=None, max_upload_bytes=1024)
+    with pytest.raises(ApiError) as excinfo:
+        asyncio.run(read_upload(_NeverReadForm(), settings))
+
+    assert excinfo.value.status_code == 413
+    assert excinfo.value.code == "too_large"

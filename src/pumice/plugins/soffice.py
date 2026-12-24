@@ -17,7 +17,7 @@ from pumice.process import CommandTimeout, run
 SOFFICE_TIMEOUT_S = 120.0
 
 CONVERTIBLE = frozenset(
-    {"doc", "rtf", "odt", "ods", "odp", "epub", "docx", "pptx", "xlsx"}
+    {"doc", "rtf", "odt", "ods", "odp", "epub", "docx", "pptx", "xlsx", "xls", "ppt"}
 )
 
 

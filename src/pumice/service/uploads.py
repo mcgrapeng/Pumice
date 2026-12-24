@@ -33,6 +33,10 @@ from pumice.plugins.registry import (
 
 logger = logging.getLogger("pumice.upload")
 
+#: multipart 的边界与头部开销的上限。声明大小超过「上限 + 这个余量」才判
+#: 413——边界、Content-Disposition 这些都要占字节，卡太紧会误拒合法请求。
+_MULTIPART_OVERHEAD_BYTES = 1 << 20
+
 
 @dataclass(frozen=True)
 class Upload:
@@ -58,6 +62,15 @@ async def read_upload(request: Request, settings: Settings) -> Upload:
 
 
 async def _from_multipart(request: Request, settings: Settings) -> Upload:
+    # NFR-LIM-1：在解析 multipart 之前先看声明大小——`request.form()` 会把
+    # 整个请求体读进来，等它返回再判 413 已经落盘了 500 MB。
+    declared = request.headers.get("content-length")
+    if (
+        declared
+        and declared.isdigit()
+        and int(declared) > settings.max_upload_bytes + _MULTIPART_OVERHEAD_BYTES
+    ):
+        raise ApiError(413, "too_large", f"上传内容超过 {settings.max_upload_bytes} 字节上限")
     form = await request.form()
     upload = form.get("file")
     if not isinstance(upload, UploadFile):
@@ -153,6 +166,11 @@ def _build(
     按页选档（ADR-005）。
     """
     load_modules()
+    # 加密文档先判：它与「格式不支持」是两种不同的排障方向（NFR-AVL-8）。
+    from pumice.plugins.formats import is_encrypted_container
+
+    if is_encrypted_container(data):
+        raise ApiError(422, "encrypted", "文档已加密，需要口令")
     format_id = detect_format(file_name, data)
     if not format_id:
         raise ApiError(

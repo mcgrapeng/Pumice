@@ -85,6 +85,71 @@ def _container_kind(data: bytes) -> str | None:
     return None
 
 
+#: OLE2 复合文档里的流名 → 格式。Word 是 WordDocument，Excel 是 Workbook/Book，
+#: PowerPoint 是 PowerPoint Document。只看 OLE2 头分不出这三者——必须看流名。
+_OLE2_STREAMS = (
+    ("powerpoint document", "ppt"),
+    ("workbook", "xls"),
+    ("book", "xls"),
+    ("worddocument", "doc"),
+)
+
+
+def _ole2_kind(data: bytes) -> str | None:
+    """OLE2 复合文档的实际类型。认不出返回 None。"""
+    try:
+        import olefile
+    except ImportError:  # olefile 是运行期依赖，缺了就退回粗粒度判定
+        return "doc"
+    try:
+        if not olefile.isOleFile(BytesIO(data)):
+            return "doc"
+        with olefile.OleFileIO(BytesIO(data)) as compound:
+            names = {str(entry[0]).lower() for entry in compound.listdir(streams=True) if entry}
+    except Exception:  # noqa: BLE001 - 结构损坏时退回 Word 判定
+        return "doc"
+    for stream, format_id in _OLE2_STREAMS:
+        if stream in names:
+            return format_id
+    return "doc"
+
+
+#: OOXML 加密容器的标志部件：加密后原部件全部消失，只剩这两个。
+_OOXML_ENCRYPTED_PARTS = ("encryptioninfo", "encryptedpackage")
+
+
+def is_encrypted_container(data: bytes) -> bool:
+    """加密文档嗅探（NFR-AVL-8）。
+
+    - OOXML：ZIP 里只有 `EncryptionInfo` + `EncryptedPackage`，没有 document.xml。
+    - OLE2：`EncryptionInfo` 流存在（或 `WordDocument` 缺失但结构是 OLE2）。
+    PDF 有自己的 `_detect_encrypted`（`pdf_inspector.py`），不在这里判。
+
+    加密文档必须报 `encrypted`（422），不能落到 `unsupported`（415）或
+    `corrupt`——「打不开因为要口令」和「格式不支持」是两种完全不同的排障
+    方向（research/16 §2.5-5）。
+    """
+    if data.startswith(b"PK\x03\x04"):
+        try:
+            with zipfile.ZipFile(BytesIO(data)) as archive:
+                names = {name.lower() for name in archive.namelist()}
+        except (zipfile.BadZipFile, OSError):
+            return False
+        return all(part in names for part in _OOXML_ENCRYPTED_PARTS)
+    if data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        try:
+            import olefile
+        except ImportError:
+            return False
+        try:
+            with olefile.OleFileIO(BytesIO(data)) as compound:
+                names = {str(entry[0]).lower() for entry in compound.listdir(streams=True) if entry}
+        except Exception:  # noqa: BLE001 - 结构损坏按未加密处理
+            return False
+        return "encryptioninfo" in names or "encryptedpackage" in names
+    return False
+
+
 def _container_verify(format_id: str):
     def _verify(data: bytes) -> bool:
         return _container_kind(data) == format_id
@@ -115,23 +180,30 @@ FORMATS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         "docx",
-        (".docx",),
-        (_OFFICE_MIME["docx"],),
+        # 宏启用 OOXML（.docm/.xlsm/.pptm）与普通 OOXML 同容器、同解析路径，
+        # 只是多了 VBA 部件——不单独开格式 id，但扩展名要声明，否则
+        # `format_for_extension('.docm')` 返回 None、入口当未知格式拒掉。
+        (".docx", ".docm"),
+        (_OFFICE_MIME["docx"], "application/vnd.ms-word.document.macroenabled.12"),
         (Tier(plugins=("office-docx",)), _RENDER, _OCR_PDF),
         verify=_container_verify("docx"),
     ),
     FormatSpec(
         "pptx",
-        (".pptx",),
-        (_OFFICE_MIME["pptx"],),
+        (".pptx", ".pptm", ".ppsm"),
+        (
+            _OFFICE_MIME["pptx"],
+            "application/vnd.ms-powerpoint.presentation.macroenabled.12",
+            "application/vnd.ms-powerpoint.slideshow.macroenabled.12",
+        ),
         (Tier(plugins=("office-pptx",)), _RENDER, _OCR_PDF),
         verify=_container_verify("pptx"),
     ),
     # 表格只走结构直读：渲染成 PDF 会丢表格结构，页语义也对不齐
     FormatSpec(
         "xlsx",
-        (".xlsx",),
-        (_OFFICE_MIME["xlsx"],),
+        (".xlsx", ".xlsm"),
+        (_OFFICE_MIME["xlsx"], "application/vnd.ms-excel.sheet.macroenabled.12"),
         (Tier(plugins=("office-xlsx",)),),
         verify=_container_verify("xlsx"),
     ),
@@ -139,6 +211,22 @@ FORMATS: tuple[FormatSpec, ...] = (
         "doc",
         (".doc",),
         ("application/msword",),
+        (_RENDER, _OCR_PDF),
+        magic=(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",),
+    ),
+    # 老 Excel/PowerPoint 与 .doc 共用 OLE2 头——靠流名区分（见 _ole2_kind），
+    # 以前都归到 doc，结果 `.xls` 被当 Word 渲染（research/16 §2.5-4）。
+    FormatSpec(
+        "xls",
+        (".xls",),
+        ("application/vnd.ms-excel",),
+        (_RENDER, _OCR_PDF),
+        magic=(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",),
+    ),
+    FormatSpec(
+        "ppt",
+        (".ppt",),
+        ("application/vnd.ms-powerpoint",),
         (_RENDER, _OCR_PDF),
         magic=(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",),
     ),
@@ -183,6 +271,14 @@ FORMATS: tuple[FormatSpec, ...] = (
         ("message/rfc822",),
         (Tier(plugins=("mhtml",)),),
         verify=_verify_mhtml,
+    ),
+    # HTML：baseline 的 TxtParser 接 text/html（research/16 §3.3 记的缺口）。
+    # 走 plain-text 档（渲染成文本），不做 DOM 结构解析。
+    FormatSpec(
+        "html",
+        (".html", ".htm"),
+        ("text/html",),
+        (Tier(plugins=("html", "plain-text")),),
     ),
     FormatSpec(
         "txt",
@@ -288,6 +384,8 @@ def _detect_by_content(data: bytes) -> str | None:
     kind = _container_kind(data)
     if kind is not None:
         return kind
+    if data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        return _ole2_kind(data)
     for spec in FORMATS:
         if spec.magic and _magic_ok(spec.magic, data):
             return spec.format_id
