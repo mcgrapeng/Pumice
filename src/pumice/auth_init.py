@@ -10,6 +10,7 @@
 
 - 一个随机 API Key（256 位熵，base64url）
 - 一个默认租户 `default`，带可调的并发/排队配额
+- 一个 `ui` 段：UI 操作台会话绑定哪个租户
 - 文件权限 0600（里面有明文 Key）
 
 **不覆盖已有文件**（除非 `--force`）——避免把客户已经配好的 Key 冲掉。
@@ -31,6 +32,8 @@ def build_payload(
     api_key: str,
     max_concurrent: int,
     max_queued: int,
+    ui_enabled: bool = True,
+    ui_tenant_id: str = "",
 ) -> dict[str, object]:
     return {
         "api_keys": {
@@ -41,6 +44,14 @@ def build_payload(
                 "max_concurrent_tasks": max_concurrent,
                 "max_queued_tasks": max_queued,
             }
+        },
+        # UI 操作台的会话绑定。默认绑到同一个租户——单租户部署下操作员
+        # 上传的文件与 API 提交的文件在同一个隔离域里，行为一致。
+        # 写 `enabled: false` 可以整块关掉 UI 的数据通道（页面仍能打开，
+        # 但上传与查询全部 403）。
+        "ui": {
+            "enabled": ui_enabled,
+            "tenant_id": ui_tenant_id or tenant_id,
         },
     }
 
@@ -53,6 +64,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--api-key", default="", help="指定 API Key（默认随机生成）")
     parser.add_argument("--max-concurrent", type=int, default=4, help="并发任务上限")
     parser.add_argument("--max-queued", type=int, default=100, help="排队任务上限")
+    parser.add_argument(
+        "--no-ui",
+        action="store_true",
+        help="关掉 UI 操作台的数据通道（页面能开，但上传/查询全部 403）",
+    )
+    parser.add_argument(
+        "--ui-tenant-id",
+        default="",
+        help="UI 会话绑定的租户（默认与 --tenant-id 相同）",
+    )
     parser.add_argument("--force", action="store_true", help="覆盖已存在的文件")
     args = parser.parse_args(argv)
 
@@ -68,6 +89,8 @@ def main(argv: list[str] | None = None) -> int:
         api_key=api_key,
         max_concurrent=args.max_concurrent,
         max_queued=args.max_queued,
+        ui_enabled=not args.no_ui,
+        ui_tenant_id=args.ui_tenant_id.strip(),
     )
 
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -79,8 +102,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"API Key: {api_key}")
     print()
     print("用法：")
-    print(f'  export PUMICE_AUTH_FILE={output}')
-    print("  curl -H \"X-Pumice-Api-Key: $KEY\" http://127.0.0.1:8000/v1/health")
+    print(f"  export PUMICE_AUTH_FILE={output}")
+    print('  curl -H "X-Pumice-Api-Key: $KEY" http://127.0.0.1:8000/v1/health')
+    print()
+    print("UI 操作台：")
+    print("  http://127.0.0.1:8000/ui/  （不用填 Key，浏览器会话自动带上）")
     return 0
 
 

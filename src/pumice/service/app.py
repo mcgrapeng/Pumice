@@ -38,6 +38,7 @@ from pumice.api_models import HealthResponse, JobList, JobResponse, JobSummary
 from pumice.auth import Authenticator, Identity, load_authenticator
 from pumice.config import Settings
 from pumice.errors import ApiError, ParseError, public_message
+from pumice.ui_session import COOKIE_NAME, UiSession, load_or_create_secret
 from pumice.kernel.runner import Kernel, KernelConfig
 from pumice.observability import (
     auth_denied_total,
@@ -78,6 +79,10 @@ POLL_INTERVAL_S = 0.05
 SSE_POLL_INTERVAL_S = 0.2
 RETRY_AFTER_S = "1"
 
+# UI 会话在「没配 auth.json」时用的专属租户。API 端点仍要求凭证（ADR-007
+# 的「未认证默认拒绝」），所以这不是放行——只是让操作台有个落点。
+UI_DEFAULT_TENANT = "ui"
+
 # OpenAPI 里逐个声明的错误状态。文档自身的问题、认证、配额与运行期故障都在内，
 # 客户按 status + error.code 分支，不靠猜。
 _DECLARED_ERROR_STATUSES = (
@@ -114,6 +119,8 @@ class Runtime:
     store: ObjectStore
     kernel: Kernel
     worker: Worker
+    # UI 会话。无 auth.json 或 UI 被显式关掉时为 None。
+    ui_session: UiSession | None = None
 
 
 # --- 端点 ---------------------------------------------------------------
@@ -483,6 +490,12 @@ def _runtime(request: Request) -> Runtime:
 
 
 async def _authenticate(request: Request, runtime: Runtime) -> Identity:
+    """正式 API 面的认证。
+
+    **只认 API Key / Bearer**（ADR-007）。UI 会话**不在这里兜底**——
+    否则「拿到浏览器 cookie」就能免 Key 调正式 API，认证必填这条就破了。
+    UI 走自己的前缀 `/ui/api/*`，在那里用会话 cookie 认证。
+    """
     try:
         return runtime.auth.authenticate(
             request.headers.get("X-Pumice-Api-Key"),
@@ -728,7 +741,45 @@ def build_runtime(
         store=store,
         kernel=kernel,
         worker=worker,
+        ui_session=_build_ui_session(settings, authenticator),
     )
+
+
+def _build_ui_session(
+    settings: Settings, authenticator: Authenticator
+) -> UiSession | None:
+    """装配 UI 会话。
+
+    UI 是给人用的操作台——让人在浏览器里粘贴 API Key 既难用也不该。所以
+    服务端给 UI 签一个**部署级会话**：绑定单一租户，凭证是 HttpOnly
+    cookie，不进 JS。
+
+    租户怎么定：
+    - ``auth.json`` 的 ``ui.tenant_id`` 显式指定就用它；
+    - 没说但只有**一个**租户时就用它；
+    - 多个租户且没指定 → 不签发（多租户部署不该让 UI 随便落一个租户，
+      要用得显式指定）。
+
+    API 端点的契约完全不变——仍只认 API Key / Bearer。
+    """
+    access = authenticator.ui
+    if access is not None and not access.enabled:
+        return None
+    if access is not None and access.tenant_id:
+        tenant_id = access.tenant_id
+    else:
+        tenants = authenticator.known_tenants()
+        if len(tenants) == 1:
+            tenant_id = next(iter(tenants))
+        elif len(tenants) > 1:
+            logger.info("ui.session_disabled", reason="多租户部署需显式指定 ui.tenant_id")
+            return None
+        else:
+            # 没有任何租户（未配 auth.json）：UI 用一个专属租户。
+            # API 仍然要求凭证，所以这不是「未认证放行」。
+            tenant_id = UI_DEFAULT_TENANT
+    secret = load_or_create_secret(settings.data_dir)
+    return UiSession(secret=secret, tenant_id=tenant_id)
 
 
 def _mount_mcp(app: FastAPI, runtime: Runtime) -> Any | None:
@@ -780,6 +831,7 @@ def create_app(
     app.state.runtime = runtime
     app.include_router(router)
     _mount_ui(app)
+    _mount_ui_api(app)
     _describe_contract(app)
 
     @app.exception_handler(ApiError)
@@ -840,8 +892,51 @@ def _mount_ui(app: FastAPI) -> None:
         return RedirectResponse(url="/ui/", status_code=307)
 
     @app.get("/ui/", include_in_schema=False)
-    async def ui_index_slash() -> Response:
-        return Response(content=index_html(), media_type="text/html; charset=utf-8")
+    async def ui_index_slash(request: Request) -> Response:
+        response = Response(content=index_html(), media_type="text/html; charset=utf-8")
+        return _attach_ui_session(request, response)
+
+
+def _mount_ui_api(app: FastAPI) -> None:
+    """挂上 UI 操作台的后端通道（`/ui/api/*`）。
+
+    独立于 `/v1/*`：那是 ADR-007「认证必填」与 ADR-011 契约冻结的正式面，
+    UI 会话不能进那个面（否则拿到 cookie 就能免 Key 调正式 API）。
+    这个前缀不进 OpenAPI——它是操作台的自留地，不是客户契约的一部分。
+    """
+    from pumice.service.ui_api import router as ui_router
+
+    app.include_router(ui_router)
+
+
+def _attach_ui_session(request: Request, response: Response) -> Response:
+    """给 UI 页面挂上会话 cookie。
+
+    浏览器拿到的是 HttpOnly cookie——JS 读不到，页面里的 XSS 也拿不到。
+    ``SameSite=Strict`` 让跨站请求不带它，CSRF 因此失活。
+
+    已有有效会话就不重发（否则每次刷新都换 token）。
+    """
+    runtime = _runtime(request)
+    session = runtime.ui_session
+    if session is None:
+        return response
+    if session.verify(request.cookies.get(COOKIE_NAME)):
+        return response
+    # ``secure`` 跟着请求协议走：客户内网常常是 HTTP（没有 TLS 终结），
+    # 写死 True 会让浏览器直接拒收 cookie，界面就登不上去了。走 HTTPS
+    # 的部署仍然拿到 Secure 标记。
+    secure = request.url.scheme == "https"
+    response.set_cookie(
+        COOKIE_NAME,
+        session.mint(),
+        httponly=True,
+        samesite="strict",
+        secure=secure,
+        path="/",
+        max_age=session.ttl_s,
+    )
+    return response
 
 
 def _describe_contract(app: FastAPI) -> None:

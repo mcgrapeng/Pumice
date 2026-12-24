@@ -29,6 +29,18 @@ class Identity:
 
 
 @dataclass(frozen=True)
+class UiAccess:
+    """UI 操作台的访问方式。
+
+    - ``tenant_id``：UI 会话绑定的租户。跨租户隔离照旧（ADR-007 决策 2）。
+    - ``enabled``：是否开放 UI。为 False 时 ``/ui/`` 不签发会话。
+    """
+
+    tenant_id: str
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
 class TenantQuota:
     max_concurrent_tasks: int = 4
     max_queued_tasks: int = 100
@@ -46,6 +58,7 @@ class Authenticator:
         issuer: str | list[str] | None = None,
         leeway_seconds: int = DEFAULT_LEEWAY_SECONDS,
         quotas: dict[str, TenantQuota] | None = None,
+        ui: UiAccess | None = None,
     ) -> None:
         self.api_keys = api_keys or {}
         self.jwks = jwks or {}
@@ -56,6 +69,7 @@ class Authenticator:
         self.issuer = issuer
         self.leeway_seconds = leeway_seconds
         self.quotas = quotas or {}
+        self.ui = ui
         if self.jwks and not (self.audience and self.issuer):
             # 配了验签公钥却没配签发方/受众 = 任何签发方的令牌都放行。启动即失败，
             # 不在请求路径上降级。
@@ -80,6 +94,13 @@ class Authenticator:
             )
             for tenant_id, cfg in (payload.get("tenants") or {}).items()
         }
+        ui_cfg = payload.get("ui") or {}
+        ui = None
+        if ui_cfg:
+            ui = UiAccess(
+                tenant_id=str(ui_cfg.get("tenant_id") or ""),
+                enabled=bool(ui_cfg.get("enabled", True)),
+            )
         return cls(
             api_keys=api_keys,
             jwks=jwks,
@@ -92,6 +113,7 @@ class Authenticator:
             issuer=jwt_cfg.get("issuer"),
             leeway_seconds=int(jwt_cfg.get("leeway_seconds", DEFAULT_LEEWAY_SECONDS)),
             quotas=quotas,
+            ui=ui,
         )
 
     def authenticate(
@@ -112,6 +134,18 @@ class Authenticator:
 
     def quota(self, tenant_id: str) -> TenantQuota:
         return self.quotas.get(tenant_id, TenantQuota())
+
+    def known_tenants(self) -> set[str]:
+        """这个部署里出现过的所有租户 id。
+
+        来自 api_keys 的绑定与显式的租户配额表。UI 会话要绑定一个租户，
+        推导时用它——只看配额表会漏掉「配了 Key 但没配配额」的部署。
+        """
+        tenants = set(self.quotas)
+        for tenant_id, _ in self.api_keys.values():
+            if tenant_id:
+                tenants.add(tenant_id)
+        return tenants
 
     def _by_api_key(self, candidate: str) -> Identity:
         for known, (tenant_id, label) in self.api_keys.items():
