@@ -11,7 +11,6 @@ P0 验收是空的。这里用 InMemorySpanExporter 断言 span 真的建立且�
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest

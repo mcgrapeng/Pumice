@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import re
 from html.parser import HTMLParser
-from typing import Any
 
 _WS = re.compile(r"\s+")
 

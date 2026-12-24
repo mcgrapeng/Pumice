@@ -244,3 +244,16 @@ def test_oversized_result_is_externalized(client_factory):
         )
         assert fetched.status_code == 200
         assert fetched.json()["result"]["schema_version"] == SCHEMA_VERSION
+
+
+def test_locate_sentence_endpoint_does_not_exist(client):
+    """ADR-011 验收 11：句级定位守卫。
+
+    `/locate-sentence` 首发不提供（无消费者），没有它的测试反而容易
+    被顺手加回来。解除条件满足后先改 ADR-011 再改实现。
+    """
+    headers = {"X-Pumice-Api-Key": KEY_A}
+    response = client.post(
+        "/v1/locate-sentence", headers=headers, content=b'{"sentence": "x"}'
+    )
+    assert response.status_code == 404, response.text
