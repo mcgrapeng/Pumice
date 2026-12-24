@@ -3,6 +3,10 @@
  *
  * 字段口径见 ADR-003（输出 schema）与 UG-17（进度推送 / 原文取回）。
  * 前端只消费已冻结的契约面，不自行推导——服务端改了契约这里会先炸。
+ *
+ * **认证走会话 cookie，不走 API Key**（见 `ui_session.py` 与 ADR-015）：
+ * API Key 是后端实现细节，操作员不该碰。页面在 `/ui/` 加载时由服务端签发
+ * HttpOnly cookie，之后所有请求自动带上——前端代码里根本没有 Key 这个概念。
  */
 
 export interface BBox {
@@ -65,9 +69,16 @@ export interface JobEvent {
   status: JobStatus["status"];
 }
 
-/** API Key 走 header，不放 query——query 会进 access log。 */
-function apiKey(): string {
-  return localStorage.getItem("pumice.apiKey") || "";
+export interface JobSummary {
+  jobId: string;
+  status: JobStatus["status"];
+  createdAt: string;
+  finishedAt: string | null;
+}
+
+export interface JobList {
+  items: JobSummary[];
+  nextCursor: string | null;
 }
 
 export class ApiError extends Error {
@@ -81,14 +92,26 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * UI 通道的基址。
+ *
+ * 与正式 API 分开是服务端的决定（ADR-015）：`/v1/*` 是给程序调用的、契约
+ * 冻结的面；`/ui/api/*` 是操作台的自留地，用会话 cookie 认证。前端只碰
+ * 后者——它要的就是「人操作」的那一套。
+ */
+const BASE = "/ui/api";
+
+/**
+ * 发请求。
+ *
+ * ``credentials: "include"`` 是必须的——会话 cookie 是跨路径共享的凭证，
+ * 默认的 ``same-origin`` 也会带上同源 cookie，但显式写出来更清楚，也让
+ * 将来若挂到别的源时行为是预期内的。
+ */
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const key = apiKey();
-  const res = await fetch(path, {
+  const res = await fetch(`${BASE}${path}`, {
     ...init,
-    headers: {
-      ...(key ? { "X-Pumice-Api-Key": key } : {}),
-      ...(init?.headers ?? {}),
-    },
+    credentials: "include",
   });
   if (!res.ok) {
     let code = String(res.status);
@@ -106,11 +129,45 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export function fetchJob(jobId: string): Promise<JobStatus> {
-  return request<JobStatus>(`/v1/jobs/${encodeURIComponent(jobId)}`);
+  return request<JobStatus>(`/jobs/${encodeURIComponent(jobId)}`);
 }
 
 export function fetchResult(jobId: string): Promise<JobStatus> {
-  return request<JobStatus>(`/v1/jobs/${encodeURIComponent(jobId)}/result`);
+  return request<JobStatus>(`/jobs/${encodeURIComponent(jobId)}/result`);
+}
+
+/** 任务列表。UI 的「历史」——操作员上传完就能回来找。 */
+export function fetchJobs(limit = 20): Promise<JobList> {
+  return request<JobList>(`/jobs?limit=${limit}`);
+}
+
+/**
+ * 上传文件并解析。
+ *
+ * 走 ``multipart/form-data``，字段名 ``file``——服务端读的就是这个。
+ * 界面要画「原文 ↔ 解析块」的对照，所以服务端默认会留存原文。
+ */
+export async function uploadDocument(file: File): Promise<JobStatus> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(`${BASE}/jobs`, {
+    method: "POST",
+    body: form,
+    credentials: "include",
+  });
+  if (!res.ok) {
+    let code = String(res.status);
+    let message = `${res.status} ${code}`;
+    try {
+      const body = await res.json();
+      code = body?.error?.code ?? code;
+      message = body?.error?.message ?? message;
+    } catch {
+      /* 响应体不是 JSON 时保留状态码 */
+    }
+    throw new ApiError(res.status, code, message);
+  }
+  return (await res.json()) as JobStatus;
 }
 
 /** 原文 / 渲染视图。返回二进制，失败抛 ApiError。 */
@@ -131,9 +188,8 @@ export async function fetchSourceBlob(
   jobId: string,
   kind: "source" | "render",
 ): Promise<SourceBlob> {
-  const key = apiKey();
-  const res = await fetch(`/v1/jobs/${encodeURIComponent(jobId)}/${kind}`, {
-    headers: key ? { "X-Pumice-Api-Key": key } : {},
+  const res = await fetch(`${BASE}/jobs/${encodeURIComponent(jobId)}/${kind}`, {
+    credentials: "include",
   });
   if (!res.ok) {
     let code = String(res.status);
@@ -150,5 +206,3 @@ export async function fetchSourceBlob(
     contentType: res.headers.get("content-type") ?? "application/octet-stream",
   };
 }
-
-export { apiKey };

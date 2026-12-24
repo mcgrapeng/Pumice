@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { fetchJob, fetchResult, type ParseResult } from "@/api";
+import {
+  fetchJob,
+  fetchResult,
+  uploadDocument,
+  type ParseResult,
+} from "@/api";
 import { subscribeToJob } from "@/sse";
 import { TopBar } from "@/components/TopBar";
 import { DocumentViewport } from "@/components/DocumentViewport";
 import { InspectorPanel, type BlockFilter } from "@/components/InspectorPanel";
 import { BlockDetailBar } from "@/components/BlockDetailBar";
 import { CommandPalette } from "@/components/CommandPalette";
-import { ApiKeyDialog, hasApiKey } from "@/components/ApiKeyDialog";
+import { UploadDropzone } from "@/components/UploadDropzone";
 import { EASE_OUT } from "@/lib/utils";
 
 export type JobStatus =
@@ -54,8 +59,6 @@ export function App() {
     viewportReady: false,
   });
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [apiKeyOpen, setApiKeyOpen] = useState(false);
-  const [keySet, setKeySet] = useState(() => hasApiKey());
   const [sourceVisible, setSourceVisible] = useState(true);
   const [filter, setFilter] = useState<BlockFilter>({
     text: true,
@@ -66,11 +69,6 @@ export function App() {
   const loadJob = useCallback(async (jobId: string) => {
     const trimmed = jobId.trim();
     if (!trimmed) return;
-    // 没设 Key 就先弹设置——不然请求必然 401，用户看不到原因。
-    if (!hasApiKey()) {
-      setApiKeyOpen(true);
-      return;
-    }
     setState((s) => ({
       ...s,
       jobId: trimmed,
@@ -133,6 +131,74 @@ export function App() {
     }
   }, []);
 
+  /**
+   * 上传 → 解析 → 铺开。
+   *
+   * 一次请求就够：服务端同步等结果（等待窗内），拿到就直接铺对照视图。
+   * 超过等待窗返回 202 + jobId，那边订阅进度流。
+   */
+  const handleUpload = useCallback(
+    async (file: File) => {
+      setState((s) => ({ ...s, status: "running", error: null }));
+      try {
+        const job = await uploadDocument(file);
+        if (job.status === "succeeded") {
+          const full = await fetchResult(job.jobId);
+          setState((s) => ({
+            ...s,
+            jobId: job.jobId,
+            status: "succeeded",
+            result: full.result ?? job.result ?? null,
+            selectedIndex: null,
+          }));
+          return;
+        }
+        // 202：还在跑，订阅进度。
+        setState((s) => ({ ...s, jobId: job.jobId, status: "running" }));
+        subscribeToJob({
+          jobId: job.jobId,
+          onEvent: (evt) => {
+            setState((s) => ({ ...s, status: mapJobStatus(evt.status) }));
+          },
+          onTerminal: async () => {
+            try {
+              const full = await fetchResult(job.jobId);
+              setState((s) => ({
+                ...s,
+                status: "succeeded",
+                result: full.result ?? null,
+              }));
+            } catch (err) {
+              setState((s) => ({
+                ...s,
+                status: "failed",
+                error: err instanceof Error ? err.message : String(err),
+              }));
+            }
+          },
+          onError: (msg) => setState((s) => ({ ...s, error: msg })),
+        });
+      } catch (err) {
+        setState((s) => ({
+          ...s,
+          status: "failed",
+          error: err instanceof Error ? err.message : String(err),
+        }));
+      }
+    },
+    [],
+  );
+
+  // 历史任务条发来的「载入某个任务」。
+  useEffect(() => {
+    const onLoad = (e: Event) => {
+      const jobId = (e as CustomEvent<string>).detail;
+      if (jobId) void loadJob(jobId);
+    };
+    window.addEventListener("pumice:load-job", onLoad);
+    return () => window.removeEventListener("pumice:load-job", onLoad);
+  }, [loadJob]);
+
   const selectBlock = useCallback((index: number | null) => {
     setState((s) => ({ ...s, selectedIndex: index }));
   }, []);
@@ -176,18 +242,27 @@ export function App() {
     [blocks, state.selectedIndex],
   );
 
+  const hasResult = state.result !== null;
+
   return (
     <div className="relative z-1 flex h-full flex-col">
       <TopBar
-        jobId={state.jobId}
         status={state.status}
         error={state.error}
         sourceVisible={sourceVisible}
-        hasKey={keySet}
-        onLoad={loadJob}
         onToggleSource={() => setSourceVisible((v) => !v)}
         onOpenPalette={() => setPaletteOpen(true)}
-        onOpenApiKey={() => setApiKeyOpen(true)}
+        onNewUpload={() => {
+          setState({
+            jobId: "",
+            status: "idle",
+            result: null,
+            error: null,
+            selectedIndex: null,
+            hoveredIndex: null,
+            viewportReady: false,
+          });
+        }}
       />
 
       <main className="flex min-h-0 flex-1">
@@ -201,16 +276,23 @@ export function App() {
               exit={{ opacity: 0, x: -12 }}
               transition={{ duration: 0.22, ease: EASE_OUT }}
             >
-              <DocumentViewport
-                jobId={state.jobId}
-                result={state.result}
-                selectedIndex={state.selectedIndex}
-                hoveredIndex={state.hoveredIndex}
-                filter={filter}
-                onSelect={selectBlock}
-                onHover={hoverBlock}
-                onReady={() => setState((s) => ({ ...s, viewportReady: true }))}
-              />
+              {hasResult ? (
+                <DocumentViewport
+                  jobId={state.jobId}
+                  result={state.result}
+                  selectedIndex={state.selectedIndex}
+                  hoveredIndex={state.hoveredIndex}
+                  filter={filter}
+                  onSelect={selectBlock}
+                  onHover={hoverBlock}
+                  onReady={() => setState((s) => ({ ...s, viewportReady: true }))}
+                />
+              ) : (
+                <UploadDropzone
+                  onFile={handleUpload}
+                  busy={state.status === "running" || state.status === "loading"}
+                />
+              )}
             </motion.section>
           )}
         </AnimatePresence>
@@ -235,17 +317,6 @@ export function App() {
         onSelect={(i) => {
           selectBlock(i);
           setPaletteOpen(false);
-        }}
-      />
-
-      <ApiKeyDialog
-        open={apiKeyOpen}
-        onOpenChange={setApiKeyOpen}
-        onSaved={() => {
-          setKeySet(hasApiKey());
-          // 设完 Key 就把当前输入的任务载入，不用再点一次。
-          const pending = state.jobId.trim();
-          if (pending && hasApiKey()) void loadJob(pending);
         }}
       />
     </div>

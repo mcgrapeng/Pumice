@@ -1,12 +1,20 @@
-import { useState } from "react";
 import { motion } from "motion/react";
-import { Command, Eye, EyeOff, KeyRound, Loader2, Monitor, Moon, Search, Sun } from "lucide-react";
+import {
+  Command,
+  Eye,
+  EyeOff,
+  Loader2,
+  Monitor,
+  Moon,
+  Plus,
+  Sun,
+} from "lucide-react";
 import { EASE_OUT } from "@/lib/utils";
 import { useTheme, type Theme } from "@/theme";
 import type { JobStatus } from "@/App";
 
 const STATUS_TEXT: Record<JobStatus, string> = {
-  idle: "输入任务 ID，或从 API 提交任务后载入",
+  idle: "拖入文件开始解析",
   loading: "载入中",
   running: "解析中",
   succeeded: "已完成",
@@ -15,27 +23,20 @@ const STATUS_TEXT: Record<JobStatus, string> = {
 };
 
 export function TopBar({
-  jobId,
   status,
   error,
   sourceVisible,
-  onLoad,
   onToggleSource,
   onOpenPalette,
-  onOpenApiKey,
-  hasKey,
+  onNewUpload,
 }: {
-  jobId: string;
   status: JobStatus;
   error: string | null;
   sourceVisible: boolean;
-  onLoad: (jobId: string) => void;
   onToggleSource: () => void;
   onOpenPalette: () => void;
-  onOpenApiKey: () => void;
-  hasKey: boolean;
+  onNewUpload: () => void;
 }) {
-  const [input, setInput] = useState(jobId);
   const busy = status === "loading" || status === "running";
   const { theme, setTheme } = useTheme();
 
@@ -53,35 +54,14 @@ export function TopBar({
         Pumice 解析可视化
       </h1>
 
-      <form
-        className="flex items-center gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          onLoad(input);
-        }}
+      {/* 新建：回到上传态。操作员解析完一个文件想换下一个，不用刷新页面。 */}
+      <button
+        onClick={onNewUpload}
+        className="flex items-center gap-1.5 rounded-lg bg-[var(--color-primary)] px-2.5 py-1.5 text-[13px] font-medium text-white transition-opacity hover:opacity-90"
       >
-        <div className="relative">
-          <Search
-            className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--color-fg-subtle)]"
-            aria-hidden
-          />
-          <input
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="任务 ID"
-            spellCheck={false}
-            aria-label="任务 ID"
-            className="w-64 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-deep)]/60 py-1.5 pr-3 pl-8 font-mono text-[13px] text-[var(--color-fg)] transition-colors outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
-          />
-        </div>
-        <button
-          type="submit"
-          disabled={busy || !input.trim()}
-          className="rounded-lg bg-[var(--color-primary)] px-3 py-1.5 text-[13px] font-medium text-white transition-opacity disabled:opacity-40 hover:opacity-90"
-        >
-          载入
-        </button>
-      </form>
+        <Plus className="h-3.5 w-3.5" />
+        新建
+      </button>
 
       <button
         onClick={onToggleSource}
@@ -111,21 +91,6 @@ export function TopBar({
       >
         <ThemeIcon className="h-3.5 w-3.5" />
         {themeLabel}
-      </button>
-
-      {/* API Key：界面本身不鉴权，数据走受保护端点，需要 Key 才能用。 */}
-      <button
-        onClick={onOpenApiKey}
-        title="设置 API Key"
-        aria-label="设置 API Key"
-        className={
-          hasKey
-            ? "flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] px-2.5 py-1.5 text-[13px] text-[var(--color-fg-muted)] transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary)]"
-            : "flex items-center gap-1.5 rounded-lg border border-[var(--color-warm)]/50 bg-[var(--color-warm)]/10 px-2.5 py-1.5 text-[13px] text-[var(--color-warm)] transition-colors hover:bg-[var(--color-warm)]/20"
-        }
-      >
-        <KeyRound className="h-3.5 w-3.5" />
-        {hasKey ? "已设置 Key" : "设置 Key"}
       </button>
 
       <span className="flex-1" />

@@ -88,6 +88,35 @@ export function InspectorPanel({
     return c;
   }, [result]);
 
+  // 没有结果时，面板显示的每一项都是「0」或「没有报告」——纯噪音。
+  // 空态下换成一份「解析完这里会看到什么」的引导。
+  if (!result) {
+    return (
+      <aside className="glass-raised flex w-[400px] shrink-0 flex-col border-l">
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 text-center">
+          <p className="text-[13px] font-medium text-[var(--color-fg-muted)]">
+            解析结果会在这里展开
+          </p>
+          <ul className="mt-4 space-y-2.5 text-left">
+            {[
+              ["质量光谱", "逐页的结构健康度——乱码率与四档等级"],
+              ["结构总览", "文档的章节骨架，一眼看出层级对不对"],
+              ["块列表", "逐块的内容，点一下左侧原文就跳过去"],
+            ].map(([title, desc]) => (
+              <li key={title} className="flex gap-2.5">
+                <i className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-primary)]" />
+                <span className="text-[12px] leading-relaxed">
+                  <span className="text-[var(--color-fg)]">{title}</span>
+                  <span className="text-[var(--color-fg-subtle)]"> · {desc}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </aside>
+    );
+  }
+
   return (
     <aside className="glass-raised flex w-[400px] shrink-0 flex-col border-l">
       <TabsRoot value={tab} onValueChange={(v) => setTab(v as Tab)} className="flex min-h-0 flex-1 flex-col">

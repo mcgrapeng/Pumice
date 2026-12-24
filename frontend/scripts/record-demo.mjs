@@ -12,9 +12,12 @@
  *    洞内必须是 0（洞被完整保留），洞外必须 > 0（洞外被压暗）。
  *    判定不通过就直接退出非 0——留档进不了库。
  *
- * 用法（需要先起服务并提交一个带 bbox 的任务）：
+ * 用法（需要先起服务）：
  *   node scripts/record-demo.mjs --base http://127.0.0.1:8931 \
- *        --job <jobId> --out docs/demo
+ *        --file <待解析的文件> --out docs/demo
+ *
+ * 流程与操作员一致：打开 `/ui/` → 选文件 → 等解析 → 录制。没有 API Key，
+ * 没有手抄任务 ID——会话由服务端签发（ADR-015）。
  */
 
 import { createRequire } from "node:module";
@@ -34,12 +37,13 @@ function parseArgs(argv) {
 
 const args = parseArgs(process.argv);
 const BASE = args.base ?? "http://127.0.0.1:8931";
-const JOB = args.job;
+const FILE = args.file;
 const OUT = args.out ?? "docs/demo";
-const KEY = args.key ?? process.env.PUMICE_API_KEY;
 
-if (!JOB) {
-  console.error("用法：node scripts/record-demo.mjs --base <url> --job <jobId> [--key <apiKey>] [--out <dir>]");
+if (!FILE) {
+  console.error(
+    "用法：node scripts/record-demo.mjs --base <url> --file <待解析的文件> [--out <dir>]",
+  );
   process.exit(2);
 }
 
@@ -181,12 +185,9 @@ page.on("console", (m) => {
 page.on("pageerror", (e) => consoleErrors.push(`pageerror: ${e.message}`));
 
 await page.goto(`${BASE}/ui/`);
-if (KEY) {
-  await page.evaluate((k) => localStorage.setItem("pumice.apiKey", k), KEY);
-  await page.reload();
-}
-await page.getByRole("textbox", { name: "任务 ID" }).fill(JOB);
-await page.getByRole("button", { name: "载入" }).click();
+// 上传 → 解析 → 铺开对照视图。与操作员的动作完全一致。
+await page.setInputFiles('input[type=file]', FILE);
+await page.waitForSelector("canvas", { timeout: 120000 });
 await page.waitForTimeout(3500);
 
 // 冻结动画：留档要可复现，动画会让逐像素差分带上噪声。
@@ -251,7 +252,11 @@ await page.screenshot({ path: noMaskPath });
 const withoutMask = decodeGray(require("node:fs").readFileSync(noMaskPath));
 require("node:fs").rmSync(noMaskPath, { force: true });
 
-const dpr = withMask.width / 1600;
+// 截图是位图，页面坐标是 CSS 像素——换算系数必须准。
+// 不能用「截图宽度 / 视口宽度」反推：那假设了截图横向铺满视口，
+// 而页面可能有滚动条、缩放或 DPR 差异。反推出来的系数一旦偏 1px，
+// 洞边缘就会混进遮罩区域，判定会假失败（实测就踩过这个坑）。
+const dpr = await page.evaluate(() => window.devicePixelRatio);
 const holeRect = {
   x0: Math.round((hole.canvasRect.left + hole.holeLeft) * dpr),
   y0: Math.round((hole.canvasRect.top + hole.holeTop) * dpr),
@@ -291,7 +296,7 @@ await page.waitForTimeout(900);
 await shot("06-back-to-spectrum");
 
 const report = {
-  job: JOB,
+  file: FILE,
   consoleErrors,
   invert: {
     clipD: hole.clipD,

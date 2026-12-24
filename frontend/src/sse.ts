@@ -1,10 +1,10 @@
-import { apiKey, type JobEvent } from "./api";
+import type { JobEvent } from "./api";
 
 /**
  * 订阅任务状态流（SSE）。
  *
  * 用 fetch + ReadableStream 而不是 EventSource：EventSource 不支持自定义
- * header，而鉴权走 X-Pumice-Api-Key（放 query 会进 access log）。
+ * header，而这里走的是会话 cookie（``credentials: "include"``）。
  *
  * 断线重连带 Last-Event-ID 续传——服务端的事件 id 是状态序号
  * （Task.status_seq），所以续传既不漏也不重。
@@ -28,19 +28,20 @@ export async function subscribeToJob({
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const headers: Record<string, string> = {};
-    const key = apiKey();
-    if (key) headers["X-Pumice-Api-Key"] = key;
     if (cursor) headers["Last-Event-ID"] = String(cursor);
 
     let res: Response | null = null;
     try {
-      res = await fetch(`/v1/jobs/${encodeURIComponent(jobId)}/events`, { headers });
+      res = await fetch(`/ui/api/jobs/${encodeURIComponent(jobId)}/events`, {
+        headers,
+        credentials: "include",
+      });
     } catch {
       res = null;
     }
 
     if (!res || !res.ok || !res.body) {
-      // 非 2xx 是鉴权或任务不存在，重试无意义。
+      // 非 2xx 是会话失效或任务不存在，重试无意义。
       if (res && !res.ok) {
         onError?.(`进度订阅失败：${res.status}`);
         return;
