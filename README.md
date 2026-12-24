@@ -110,12 +110,12 @@ pumice-client wait <jobId>             # 轮询到终态
 
 ### 输出
 
-Core Schema `1.1.0`，位置在 `src/pumice/schema.py`，变更史同处
+Core Schema `1.2.0`，位置在 `src/pumice/schema.py`，变更史同处
 （`SCHEMA_HISTORY`）。三段结构：
 
 ```jsonc
 {
-  "schema_version": "1.1.0",
+  "schema_version": "1.2.0",
   "content": [ /* 内容块：text / table / image */ ],
   "diagnostics": { /* 降级、截断、告警 */ },
   "extra": { /* 受控扩展命名空间：pumice__ / engine__ 前缀 */ }

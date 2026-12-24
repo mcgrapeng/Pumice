@@ -411,8 +411,14 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
             info = {"kind": kind, "source": source}
             if kind == "comment":
                 info["author"] = node.get(_q("w:author")) or ""
-            # 脚注/尾注/批注是独立来源，不能标成正文（消费方按 origin 过滤）
-            note_origin = "footnote" if kind in {"footnote", "endnote"} else "body"
+            # 脚注/尾注/批注是独立来源，不能标成正文（消费方按 origin 过滤）。
+            # 尾注与批注各有自己的槽位（schema 1.2.0）：尾注在文末，批注是
+            # 审阅意见，都与页底脚注不同——合成一个 footnote 会让消费方分不清。
+            note_origin = {
+                "footnote": "footnote",
+                "endnote": "endnote",
+                "comment": "comment",
+            }[kind]
             add_text(text, info, content_origin=note_origin)
     for part_name in sorted(archive.namelist()):
         if not (part_name.startswith("word/header") or part_name.startswith("word/footer")):

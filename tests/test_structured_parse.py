@@ -357,6 +357,47 @@ def test_docx_footnote_is_not_marked_as_body():
     assert footnote[0].content_origin == "footnote"
 
 
+def test_docx_comment_and_endnote_have_their_own_origins():
+    """批注与尾注不再压进 `footnote` 或 `body`（schema 1.2.0）。
+
+    尾注在文末、批注是审阅意见，与页底脚注语义不同；以前 endnote 归
+    `footnote`、comment 归 `body`，消费方分不清也滤不掉。
+    """
+    from docx import Document
+
+    document = Document()
+    document.add_paragraph("正文")
+    buffer = io.BytesIO()
+    document.save(buffer)
+
+    parts: dict[str, bytes] = {}
+    with zipfile.ZipFile(io.BytesIO(buffer.getvalue())) as archive:
+        for info in archive.infolist():
+            parts[info.filename] = archive.read(info.filename)
+    parts["word/endnotes.xml"] = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<w:endnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        b'<w:endnote w:id="1"><w:p><w:r><w:t>ENDNOTE-TEXT</w:t></w:r></w:p></w:endnote>'
+        b"</w:endnotes>"
+    )
+    parts["word/comments.xml"] = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        b'<w:comment w:id="1" w:author="alice"><w:p>'
+        b'<w:r><w:t>COMMENT-TEXT</w:t></w:r></w:p></w:comment>'
+        b"</w:comments>"
+    )
+    crafted = io.BytesIO()
+    with zipfile.ZipFile(crafted, "w") as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+
+    result = route(crafted.getvalue(), "docx").result
+    by_text = {block.text: block for block in result.content if block.type == "text"}
+    assert by_text["ENDNOTE-TEXT"].content_origin == "endnote"
+    assert by_text["COMMENT-TEXT"].content_origin == "comment"
+
+
 def test_pptx_title_and_notes_carry_content_origin():
     """幻灯片标题是 title，演讲者备注不能标成正文。"""
     from pptx import Presentation
@@ -375,7 +416,8 @@ def test_pptx_title_and_notes_carry_content_origin():
     title = by_text["幻灯片标题"]
     assert title.content_origin == "title"
     assert title.heading_level == 1
-    assert by_text["演讲者备注"].content_origin == "footnote"
+    # 演讲者备注有独立槽位（schema 1.2.0），不再压进 footnote
+    assert by_text["演讲者备注"].content_origin == "notes"
 
 
 def test_pptx_picture_emits_an_image_block():

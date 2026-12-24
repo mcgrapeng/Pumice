@@ -79,7 +79,7 @@ Pumice 是全新服务，不承接任何既有系统的输出形状与消费约�
 | `inpage_index` | 页内单调序 | 38；chunk 27 | 核心 | 09 §三/§四 |
 | `reading_order` | 0-based 全文单调序 | 未计数 | 核心 | 02 §结论3/§5.1 |
 | `heading_level` | 标题层级 | 24；chunk 13 | 核心 | 09 §三/§四；X9 |
-| `content_origin` | body/title/list/table/header/footer/footnote | 28 | 核心 | 09 §三；02 §结论5 |
+| `content_origin` | body/title/list/table/header/footer/footnote/endnote/comment/notes/code（1.2.0） | 28 | 核心 | 09 §三；02 §结论5 |
 | `paragraph_index` / `paragraph_kind` / `paragraph_style` | 段落类型 | 未计数 | 核心 | 09 §三 |
 | `caption` / `original_caption` | 内容锚点 | 69；chunk 31 / 9 | 核心 | 09 §三/§四 |
 | `image_index` | 图片锚点 | 8 | 核心 | 09 §三 |

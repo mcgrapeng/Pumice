@@ -57,6 +57,22 @@ def test_heading_level_is_bounded():
         TextBlock(page_number=0, text="x", heading_level=0, content_origin="title")
 
 
+def test_content_origin_covers_office_note_sources():
+    """1.2.0 新增的枚举值能过校验，旧值不受影响。
+
+    之前只有 8 个值，尾注/批注/演讲者备注只能全压进 `footnote`——消费方
+    按 origin 过滤引用注释时会一并捞到 PPTX 演讲者备注（research/16 §2.4-1）。
+    """
+    for origin in ("endnote", "comment", "notes"):
+        block = TextBlock(page_number=0, text="x", content_origin=origin)
+        assert block.content_origin == origin
+    # 旧值仍可用，默认值不变
+    assert TextBlock(page_number=0, text="x").content_origin == "body"
+    assert TextBlock(page_number=0, text="x", content_origin="footnote").content_origin == "footnote"
+    with pytest.raises(ValidationError):
+        TextBlock(page_number=0, text="x", content_origin="not-a-real-origin")
+
+
 def test_bbox_is_normalized_and_ordered():
     with pytest.raises(ValidationError):
         BBox(x0=0.0, y0=0.0, x1=1.5, y1=1.0)

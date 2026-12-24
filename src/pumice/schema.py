@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-SCHEMA_VERSION = "1.1.0"
+SCHEMA_VERSION = "1.2.0"
 
 # 变更史（ADR-003 §3.5：与 schema 定义同处）。
 # semver 语义：major = 改语义/删字段/改坐标或页码口径；minor = 只增可选
@@ -32,6 +32,16 @@ SCHEMA_HISTORY: tuple[dict[str, object], ...] = (
             "为支持 Markdown 结构保真：标题层级、列表项、代码块、表格分类。"
         ),
     },
+    {
+        "version": "1.2.0",
+        "date": "2026-12-24",
+        "changes": (
+            "只增可选枚举值：ContentOrigin 补 endnote / comment / notes。"
+            "此前 Office 侧只能把尾注、批注、演讲者备注混压在 footnote 一个槽位"
+            "（research/16 §2.4-1），消费方按 origin 过滤注释时会一并捞到演讲者备注。"
+            "新增值只在有对应来源时产出，既有消费方的 8 值逻辑不受影响。"
+        ),
+    },
 )
 
 _SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
@@ -47,6 +57,14 @@ ContentOrigin = Literal[
     "footer",
     "footnote",
     "code",
+    # 1.2.0 新增：与脚注/正文区分开的独立来源槽位。
+    # `endnote`（尾注）与 `footnote` 在文档里是两套部件（endnotes.xml / footnotes.xml），
+    # 合并会让消费方分不清「页底注」与「文末注」；`comment`（批注）与 `notes`
+    # （PPTX 演讲者备注）语义上都不是注释引用，压进 footnote 会把演示文稿的
+    # 备注混进 RAG 的引用注释区。
+    "endnote",
+    "comment",
+    "notes",
 ]
 
 

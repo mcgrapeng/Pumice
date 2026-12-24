@@ -606,7 +606,10 @@
               "header",
               "footer",
               "footnote",
-              "code"
+              "code",
+              "endnote",
+              "comment",
+              "notes"
             ],
             "title": "Content Origin",
             "type": "string"
@@ -708,7 +711,10 @@
               "header",
               "footer",
               "footnote",
-              "code"
+              "code",
+              "endnote",
+              "comment",
+              "notes"
             ],
             "title": "Content Origin",
             "type": "string"

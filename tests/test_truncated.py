@@ -23,7 +23,7 @@ from pumice.schema import Diagnostics, ParsedFile, TextBlock
 
 def _result(truncated: bool, reasons: list[str]) -> ParsedFile:
     return ParsedFile(
-        schema_version="1.1.0",
+        schema_version="1.2.0",
         content=[TextBlock(page_number=0, text="正文")],
         diagnostics=Diagnostics(truncated=truncated, truncate_reasons=reasons),
     )

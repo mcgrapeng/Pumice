@@ -23,7 +23,7 @@ PPT / Markdown / 图片），它给你一份**带坐标的结构化 JSON**——
 │  Pumice      │  解析：切块 + 定坐标 + 标标题层级 + 判质量
 │  （本项目）  │
 └──────────────┘
-   │  结构化 JSON（Core Schema 1.1.0）
+   │  结构化 JSON（Core Schema 1.2.0）
    ▼
 ┌──────────────┐
 │  向量库 /    │  embedding、切分、检索
@@ -165,7 +165,7 @@ curl .../v1/jobs/<jobId>/result
 
 ```jsonc
 {
-  "schema_version": "1.1.0",
+  "schema_version": "1.2.0",
   "content": [
     {
       "type": "text",
@@ -200,7 +200,7 @@ curl .../v1/jobs/<jobId>/result
 - `bbox` —— 块在原文的位置（用于高亮、溯源、切片时的上下文扩展）
 - `heading_level` —— 标题层级（RAG 切分时按标题分节）
 - `content_origin` —— 块从哪来（`body` / `title` / `list` / `table` / `header` /
-  `footer` / `footnote` / `code`）
+  `footer` / `footnote` / `endnote` / `comment` / `notes` / `code`）
 
 **质量字段**：界面显示的是**结构健康度**（逐页乱码率 + 四档等级），**不是解析
 准确率**。准确率需要人工标注的 gold，线上拿不到——报一个没有 gold 支撑的分数

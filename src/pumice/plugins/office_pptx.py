@@ -467,11 +467,13 @@ def parse_pptx(data: bytes, ctx: EngineContext) -> list[PageResult]:
         if notes_text:
             # notes 与 comments 是注解性质的内容，不能标成正文——否则消费方
             # 按 content_origin 过滤正文时会把演讲者备注混进去。
-            add_text(notes_text, {"kind": "notes", "source": "notes"}, None, content_origin="footnote")
+            # 用各自的槽位（schema 1.2.0）：演讲者备注不是脚注注释，
+            # 批注也不是——压进 footnote 会把幻灯片备注混进引用注释区。
+            add_text(notes_text, {"kind": "notes", "source": "notes"}, None, content_origin="notes")
 
         # 批注
         for comment in comments.get(index, []):
-            add_text(comment, {"kind": "comment", "source": "comments"}, None, content_origin="footnote")
+            add_text(comment, {"kind": "comment", "source": "comments"}, None, content_origin="comment")
 
         page_blocks = tuple(blocks)
         extra = {
