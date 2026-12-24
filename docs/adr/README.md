@@ -46,6 +46,7 @@
 | ADR-012 | 结果持久化与对象存储抽象 | 提议 | 小结果内联响应，大结果外置对象存储（S3 兼容），列表接口分页 | NFR-API-5, ADR-006, research/08 |
 | ADR-013 | MCP server 与两种传输 | 提议 | 进程内用官方 `mcp` SDK 的 `FastMCP`；工具集与 REST 端点同构不多不少；凭证从进程环境读（stdio 无 HTTP 头），streamable HTTP 另接受 REST 同源请求头；`mcp` 作可选 extra，不进核心依赖 | NFR-API-2, ADR-007, ADR-009, ADR-011 |
 | ADR-014 | 解析可视化界面的前端工具链 | 提议 | React 19 + Vite 8 + Tailwind 4 + shadcn/ui + Motion 构建产物进 wheel；Node 只在开发机与 CI 编译阶段，客户机零 Node、镜像构建仍断网；产物入库并保留手写单文件回退 | UG-17.3（偏离其「不引入 Node」）, ADR-008, ADR-009, research/12 |
+| ADR-015 | UI 操作台的会话认证与零 Key 闭环 | 提议 | UI 走独立前缀 `/ui/api/*`，服务端签发 HttpOnly 会话 cookie 绑定单一租户；正式 API `/v1/*` 一字不改，契约面零变化；上传默认留存原文以便画「原文 ↔ 块」对照 | ADR-007（不放松其正式面）, ADR-011, ADR-012, ADR-014 |
 
 ## 模板
 
