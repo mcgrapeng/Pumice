@@ -59,6 +59,10 @@ class SampleMetrics:
     teds_struct: float | None = None
     #: CJK 字符错误率（中文样本）；None = 非中文样本
     cer: float | None = None
+    #: 标题层级序列与金标一致（1.0 = 全对）；None = 无 heading gold
+    heading_seq: float | None = None
+    #: 块坐标与 gold 的 IoU 均值；None = 无 bbox gold
+    bbox_iou: float | None = None
     pages: int = 0
     min_pages: int = 0
     degraded: bool = False
@@ -79,6 +83,8 @@ class FormatMetrics:
     span_f1: float | None = None
     teds_struct: float | None = None
     cer: float | None = None
+    heading_seq: float | None = None
+    bbox_iou: float | None = None
     avg_duration_ms: float = 0.0
     failures: list[str] = field(default_factory=list)
 
@@ -256,8 +262,60 @@ def evaluate_sample(sample: Sample) -> SampleMetrics:
         if metrics.cer > ceiling:
             metrics.failures.append(f"cer:{metrics.cer:.4f}>{ceiling:.4f}")
 
+    # 标题层级序列：整串相等才算对（1.0/0.0）。这个断言看得见
+    # 「标题被标题了但层级错」的回归——文本召回为 1 时它照样能抓到。
+    heading_gold = sample.gold.get("heading_seq")
+    if heading_gold is not None:
+        levels = [getattr(block, "heading_level", None) for block in result.content]
+        actual_levels = bench_metrics.heading_sequence(levels)
+        expected_levels = bench_metrics.heading_sequence(list(heading_gold))
+        metrics.heading_seq = 1.0 if actual_levels == expected_levels else 0.0
+        if metrics.heading_seq < 1.0:
+            metrics.failures.append(
+                f"heading_seq:expected={expected_levels},actual={actual_levels}"
+            )
+
+    # 坐标保真度：gold 给“锚点文本 → 期望 bbox”的对应，取命中块的 bbox 算 IoU。
+    # 只对声明了 `bbox_iou_min` 的样本判（坐标不在 gold 里就无据可判）。
+    bbox_gold = sample.gold.get("bbox_expected")
+    if bbox_gold:
+        ious: list[float] = []
+        for needle, expected in bbox_gold.items():
+            block = _block_containing(result, str(needle))
+            actual = tuple(block.bbox.model_dump().values()) if block and block.bbox else None
+            got = bench_metrics.bbox_iou(tuple(expected), actual)
+            ious.append(got)
+            if got < float(sample.gold.get("bbox_iou_min", 0.8)):
+                metrics.failures.append(f"bbox_iou:{needle}:{got:.3f}")
+        metrics.bbox_iou = sum(ious) / len(ious) if ious else None
+
+    # 内容来源分类：gold 给「锚点文本 → 期望 content_origin」。这个断言拦住
+    # 「块都解析出来了，但批注/备注/脚注被标成 body」——RAG 切分靠 origin
+    # 跳过导航区与注释区，错标了就是错数据，而文本召回依旧是 1。
+    origin_gold = sample.gold.get("content_origin_expected")
+    if origin_gold:
+        for needle, expected_origin in origin_gold.items():
+            block = _block_containing(result, str(needle))
+            actual_origin = getattr(block, "content_origin", None) if block else None
+            if actual_origin != expected_origin:
+                metrics.failures.append(
+                    f"content_origin:{needle}:expected={expected_origin},actual={actual_origin}"
+                )
+
     metrics.ok = not metrics.failures
     return metrics
+
+
+def _block_containing(result: ParsedFile, needle: str) -> Any:
+    """找到包含指定锚点文本的第一个块（用于取它的 bbox 算 IoU）。"""
+    for block in result.content:
+        text = getattr(block, "text", None) or ""
+        if needle in text:
+            return block
+        html = getattr(block, "html", None) or ""
+        if needle in html:
+            return block
+    return None
 
 
 def run(samples: list[Sample] | None = None) -> BenchReport:
@@ -286,6 +344,8 @@ def run(samples: list[Sample] | None = None) -> BenchReport:
             span_f1=_mean_optional(item.span_f1 for item in items),
             teds_struct=_mean_optional(item.teds_struct for item in items),
             cer=_mean_optional(item.cer for item in items),
+            heading_seq=_mean_optional(item.heading_seq for item in items),
+            bbox_iou=_mean_optional(item.bbox_iou for item in items),
             avg_duration_ms=sum(item.duration_ms for item in items) / len(items),
             failures=[f"{item.name}:{item.failures}" for item in items if not item.ok],
         )
@@ -331,7 +391,14 @@ def check(report: BenchReport, thresholds: dict[str, Any] | None = None) -> list
                 problems.append(
                     f"{format_id}:table_recall={fmt.table_recall:.4f}<{min_table:.4f}"
                 )
-        for field_name in ("min_order_nid", "min_span_f1", "min_teds_struct", "max_cer"):
+        for field_name in (
+            "min_order_nid",
+            "min_span_f1",
+            "min_teds_struct",
+            "min_heading_seq",
+            "min_bbox_iou",
+            "max_cer",
+        ):
             if field_name not in fmt_limits:
                 continue
             metric_name = field_name[4:]

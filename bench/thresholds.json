@@ -8,7 +8,8 @@
       "min_order_nid": 1.0,
       "min_span_f1": 1.0,
       "min_teds_struct": 0.95,
-      "max_cer": 0.02
+      "max_cer": 0.02,
+      "min_bbox_iou": 0.8
     },
     "docx": {
       "min_text_recall": 1.0,
@@ -22,7 +23,8 @@
       "min_table_recall": 1.0,
       "min_span_f1": 1.0,
       "min_teds_struct": 0.95,
-      "max_cer": 0.02
+      "max_cer": 0.02,
+      "min_heading_seq": 1.0
     },
     "xlsx": {
       "min_text_recall": 1.0,
@@ -36,7 +38,8 @@
       "min_table_recall": 1.0,
       "min_span_f1": 1.0,
       "min_teds_struct": 0.95,
-      "max_cer": 0.02
+      "max_cer": 0.02,
+      "min_heading_seq": 1.0
     }
   }
 }

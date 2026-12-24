@@ -272,3 +272,55 @@ def test_order_gold_is_scoped_to_the_engines_it_was_measured_on(monkeypatch):
             assert metrics.order_nid is None
             assert metrics.order_note == f"engine_out_of_scope:{engine}"
             assert not any(failure.startswith("order_nid") for failure in metrics.failures)
+
+
+def test_heading_seq_gold_catches_wrong_levels():
+    """标题层级序列：文本召回为 1 也要能抓到「层级错」的回归。"""
+    from pumice.bench.metrics import heading_sequence
+
+    assert heading_sequence([1, None, 2]) == [1, 2]
+    assert heading_sequence([None, None]) == []
+
+    samples = {s.name: s for s in build_all()}
+    assert samples["markdown_structure"].gold["heading_seq"] == [1, 2]
+    assert samples["pptx_notes_hidden"].gold["heading_seq"] == [1, 1]
+
+
+def test_content_origin_gold_exists_for_non_body_blocks():
+    """非 body 来源（表格/列表/备注）必须进 gold——错标成 body 就是错数据。"""
+    samples = {s.name: s for s in build_all()}
+    markdown = samples["markdown_structure"].gold["content_origin_expected"]
+    assert markdown["列表项甲"] == "list"
+    assert markdown["列甲"] == "table"
+    assert samples["pptx_notes_hidden"].gold["content_origin_expected"]["SPEAKER-NOTE"] == "notes"
+
+
+def test_bbox_iou_metric_bounds():
+    from pumice.bench.metrics import bbox_iou
+
+    same = (0.1, 0.2, 0.5, 0.6)
+    assert bbox_iou(same, same) == 1.0
+    assert bbox_iou(same, (0.2, 0.3, 0.5, 0.6)) < 1.0
+    disjoint = (0.7, 0.7, 0.9, 0.9)
+    assert bbox_iou(same, disjoint) == 0.0
+    # 缺坐标不可比：返回 0 而不是崩（不是「坐标对」）
+    assert bbox_iou(same, None) == 0.0
+    assert bbox_iou(None, same) == 0.0
+
+
+def test_bbox_gold_is_measured_on_the_pdf_table():
+    """坐标保真度要有真数字（不是 None）——这是文本召回抓不到的那类回归。"""
+    report = run()
+    sample = next(s for s in report.samples if s.name == "pdf_table")
+    assert sample.bbox_iou is not None
+    assert sample.bbox_iou >= 0.8, sample.bbox_iou
+    assert "min_bbox_iou" in runner.load_thresholds()["per_format"]["pdf"]
+
+
+def test_cross_page_table_sample_really_has_a_table():
+    """「跨页表」样本不能再是纯文本——`expect_tables=0` 等于没有断言。"""
+    samples = {s.name: s for s in build_all()}
+    gold = samples["pdf_cross_page_table"].gold
+    assert gold["expect_tables"] == 1, "跨页表样本的表格期望退化成了 0"
+    assert gold["min_pages"] == 2
+    assert gold["table_contains"]

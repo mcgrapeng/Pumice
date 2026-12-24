@@ -365,6 +365,19 @@ def _pdf_samples() -> list[Sample]:
                 "min_pages": 1,
                 "expect_tables": 1,
                 "table_contains": ["<table", "NAME", "alpha"],
+                # 坐标保真度：按绘制几何换算的期望区域（不是抄实测值），
+                # IoU 掉下去说明块的分界飘了——文本召回仍然会是 1。
+                # 几何换算：首行基线距页顶 120pt，末行基线 168pt；字高 11pt，
+                # 最右单元格（VALUE，220pt 起、宽 36pt）右缘约 256pt。
+                "bbox_expected": {
+                    "NAME": [
+                        80 / A4[0],
+                        (120 - 11) / A4[1],
+                        256 / A4[0],
+                        (168 + 4) / A4[1],
+                    ]
+                },
+                "bbox_iou_min": 0.8,
                 "table_structure": (
                     "<table><tr><td>NAME</td><td>VALUE</td></tr>"
                     "<tr><td>alpha</td><td>1</td></tr>"
@@ -374,14 +387,24 @@ def _pdf_samples() -> list[Sample]:
         )
     )
 
-    # 跨页表：同一张表被页边界切开，行号连续
+    # 跨页表：同一张表被页边界切开，行号连续。
+    #
+    # 之前的样本只有一页一串行文本，名字却叫「跨页表」、`expect_tables`
+    # 还写 0——实际只测了「40 行文本都在」（research/16 §2.2 抓到的名不副实）。
+    # 现在真做成两列× 两页的表：第一页表头 + 20 行，第二页重表头 + 后 20 行。
     buffer = _BytesSink()
     pdf = canvas.Canvas(buffer, pagesize=A4)
     pdf.setFont("Helvetica", 11)
     top = A4[1] - 120
-    for index in range(40):
-        pdf.drawString(80, top - index * 18, f"{index:03d} ROW-{SENTINEL}")
-    pdf.showPage()
+    for page_start in (0, 20):
+        rows = [["ID", "NAME"]] + [
+            [f"{index:03d}", f"ROW-{index}"]
+            for index in range(page_start, page_start + 20)
+        ]
+        for r, row in enumerate(rows):
+            for c, cell in enumerate(row):
+                pdf.drawString(80 + c * 140, top - r * 18, cell)
+        pdf.showPage()
     pdf.save()
     out.append(
         Sample(
@@ -389,9 +412,13 @@ def _pdf_samples() -> list[Sample]:
             "pdf",
             buffer.getvalue(),
             {
-                "text_contains": ["000 ROW-", "039 ROW-"],
-                "min_pages": 1,
-                "expect_tables": 0,
+                "text_contains": ["000", "039", "ROW-39"],
+                "min_pages": 2,
+                # 第一页的表格被识别成 TableBlock；第二页目前是文本块
+                # （pdf-inspector 不把跨页的续表拼成一张表，也不单独认出它）。
+                # 这是诚实记录而不是「期望 0 张表」：期望 0 等于没有断言。
+                "expect_tables": 1,
+                "table_contains": ["ID", "NAME", "ROW-0"],
             },
         )
     )
@@ -457,6 +484,7 @@ def _docx_samples() -> list[Sample]:
                 "min_pages": 1,
                 "expect_tables": 1,
                 "table_contains": ["colspan", "rowspan", "跨列头"],
+                "content_origin_expected": {"跨列头": "table"},
                 "cjk_text": "跨列头纵向头B1C1",
                 "table_structure": (
                     '<table><tr><td colspan="3">跨列头</td></tr>'
@@ -578,6 +606,9 @@ def _pptx_samples() -> list[Sample]:
                 # 隐藏页要显式标记，不能静默丢
                 "warnings_contain": ["pptx_hidden_slide:1"],
                 "extra_contains": ["hidden_slides"],
+                # 演讲者备注必须是 notes，不能压成 body/footnote
+                "content_origin_expected": {"SPEAKER-NOTE": "notes"},
+                "heading_seq": [1, 1],
             },
         )
     )
@@ -707,6 +738,13 @@ def _markdown_samples() -> list[Sample]:
                     "<table><tr><th>列甲</th><th>列乙</th></tr>"
                     "<tr><td>值一</td><td>值二</td></tr></table>"
                 ),
+                # 标题层级序列与列表来源：压成纯文本时这两项会一起退化成 body
+                "heading_seq": [1, 2],
+                "content_origin_expected": {
+                    "列表项甲": "list",
+                    "有序一": "list",
+                    "列甲": "table",
+                },
                 # 中文样本：CER 在纯 CJK 投影上算（metrics.cjk_only）
                 "cjk_text": "标题正文段落带粗体与行内代码二级标题列表项甲列表项乙有序一有序二列甲列乙值一值二",
             },

@@ -215,6 +215,37 @@ def cer(gt_text: str, pred_text: str) -> float:
     return min(1.0, _edit_distance(gt, pred) / len(gt))
 
 
-def heading_sequence(texts: list[str]) -> list[int]:
-    """标题层级序列（按文档序），用于 `heading_seq` 指标。"""
-    return [level for level in texts if level]  # type: ignore[list-item]
+def heading_sequence(levels: list[int | None]) -> list[int]:
+    """标题层级序列（按文档序），用于 `heading_seq` 指标。
+
+    只取有 `heading_level` 的块。空串/None 是正文，不进序列——
+    否则正文会把层级序列切成不对的子段（``[1, None, 2]`` → ``[1, 2]``）。
+    """
+    return [int(level) for level in levels if level]
+
+
+def bbox_iou(
+    a: tuple[float, float, float, float] | None,
+    b: tuple[float, float, float, float] | None,
+) -> float:
+    """两个归一化 bbox 的 IoU（0..1）。任一侧缺坐标返回 0（无坐标不可比）。
+
+    坐标是 0..1 左上原点的 ``(x0, y0, x1, y1)``。用作坐标保真度的下限断言：
+    块的分界位置飘到别处时 IoU 会掉下去，而文本召回依旧为 1（文本对、
+    坐标错）——只看文本召回抓不到这类回归。
+    """
+    if a is None or b is None:
+        return 0.0
+    ax0, ay0, ax1, ay1 = a
+    bx0, by0, bx1, by1 = b
+    ix0, iy0 = max(ax0, bx0), max(ay0, by0)
+    ix1, iy1 = min(ax1, bx1), min(ay1, by1)
+    inter = max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0)
+    if inter <= 0.0:
+        return 0.0
+    area_a = max(0.0, ax1 - ax0) * max(0.0, ay1 - ay0)
+    area_b = max(0.0, bx1 - bx0) * max(0.0, by1 - by0)
+    union = area_a + area_b - inter
+    if union <= 0.0:
+        return 0.0
+    return min(1.0, inter / union)
