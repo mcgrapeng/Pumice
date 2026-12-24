@@ -47,6 +47,21 @@ if [ "$EXTRA" = "exception" ]; then
       libreoffice-java-common poppler-utils"
 fi
 
+echo "==> collector: $PLATFORM"
+# ADR-010 决策 6：OTel Collector 是运行组件，必须进离线交付物（气隙里不能联网拉）。
+# 官方二进制 tar（Apache-2.0），解出单文件 otelcol 到 dist/collector/<arch>/。
+COLLECTOR_VERSION="${OTELCOL_VERSION:-0.167.0}"
+COLLECTOR_DIR="$ROOT/dist/collector/$ARCH"
+mkdir -p "$COLLECTOR_DIR"
+if [ ! -x "$COLLECTOR_DIR/otelcol" ]; then
+  TMP=$(mktemp -d)
+  curl -sSL -o "$TMP/otelcol.tgz" \
+    "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${COLLECTOR_VERSION}/otelcol_${COLLECTOR_VERSION}_linux_${ARCH}.tar.gz"
+  tar xzf "$TMP/otelcol.tgz" -C "$TMP" otelcol
+  install -m 0755 "$TMP/otelcol" "$COLLECTOR_DIR/otelcol"
+  rm -rf "$TMP"
+fi
+
 echo "==> 产物清单"
 find "$ROOT/dist" -maxdepth 3 -type d \( \
-  -path '*/wheels/*' -o -path '*/debs/*' -o -path '*/debs-exception/*' \) -print
+  -path '*/wheels/*' -o -path '*/debs/*' -o -path '*/debs-exception/*' -o -path '*/collector/*' \) -print

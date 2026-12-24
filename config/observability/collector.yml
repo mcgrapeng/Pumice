@@ -1,0 +1,43 @@
+# OTel Collector 默认配置（ADR-010 决策 6：collector 是运行组件，随离线交付物进镜像）。
+#
+# 默认只在本机收 OTLP、把指标转成 Prometheus 格式暴露——不对外发任何东西
+# （NFR-OFF-6）。客户要接自家 trace 后端，改这里的 exporter 即可。
+#
+# 用法（镜像内）：
+#   otelcol --config /opt/pumice/config/observability/collector.yml
+# 服务侧：
+#   PUMICE_OTLP_ENDPOINT=http://127.0.0.1:4317
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 127.0.0.1:4317
+      http:
+        endpoint: 127.0.0.1:4318
+
+processors:
+  batch:
+    timeout: 5s
+
+exporters:
+  # Prometheus 拉取端点：把 OTLP 指标转成 /metrics，供现有抓取复用。
+  prometheus:
+    endpoint: 127.0.0.1:9464
+    resource_to_telemetry_conversion:
+      enabled: false
+
+service:
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [prometheus]
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      # 不发外部：trace 进 debug 日志（客户要接后端时把 debug 换成 otlp 导出器）。
+      exporters: [debug]

@@ -20,6 +20,7 @@ dist/*
 !dist/wheels
 !dist/debs
 !dist/debs-exception
+!dist/collector
 
 # apt --download-only 的临时目录，容器内 root 属主 700，buildx 读不了
 dist/*/*/partial

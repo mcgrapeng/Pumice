@@ -62,6 +62,11 @@ RUN pip install --no-index --find-links=/wheels setuptools wheel \
 RUN mkdir -p "${PUMICE_ARTIFACTS_PATH}/tessdata" "${PUMICE_DATA_DIR}"
 
 COPY config/license-whitelist.json /opt/pumice/config/license-whitelist.json
+# OTel Collector 随离线交付物进镜像（ADR-010 决策 6）——它也是运行组件，
+# 气隙里不能联网拉取。默认配置只本机收 OTLP（NFR-OFF-6）。
+COPY config/observability/collector.yml /opt/pumice/config/observability/collector.yml
+COPY dist/collector/${TARGETARCH}/otelcol /usr/local/bin/otelcol
+RUN chmod 0755 /usr/local/bin/otelcol
 
 # NFR-ISO-6：解析器以非特权用户运行，无写系统目录权限。
 # 数据目录归属 pumice 用户；镜像其余部分保持 root 只读。
