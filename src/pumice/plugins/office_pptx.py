@@ -308,8 +308,22 @@ def parse_pptx(data: bytes, ctx: EngineContext) -> list[PageResult]:
         blocks: list[ContentBlock] = []
         meta: list[dict[str, Any]] = []
         offset = 0
+        # 标题占位符：它的文本要标 content_origin="title"（Core Schema 核心字段）
+        title_element_id: int | None = None
+        try:
+            title_shape = slide.shapes.title
+            if title_shape is not None:
+                title_element_id = id(title_shape._element)
+        except Exception:  # noqa: BLE001 - 无标题版式
+            title_element_id = None
 
-        def add_text(text: str, info: dict[str, Any], bbox: BBox | None) -> None:
+        def add_text(
+            text: str,
+            info: dict[str, Any],
+            bbox: BBox | None,
+            content_origin: str = "body",
+            heading_level: int | None = None,
+        ) -> None:
             nonlocal offset
             if not text.strip():
                 return
@@ -322,6 +336,8 @@ def parse_pptx(data: bytes, ctx: EngineContext) -> list[PageResult]:
                     char_end=offset + utf16_len(text.strip()),
                     char_basis="utf16",
                     bbox=bbox,
+                    content_origin=content_origin,  # type: ignore[arg-type]
+                    heading_level=heading_level,
                 )
             )
             meta.append({"index": len(blocks) - 1, **info})
@@ -339,6 +355,7 @@ def parse_pptx(data: bytes, ctx: EngineContext) -> list[PageResult]:
             shape_type = getattr(shape, "shape_type", None)
             type_value = int(shape_type) if shape_type is not None else -1
             links = _shape_links(shape, slide)
+            blocks_before = len(blocks)
 
             # 表格：python-pptx 的 shape.table 在不含表格的形状上会抛 ValueError
             has_table = False
@@ -419,14 +436,24 @@ def parse_pptx(data: bytes, ctx: EngineContext) -> list[PageResult]:
                     prefix = "[SmartArt]" if type_value == 15 else "[OLE]"
                     text = f"{prefix}\n{fallback}"
             if text:
+                is_title = title_element_id is not None and id(shape._element) == title_element_id
                 text_info: dict[str, Any] = {
-                    "kind": "text",
+                    "kind": "title" if is_title else "text",
                     "shape": getattr(shape, "name", ""),
                     "shape_type": type_value,
                 }
                 if links:
                     text_info["links"] = links
-                add_text(text, text_info, box)
+                if is_title:
+                    # 幻灯片标题是顶级标题，没有序号层级——给 1 级。
+                    add_text(text, text_info, box, content_origin="title", heading_level=1)
+                else:
+                    add_text(text, text_info, box)
+
+            # 未知 / 无内容形状：不许静默跳过（research/16 §2.3 事故 8）。
+            # 已知类型都在上面 continue 掉了，走到这里且没产出块 = 没处理。
+            if len(blocks) == blocks_before:
+                warnings.append(f"pptx_shape_skipped:{type_value}")
 
         # 备注
         notes_text = ""
@@ -438,11 +465,13 @@ def parse_pptx(data: bytes, ctx: EngineContext) -> list[PageResult]:
         except Exception:  # noqa: BLE001 - 备注缺失不影响正文
             notes_text = ""
         if notes_text:
-            add_text(notes_text, {"kind": "notes", "source": "notes"}, None)
+            # notes 与 comments 是注解性质的内容，不能标成正文——否则消费方
+            # 按 content_origin 过滤正文时会把演讲者备注混进去。
+            add_text(notes_text, {"kind": "notes", "source": "notes"}, None, content_origin="footnote")
 
         # 批注
         for comment in comments.get(index, []):
-            add_text(comment, {"kind": "comment", "source": "comments"}, None)
+            add_text(comment, {"kind": "comment", "source": "comments"}, None, content_origin="footnote")
 
         page_blocks = tuple(blocks)
         extra = {

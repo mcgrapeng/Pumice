@@ -212,13 +212,30 @@ def _heading_level(p_element: Any, style_name: str) -> int | None:
     return None
 
 
-def _list_meta(p_element: Any) -> tuple[str | None, int | None]:
+#: 列表样式的名字前缀（Word 自带样式 + 常见本地化名）。
+_LIST_STYLE_PREFIXES = ("list bullet", "list number", "list paragraph", "列表")
+
+
+def _list_meta(
+    p_element: Any, style_name: str = ""
+) -> tuple[str | None, int | None]:
+    """列表信息：段落自身没有 `w:numPr` 时按样式名判定。
+
+    Word 把项目符号/编号定义在**样式**上（"List Bullet" / "List Number"），
+    段落只引用样式 id——只看段落自己的 `w:numPr` 会把所有样式化列表项漏掉，
+    于是它们被当成正文（content_origin="body"，research/16 §2.4-1）。
+
+    样式名走调用方已解析并缓存的 `style_name`（见 `_style_name_cached`），
+    不在这里调 `paragraph.style`——那是 O(样式数) 的查找，1000 段文档会慢
+    三分之二（该函数 docstring 已说明）。
+    """
     p_pr = p_element.find(_q("w:pPr"))
-    if p_pr is None:
-        return None, None
-    num_pr = p_pr.find(_q("w:numPr"))
+    num_pr = p_pr.find(_q("w:numPr")) if p_pr is not None else None
     if num_pr is None:
-        return None, None
+        lowered = style_name.lower()
+        if not any(lowered.startswith(prefix) for prefix in _LIST_STYLE_PREFIXES):
+            return None, None
+        return "list", 1
     ilvl = num_pr.find(_q("w:ilvl"))
     level = 1
     if ilvl is not None:
@@ -309,8 +326,17 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
     warnings: list[str] = []
     offset = 0
 
-    def add_text(text: str, extra: dict[str, Any], page_label: str = "1") -> None:
+    def add_text(
+        text: str,
+        extra: dict[str, Any],
+        page_label: str = "1",
+        content_origin: str = "body",
+        heading_level: int | None = None,
+    ) -> None:
         nonlocal offset
+        # content_origin / heading_level 是 Core Schema 的核心字段（RAG chunk
+        # 切分的判据）——不填的话消费方按「标题」过滤会漏掉 DOCX 全部标题，
+        # 只把信息留在 extra.pumice__blocks 里是给调试看的，不是契约。
         blocks.append(
             TextBlock(
                 page_number=0,
@@ -319,6 +345,8 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
                 char_start=offset,
                 char_end=offset + utf16_len(text),
                 char_basis="utf16",
+                content_origin=content_origin,  # type: ignore[arg-type]
+                heading_level=heading_level,
             )
         )
         entry = {"index": len(blocks) - 1, "kind": "paragraph", **extra}
@@ -348,16 +376,20 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
             continue
         style = _style_name_cached(paragraph, style_index)
         heading = _heading_level(child, style)
-        list_kind, list_level = _list_meta(child)
+        list_kind, list_level = _list_meta(child, style)
         info: dict[str, Any] = {"source": "body"}
+        origin = "body"
         if heading is not None:
             info.update({"kind": "heading", "heading_level": heading, "style": style})
+            origin = "title"
         elif list_kind:
             info.update({"kind": "list", "list_level": list_level})
+            origin = "list"
         links = _links(child, document)
         if links:
             info["links"] = links
-        add_text(text, info)
+        # heading_level 只能在 content_origin='title' 时给（schema 的互斥校验）
+        add_text(text, info, content_origin=origin, heading_level=heading)
         for img_id, caption in _images(child, document):
             blocks.append(ImageBlock(page_number=0, image_id=img_id, caption=caption))
             meta.append({"index": len(blocks) - 1, "kind": "image", "caption": caption})
@@ -379,7 +411,9 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
             info = {"kind": kind, "source": source}
             if kind == "comment":
                 info["author"] = node.get(_q("w:author")) or ""
-            add_text(text, info)
+            # 脚注/尾注/批注是独立来源，不能标成正文（消费方按 origin 过滤）
+            note_origin = "footnote" if kind in {"footnote", "endnote"} else "body"
+            add_text(text, info, content_origin=note_origin)
     for part_name in sorted(archive.namelist()):
         if not (part_name.startswith("word/header") or part_name.startswith("word/footer")):
             continue
@@ -392,7 +426,11 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
         texts = [_text_of(p).strip() for p in root.iter(_q("w:p"))]
         merged = "\n".join(t for t in texts if t).strip()
         if merged:
-            add_text(merged, {"kind": "furniture", "source": source})
+            add_text(
+                merged,
+                {"kind": "furniture", "source": source},
+                content_origin=source,  # "header" | "footer"
+            )
     archive.close()
 
     apply_render_locations(data, blocks, ctx, warnings)

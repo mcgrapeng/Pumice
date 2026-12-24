@@ -290,3 +290,133 @@ def test_xml_depth_budget_rejects_deep_nesting():
     with pytest.raises(ParseError) as excinfo:
         parse_xml_bytes(raw)
     assert excinfo.value.code == "corrupt"
+
+
+def test_docx_heading_and_furniture_carry_content_origin():
+    """Core Schema 的 content_origin/heading_level 在生产侧必须真的填上。
+
+    `extra.pumice__blocks` 里的 meta 是给调试看的；消费方按 content_origin
+    过滤导航区、按 heading_level 建目录——不填的话 DOCX 的全部标题都会被
+    当成正文漏掉（research/16 §2.4-1 的 C 类缺口）。
+    """
+    from docx import Document
+
+    document = Document()
+    document.add_heading("一级标题", level=1)
+    document.add_paragraph("正文段落")
+    document.add_paragraph("列表项", style="List Bullet")
+    document.sections[0].footer.paragraphs[0].text = "页脚文本"
+    buffer = io.BytesIO()
+    document.save(buffer)
+
+    result = route(buffer.getvalue(), "docx").result
+    by_text = {block.text: block for block in result.content if block.type == "text"}
+
+    heading = by_text["一级标题"]
+    assert heading.content_origin == "title"
+    assert heading.heading_level == 1
+
+    assert by_text["正文段落"].content_origin == "body"
+    assert by_text["列表项"].content_origin == "list"
+    assert by_text["页脚文本"].content_origin == "footer"
+
+    # 给了 heading_level 就必须是 title（schema 的互斥校验反向确认）
+    for block in result.content:
+        if block.type == "text" and block.heading_level is not None:
+            assert block.content_origin == "title"
+
+
+def test_docx_footnote_is_not_marked_as_body():
+    """脚注/尾注/批注不能标成正文。"""
+    from docx import Document
+
+    document = Document()
+    document.add_paragraph("正文")
+    buffer = io.BytesIO()
+    document.save(buffer)
+
+    # python-docx 不直接提供脚注 API：手写 footnotes.xml 部件验证解析
+    parts: dict[str, bytes] = {}
+    with zipfile.ZipFile(io.BytesIO(buffer.getvalue())) as archive:
+        for info in archive.infolist():
+            parts[info.filename] = archive.read(info.filename)
+    parts["word/footnotes.xml"] = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        b'<w:footnote w:id="1"><w:p><w:r><w:t>FOOTNOTE-TEXT</w:t></w:r></w:p></w:footnote>'
+        b"</w:footnotes>"
+    )
+    crafted = io.BytesIO()
+    with zipfile.ZipFile(crafted, "w") as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+
+    result = route(crafted.getvalue(), "docx").result
+    footnote = [b for b in result.content if b.type == "text" and "FOOTNOTE-TEXT" in b.text]
+    assert footnote, "脚注文本应该被产出"
+    assert footnote[0].content_origin == "footnote"
+
+
+def test_pptx_title_and_notes_carry_content_origin():
+    """幻灯片标题是 title，演讲者备注不能标成正文。"""
+    from pptx import Presentation
+
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[5])
+    slide.shapes.title.text = "幻灯片标题"
+    slide.notes_slide.notes_text_frame.text = "演讲者备注"
+    presentation.slides.add_slide(presentation.slide_layouts[6])
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+
+    result = route(buffer.getvalue(), "pptx").result
+    by_text = {block.text: block for block in result.content if block.type == "text"}
+
+    title = by_text["幻灯片标题"]
+    assert title.content_origin == "title"
+    assert title.heading_level == 1
+    assert by_text["演讲者备注"].content_origin == "footnote"
+
+
+def test_pptx_picture_emits_an_image_block():
+    """PPTX 图片端到端（补齐 baseline 事故 6 的回归缺口）。
+
+    语料与基准里一直没有 PPTX 图片样本，`office_pptx.py` 的图片分支
+    没有端到端断言。
+    """
+    from PIL import Image
+    from pptx import Presentation
+    from pptx.util import Emu
+
+    image = io.BytesIO()
+    Image.new("RGB", (8, 8), (0, 255, 0)).save(image, "PNG")
+    image.seek(0)
+
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    slide.shapes.add_picture(image, Emu(100000), Emu(100000), Emu(500000), Emu(500000))
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+
+    result = route(buffer.getvalue(), "pptx").result
+    images = [block for block in result.content if block.type == "image"]
+    assert len(images) == 1
+    assert images[0].image_id and images[0].image_id.startswith("sha256:")
+
+
+def test_pptx_skipped_shape_gets_a_warning():
+    """未知 / 无内容的形状不许静默跳过（研究登记的事故 8）。"""
+    from pptx import Presentation
+    from pptx.util import Emu
+
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    # 一个没有文字的自动形状：已知类型但没有内容
+    slide.shapes.add_shape(1, Emu(100000), Emu(100000), Emu(500000), Emu(500000))
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+
+    result = route(buffer.getvalue(), "pptx").result
+    assert any(
+        warning.startswith("pptx_shape_skipped:") for warning in result.diagnostics.warnings
+    ), result.diagnostics.warnings
