@@ -25,6 +25,8 @@ from pumice.plugins.pdf_blocks import (
     parse_markdown_blocks,
     squash,
 )
+from pumice.plugins.pdf_images import page_images
+from pumice.plugins.pdf_open import open_pdf
 from pumice.plugins.registry import PluginSpec, register
 from pumice.schema import BBox, ContentBlock, TextBlock
 
@@ -394,7 +396,14 @@ def _detect_encrypted(data: bytes) -> bool:
 
     判据是 trailer 里的 ``/Encrypt`` 引用。加密信息在文件尾，但 PDF 允许
     尾部有少量填充垃圾，所以从文件尾往前扫 4 KB。
+
+    **仅权限加密（空密码可开）不在这里拒收**——交给 `pdf_open.open_pdf`
+    区分后重写成未加密副本再走链路（与 file-parser-api 的同一结论）。
     """
+    return _has_encrypt_marker(data)
+
+
+def _has_encrypt_marker(data: bytes) -> bool:
     tail = data[-4096:] if len(data) > 4096 else data
     return b"/Encrypt" in tail
 
@@ -402,8 +411,7 @@ def _detect_encrypted(data: bytes) -> bool:
 def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
     import pdf_inspector as inspector
 
-    if _detect_encrypted(data):
-        raise ParseError("encrypted", "PDF 已加密，需要口令")
+    data, permission_rewritten = open_pdf(data)
 
     extract_markdown = getattr(inspector, "extract_pages_markdown_bytes")
     extract_positions = getattr(inspector, "extract_text_with_positions_bytes")
@@ -448,6 +456,9 @@ def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
     for item in positioned:
         items_by_page.setdefault(int(item.page) - 1, []).append(item)
     dims_by_page = _page_dimensions(data, target_pages)
+    # 图片：每页的嵌入图（图表/插图）产 ImageBlock（research/16 记的缺口）。
+    # 只带 image_id 哈希与 bbox，不出口字节（NFR-SEC-8）。
+    images_by_page = page_images(data, set(target_pages) if targets is not None else None)
 
     results: list[PageResult] = []
     ocr_reasons = _ocr_reason_meta(extraction)
@@ -484,6 +495,9 @@ def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
         skipped, block_styles = _assign_bboxes(blocks, items, dims_by_page.get(number))
         if skipped:
             warnings.append(f"bbox_skipped_rotated:{number}")
+        # 图片块排在本页文本块之后——文本是主路径，图是补充锚点；
+        # bbox 已经带在 ImageBlock 上（左上原点口径与文本一致）。
+        blocks.extend(images_by_page.get(number, ()))
         pending.append((len(results), blocks, block_styles))
         results.append(
             PageResult(
@@ -500,6 +514,7 @@ def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
         "pages": extraction.pages_with_tables,
         "pages_with_columns": extraction.pages_with_columns,
         "is_complex": bool(extraction.is_complex),
+        "permission_encrypted": permission_rewritten,
     }
     extra: dict[str, Any] = {_PAGE_EXTRA_KEY: meta}
     if ocr_reasons:

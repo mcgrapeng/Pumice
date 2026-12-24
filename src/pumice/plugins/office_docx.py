@@ -324,6 +324,9 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
     blocks: list[ContentBlock] = []
     meta: list[dict[str, Any]] = []
     warnings: list[str] = []
+    # 截断要结构化上报（baseline mark_truncated）：warnings 是给人看的，
+    # truncate_reasons 进 Diagnostics.truncated（research/16 §2.1 的缺口）。
+    truncate_reasons: list[str] = []
     offset = 0
 
     def add_text(
@@ -357,6 +360,7 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
     for child in _iter_body(document.element.body):
         if len(blocks) >= _MAX_BLOCKS:
             warnings.append("docx_block_limit")
+            truncate_reasons.append("docx_block_limit")
             break
         if child.tag == _q("w:tbl"):
             rows, spans = _table_rows(child, warnings)
@@ -455,6 +459,7 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
             engine_id="office-docx",
             warnings=tuple(dict.fromkeys(warnings)),
             extra=extra,
+            truncate_reasons=tuple(dict.fromkeys(truncate_reasons)),
         )
     ]
 
