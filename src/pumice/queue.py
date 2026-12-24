@@ -414,7 +414,8 @@ class DbTaskQueue:
         """写入进度/耗时快照并推进 `event_seq`（一次 UPDATE，原子）。
 
         返回推进后的 `event_seq`；任务不存在返回 None。`snapshot` 与已有内容
-        浅合并，`event_seq` 每次 +1——SSE 的 `id:` 就取这个值。
+        浅合并（`stages` 按段名合并、保留既有段），`event_seq` 每次 +1——
+        SSE 的 `id:` 就取这个值。
         """
         with self._connect() as conn:
             row = conn.execute(
@@ -423,7 +424,23 @@ class DbTaskQueue:
             if row is None:
                 return None
             merged = json.loads(row["progress"] or "{}")
-            merged.update(snapshot)
+            # `stages` 逐段追加而不是整体覆盖：阶段耗时是分批写的（read/parse 在
+            # 解析后，persist 在落盘后），浅合并会把前两段冲掉。
+            incoming_stages = snapshot.get("stages")
+            if isinstance(incoming_stages, list):
+                existing = merged.get("stages")
+                by_name = {
+                    str(item.get("name")): item
+                    for item in (existing if isinstance(existing, list) else [])
+                    if isinstance(item, dict)
+                }
+                for item in incoming_stages:
+                    if isinstance(item, dict) and item.get("name"):
+                        by_name[str(item["name"])] = item
+                merged.update(snapshot)
+                merged["stages"] = list(by_name.values())
+            else:
+                merged.update(snapshot)
             seq = int(row["event_seq"] or 0) + 1
             conn.execute(
                 "UPDATE tasks SET progress = ?, event_seq = ? WHERE task_id = ?",

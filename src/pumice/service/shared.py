@@ -186,21 +186,23 @@ async def event_stream(
             seen_seq = seq
             if seq > last_event_id:
                 body = job_body(current)
-                yield ServerSentEvent(
-                    data={
-                        "seq": seq,
-                        "status": body["status"],
-                        "jobId": body["jobId"],
-                        "requestId": body["requestId"],
-                        "createdAt": body["createdAt"],
-                        "finishedAt": body.get("finishedAt"),
-                        "warnings": body.get("warnings", []),
-                        "error": body.get("error"),
-                        "result": body.get("result"),
-                    },
-                    event="progress",
-                    id=str(seq),
-                )
+                data = {
+                    "seq": seq,
+                    "status": body["status"],
+                    "jobId": body["jobId"],
+                    "requestId": body["requestId"],
+                    "createdAt": body["createdAt"],
+                    "finishedAt": body.get("finishedAt"),
+                    "warnings": body.get("warnings", []),
+                    "error": body.get("error"),
+                    "result": body.get("result"),
+                }
+                # 进度快照（逐页/阶段/档位）随事件一起下发——前端靠它画
+                # 「解析过程」。不是新增事件名而是同一事件体的可选字段：
+                # 老客户端（只读 status/seq）不受影响，单一 schema 原则不变。
+                if body.get("progress") is not None:
+                    data["progress"] = body["progress"]
+                yield ServerSentEvent(data=data, event="progress", id=str(seq))
         if current.terminal:
             return
         await asyncio.sleep(SSE_POLL_INTERVAL_S)

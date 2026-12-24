@@ -401,21 +401,21 @@ async def _event_stream(
             seen_seq = seq
             if seq > last_event_id:
                 body = _job_body(current)
-                yield ServerSentEvent(
-                    data={
-                        "seq": seq,
-                        "status": body["status"],
-                        "jobId": body["jobId"],
-                        "requestId": body["requestId"],
-                        "createdAt": body["createdAt"],
-                        "finishedAt": body.get("finishedAt"),
-                        "warnings": body.get("warnings", []),
-                        "error": body.get("error"),
-                        "result": body.get("result"),
-                    },
-                    event="progress",
-                    id=str(seq),
-                )
+                data = {
+                    "seq": seq,
+                    "status": body["status"],
+                    "jobId": body["jobId"],
+                    "requestId": body["requestId"],
+                    "createdAt": body["createdAt"],
+                    "finishedAt": body.get("finishedAt"),
+                    "warnings": body.get("warnings", []),
+                    "error": body.get("error"),
+                    "result": body.get("result"),
+                }
+                # 进度快照随事件下发（与 /ui/api 侧同构）：前端靠它画解析过程。
+                if body.get("progress") is not None:
+                    data["progress"] = body["progress"]
+                yield ServerSentEvent(data=data, event="progress", id=str(seq))
         if current.terminal:
             return
         await asyncio.sleep(SSE_POLL_INTERVAL_S)

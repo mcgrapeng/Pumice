@@ -49,6 +49,30 @@ def _parse(client: TestClient, name: str = "a.pdf", content: bytes = b"%PDF-1.4\
     return resp.json()["jobId"]
 
 
+def _parse_minimal_pdf() -> bytes:
+    """一份最小可解析的 PDF（带 xref）。`b"%PDF-1.4\n"` 只是头，会解析失败。"""
+    from reportlab.pdfgen import canvas
+    import io
+
+    sink = io.BytesIO()
+    pdf = canvas.Canvas(sink, pagesize=(200, 200))
+    pdf.setFont("Helvetica", 12)
+    pdf.drawString(20, 150, "hello")
+    pdf.save()
+    return sink.getvalue()
+
+
+def _parse_txt(client: TestClient, content: bytes = b"hello\nworld\n") -> str:
+    """轮询+解析到一个一定成功的任务（txt 不依赖可选插件）。"""
+    resp = client.post(
+        "/v1/jobs",
+        files={"file": ("a.txt", content, "text/plain")},
+        headers={"X-Pumice-Api-Key": "k1"},
+    )
+    assert resp.status_code == 202, resp.text
+    return resp.json()["jobId"]
+
+
 def _events(client: TestClient, job_id: str, headers: dict[str, str] | None = None):
     with client.stream(
         "GET",
@@ -175,3 +199,63 @@ def test_sse_event_ids_are_task_level_and_distinct(tmp_path):
 
     assert len(second) == 1
     assert isinstance(second[0]["seq"], int)
+
+
+def test_sse_carries_progress_snapshot(tmp_path):
+    """进度快照随 SSE 事件下发，前端才能画逐页/分阶段进度。"""
+    auth = _auth_file(tmp_path)
+    with _client(tmp_path, auth) as client:
+        job_id = _parse_txt(client)
+        events = _events(client, job_id)
+
+    assert any("progress" in event for event in events), "事件体应带 progress 快照"
+    progress = events[-1].get("progress") or next(
+        event["progress"] for event in events if "progress" in event
+    )
+    assert set(progress) >= {"stages", "pages", "tiers", "metrics"}
+
+
+def test_stages_are_split_by_phase(tmp_path):
+    """`stages` 分 read/parse/persist 三段，而不是一根总耗时柱。"""
+    auth = _auth_file(tmp_path)
+    with _client(tmp_path, auth) as client:
+        job_id = _parse_txt(client)
+        _events(client, job_id)
+        progress = client.get(
+            f"/v1/jobs/{job_id}/timings", headers={"X-Pumice-Api-Key": "k1"}
+        ).json()["progress"]
+
+    names = [stage["name"] for stage in progress["stages"]]
+    assert "parse" in names
+    assert "persist" in names, "落盘段（含保留原文/渲染视图）必须单独计时"
+    # 阶段耗时不能叠加把总耗时冲掉
+    assert isinstance(progress["metrics"].get("durationMs"), (int, float))
+
+
+def test_progress_writes_preserve_earlier_stages(tmp_path):
+    """阶段耗时是分批写的，后一次写不能把前一次写的段冲掉。"""
+    from pumice.queue import DbTaskQueue, Task
+
+    queue = DbTaskQueue(tmp_path / "q.db")
+    task = Task(
+        task_id="t1",
+        tenant_id="t",
+        request_id="r",
+        endpoint="/v1/parse",
+        status="notStarted",
+        plugin="",
+        format="pdf",
+        file_name="a.pdf",
+        input_path=str(tmp_path / "a.pdf"),
+        input_bytes=1,
+        param_fingerprint="fp",
+    )
+    queue.enqueue(task)
+    queue.update_progress(task.task_id, {"stages": [{"name": "parse", "durationMs": 1.0}]})
+    queue.update_progress(task.task_id, {"stages": [{"name": "persist", "durationMs": 2.0}]})
+    stored = queue.get(task.task_id)
+    assert stored is not None
+    assert [stage["name"] for stage in stored.progress["stages"]] == [
+        "parse",
+        "persist",
+    ]

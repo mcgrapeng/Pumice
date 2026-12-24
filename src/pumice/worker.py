@@ -143,6 +143,7 @@ class Worker:
 
         started = time.monotonic()
         skip = self.breaker.skip_list(task.format)
+        parse_started = time.monotonic()
         try:
             result, events, route_meta = self.kernel.parse_with_meta(
                 task.format,
@@ -162,6 +163,8 @@ class Worker:
 
         self._feed_breaker(task, events)
         duration = time.monotonic() - started
+        parse_duration = time.monotonic() - parse_started
+        read_duration = max(0.0, parse_started - started)
         report = check_result(result, duration, self.time_budget_s, self.garble_ceiling)
         if "empty_content" in report.violations:
             self._fail(task, "empty", "解析成功但内容为空", started)
@@ -179,8 +182,16 @@ class Worker:
         _attach_page_quality(result, report)
 
         self._record_metrics(task, result, report, duration)
-        self._record_progress(task, route_meta, duration, report)
-        self._persist(task, result, warnings)
+        self._record_progress(
+            task,
+            route_meta,
+            duration,
+            report,
+            read_duration=read_duration,
+            parse_duration=parse_duration,
+        )
+        persist_started = time.monotonic()
+        self._persist(task, result, warnings, persist_started)
 
     def _record_progress(
         self,
@@ -188,29 +199,60 @@ class Worker:
         route_meta: dict[str, object],
         duration_s: float,
         report: object,
+        *,
+        read_duration: float = 0.0,
+        parse_duration: float = 0.0,
     ) -> None:
         """把路由遥测写进 `tasks.progress` 并推进 `event_seq`（research/15 §3.3）。
 
         遥测进独立的进度列而不进结果体：耗时写进 `ParsedFile` 会破坏
         NFR-OFF-3 的可复现性口径。
+
+        `stages` 分 read / parse / persist 三段：单给一段总耗时，UI 只能画
+        一根柱，看不出「是引擎慢还是落盘（保留原文 + soffice 渲染视图）慢」。
+        persist 段要等 `_persist` 跑完才有数，由 `_record_persist_stage` 补写。
         """
         metrics = dict(route_meta.get("metrics") or {})  # type: ignore[arg-type]
         metrics["durationMs"] = round(duration_s * 1000, 1)
         snapshot: dict[str, object] = {
             "stages": [
                 {
+                    "name": "read",
+                    "state": "finished",
+                    "durationMs": round(read_duration * 1000, 1),
+                },
+                {
                     "name": "parse",
                     "state": "finished",
-                    "durationMs": round(duration_s * 1000, 1),
+                    "durationMs": round(parse_duration * 1000, 1),
                     "pagesDone": metrics.get("pagesFilled"),
                     "pagesTotal": metrics.get("pagesKnown"),
-                }
+                },
             ],
             "tiers": list(route_meta.get("tiers") or []),  # type: ignore[arg-type]
             "pages": list(route_meta.get("pages") or []),  # type: ignore[arg-type]
             "metrics": metrics,
             "fallback": False,
         }
+        self._write_progress(task, snapshot)
+
+    def _record_persist_stage(self, task: Task, persist_started: float) -> None:
+        """补写 persist 段耗时（含保留原文与渲染视图）。"""
+        persist_duration = time.monotonic() - persist_started
+        self._write_progress(
+            task,
+            {
+                "stages": [
+                    {
+                        "name": "persist",
+                        "state": "finished",
+                        "durationMs": round(persist_duration * 1000, 1),
+                    }
+                ]
+            },
+        )
+
+    def _write_progress(self, task: Task, snapshot: dict[str, object]) -> None:
         update = getattr(self.queue, "update_progress", None)
         if update is None:
             return
@@ -259,7 +301,13 @@ class Worker:
         self._cleanup(task)
         self.queue.fail(task.task_id, code, public_message(code))
 
-    def _persist(self, task: Task, result: ParsedFile, warnings: list[str]) -> None:
+    def _persist(
+        self,
+        task: Task,
+        result: ParsedFile,
+        warnings: list[str],
+        persist_started: float | None = None,
+    ) -> None:
         with span(
             "pumice.job.persist",
             **{
@@ -267,10 +315,14 @@ class Worker:
                 "pumice.result.blocks": len(result.content),
             },
         ):
-            self._persist_inner(task, result, warnings)
+            self._persist_inner(task, result, warnings, persist_started)
 
     def _persist_inner(
-        self, task: Task, result: ParsedFile, warnings: list[str]
+        self,
+        task: Task,
+        result: ParsedFile,
+        warnings: list[str],
+        persist_started: float | None = None,
     ) -> None:
         payload = result.model_dump_json().encode("utf-8")
         result_inline: str | None = None
@@ -291,6 +343,11 @@ class Worker:
         # 写，取回会撞上竞态窗口（soffice 渲染要好几秒），拿到不该有的
         # 404/410。
         self._cleanup(task)
+
+        # 阶段耗时必须在翻状态之前写：一翻 succeeded，SSE 就收流了，之后再写
+        # 的 persist 段客户端永远看不到。
+        if persist_started is not None:
+            self._record_persist_stage(task, persist_started)
 
         self.queue.complete(
             task.task_id,
