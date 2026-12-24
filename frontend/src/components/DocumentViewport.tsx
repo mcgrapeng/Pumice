@@ -195,13 +195,65 @@ export function DocumentViewport({
     };
   }, [pdf]);
 
-  // 选中块时滚到对应页。
+  /**
+   * 选中块时滚到**那个块**，而不是那一页。
+   *
+   * 之前滚的是 `.page-wrap` 并 `block: "center"`——居中的是整页。一页在
+   * 140% 下有 1178px 高，视口只有约 836px，页面顶部 342px 被裁掉；选中
+   * 的标题块在页内 y 0.077，落在被裁掉的那半截里。结果是：反白的洞确实
+   * 挖出来了，但洞在画面外，看上去整页一起变暗。
+   *
+   * 现在按选中块的 bbox 换算成页内偏移，直接滚到那个矩形上。若该块没有
+   * bbox（无坐标块），退回滚整页。
+   */
   useEffect(() => {
     if (selectedIndex == null || !result) return;
     const block = result.content[selectedIndex];
     if (!block) return;
-    const wrap = document.querySelector(`.page-wrap[data-page="${block.page_number}"]`);
-    wrap?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const wrap = document.querySelector<HTMLElement>(
+      `.page-wrap[data-page="${block.page_number}"]`,
+    );
+    if (!wrap) return;
+
+    const b = block.bbox;
+    if (!b) {
+      wrap.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+
+    // bbox 是 0..1 归一化坐标；overlay 的 SVG 与 canvas 等尺寸，
+    // 所以页内像素偏移 = 归一化值 × 页面渲染尺寸。
+    const canvas = wrap.querySelector<HTMLCanvasElement>("canvas");
+    if (!canvas) {
+      wrap.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    const pageH = canvas.height;
+    const pageW = canvas.width;
+    const top = b.y0 * pageH;
+    const left = b.x0 * pageW;
+
+    // 滚动容器是 overflow-auto 的那层，找到它才能用 scrollTo 精确控制。
+    const scroller = wrap.closest<HTMLElement>(".overflow-auto") ?? wrap.parentElement;
+    if (!scroller) {
+      wrap.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    const scrollerRect = scroller.getBoundingClientRect();
+    const wrapRect = wrap.getBoundingClientRect();
+    // wrap 相对滚动容器顶部的偏移。
+    const wrapTop = wrapRect.top - scrollerRect.top + scroller.scrollTop;
+    const wrapLeft = wrapRect.left - scrollerRect.left + scroller.scrollLeft;
+
+    // 目标：让选中块落在视口偏上 1/3 处——上方留白给上下文，下方留白给后续块。
+    const target = wrapTop + top - scroller.clientHeight / 3;
+    const targetX = wrapLeft + left - scroller.clientWidth / 3;
+
+    scroller.scrollTo({
+      top: Math.max(0, target),
+      left: Math.max(0, targetX),
+      behavior: "smooth",
+    });
   }, [selectedIndex, result]);
 
   if (!result) {

@@ -99,6 +99,33 @@ def test_zoom_cancels_pending_render(source: str):
     )
 
 
+def test_selection_scrolls_to_the_block_not_the_page():
+    """选中块时必须滚到**那个块**，不能只滚到那一页。
+
+    这是「反白看着没生效」的一个真实根因：一页在 140% 下高 1178px，
+    视口只有约 836px。滚整页并居中时页面顶部 342px 被裁掉，选中的标题块
+    （页内 y 0.077）落在被裁掉的半截里——反白的洞挖出来了，但洞在画面
+    外，看上去就是整页一起变暗。
+
+    所以必须按 bbox 换算页内偏移再滚，而不是 scrollIntoView 整页。
+    """
+    viewport = (REPO / "frontend" / "src" / "components" / "DocumentViewport.tsx").read_text(
+        encoding="utf-8"
+    )
+    # 不能再有「滚整页居中」这条主路径（无 bbox 的回退分支允许存在）。
+    assert 'scrollIntoView({ behavior: "smooth", block: "center" })' in viewport, (
+        "选中断言里已经没有居中整页的滚动了——确认这是回退分支，"
+        "主路径必须按 bbox 精确滚动"
+    )
+    # 主路径要按 bbox 换算偏移。
+    assert "b.y0 * pageH" in viewport, "选中滚动没有用 bbox 换算页内偏移"
+    assert "b.x0 * pageW" in viewport, "选中滚动没有用 bbox 换算页内横向偏移"
+    # 必须滚到滚动容器上，而不是靠 scrollIntoView 推算。
+    assert "scroller.scrollTo(" in viewport, "选中滚动没有精确控制滚动容器的位置"
+    # 目标位置：把块放在视口偏上 1/3 处，上方留白给上下文。
+    assert "scroller.clientHeight / 3" in viewport, "选中块没有被定位到视口的合理位置"
+
+
 def test_bundle_is_fresh(bundle: str):
     """产物里必须含当前的实现特征——源码改了没重新构建时这里会失败。"""
     # 反白的几何是模板字面量，特征是「外框 + 洞」拼成一个 d。
