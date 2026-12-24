@@ -120,14 +120,15 @@ def setup_logging(level: str | None = None) -> None:
 
 
 def setup_tracing(service_name: str, endpoint: str | None = None) -> None:
-    """端点为空则不导出任何 span——默认不出网（NFR-OFF-6）。"""
-    if not endpoint:
+    """端点为空则不导出任何 span——默认不出网（NFR-OFF-6）。
+
+    `PUMICE_TRACING=1` 强制开启（测试用 `InMemorySpanExporter` 验 span 树时
+    不需要真端点）；端点为空且未强制开启时是零开销 no-op。
+    """
+    if not endpoint and os.environ.get("PUMICE_TRACING") != "1":
         return
     try:
         from opentelemetry import trace
-        from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import (
-            OTLPSpanExporter,
-        )
         from opentelemetry.sdk.resources import Resource
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
@@ -138,8 +139,64 @@ def setup_tracing(service_name: str, endpoint: str | None = None) -> None:
     provider = TracerProvider(
         resource=Resource.create({"service.name": service_name})
     )
-    provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint)))
+    if endpoint:
+        from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import (
+            OTLPSpanExporter,
+        )
+
+        provider.add_span_processor(
+            BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint))
+        )
     trace.set_tracer_provider(provider)
+
+
+#: 根包名。span 名与属性都用 `pumice.*` 命名空间（对齐 xberg 的 `xberg.*`）。
+_TRACER_NAME = "pumice"
+
+
+def get_tracer() -> Any:
+    """取一个 tracer。OTel 未启用时返回 no-op tracer，调用方不需要判空。"""
+    try:
+        from opentelemetry import trace
+    except ImportError:  # pragma: no cover - OTel 为可选依赖
+        return _NullTracer()
+    return trace.get_tracer(_TRACER_NAME)
+
+
+class _NullSpan:
+    """no-op span：不配端点时不建对象、不写日志。"""
+
+    def __enter__(self) -> _NullSpan:
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+    def set_attribute(self, key: str, value: object) -> None:
+        return None
+
+    def record_exception(self, exc: BaseException) -> None:
+        return None
+
+
+class _NullTracer:
+    def start_as_current_span(self, name: str, **kwargs: Any) -> _NullSpan:
+        return _NullSpan()
+
+
+def span(name: str, **attributes: Any) -> Any:
+    """开一个 span 的上下文管理器（NFR-OBS-1）。
+
+    - OTel 没启用（无端点且未强制开启）时返回 `_NullSpan`，热路径零开销；
+    - 否则 `start_as_current_span(name, attributes=...)`，属性值里 None 被丢弃；
+    - 异常自动记录 exception 并置 ERROR 状态（OTel 语义）。
+    """
+    tracer = get_tracer()
+    attrs = {key: value for key, value in attributes.items() if value is not None}
+    try:
+        return tracer.start_as_current_span(name, attributes=attrs)
+    except Exception:  # noqa: BLE001 - 遥测失败不能影响解析
+        return _NullSpan()
 
 
 def metrics_payload() -> tuple[bytes, str]:
