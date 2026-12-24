@@ -47,6 +47,13 @@ class SampleMetrics:
     actual_tables: int = 0
     #: 阅读顺序（order_nid，1.0 = 与 gold 序列一致）；None = 该样本无顺序 gold
     order_nid: float | None = None
+    #: 顺序 gold 声明的适用引擎（空 = 不限定）；顺序是否被重排由引擎决定，
+    #: 换引擎后这条 gold 不再是 Pumice 侧的能力承诺（见 runner 注释）
+    order_engines: list[str] = field(default_factory=list)
+    #: 本次实际跑的主引擎（`extra.engine__primary`）
+    order_engine: str = ""
+    #: 非空 = 顺序 gold 对本次引擎不适用，未参与判定（如 engine_out_of_scope:mineru）
+    order_note: str = ""
     #: 表格结构的 span F1 与结构相似度；None = 该样本无表格结构 gold
     span_f1: float | None = None
     teds_struct: float | None = None
@@ -186,7 +193,21 @@ def evaluate_sample(sample: Sample) -> SampleMetrics:
 
     # 阅读顺序：gold 给有序锚点序列，实际取「文本块按出现序」的锚点序列。
     # 这是能抓到多栏交错的那一项（research/16 §2.2 实跑证据）。
+    #
+    # **只对声明的引擎判定**：Pumice 自己不重排阅读顺序，PDF 的多栏顺序是
+    # pdf-inspector 的栏检测给的（`pdf_blocks` 按 Markdown 行序建块，
+    # `route()` 只拼接引擎产出）。换 MinerU / pdf-text 后同一条 gold 未必成立，
+    # 那时它衡量的就不是 Pumice 的能力。所以 gold 里带 `order_engines` 时，
+    # 主引擎不在清单里就只记不判（order_nid 留 None，不拉低均值也不拦门禁）。
     order_gold = sample.gold.get("order")
+    if order_gold:
+        order_engines = [str(item) for item in sample.gold.get("order_engines", [])]
+        engine = str(result.extra.get("engine__primary", ""))
+        metrics.order_engines = order_engines
+        metrics.order_engine = engine
+        if order_engines and engine not in order_engines:
+            metrics.order_note = f"engine_out_of_scope:{engine}"
+            order_gold = None
     if order_gold:
         anchors = [str(item) for item in order_gold]
         # 实际阅读顺序 = 锚点在解析文本里的出现位置排序。比的是**锚点的先后**，

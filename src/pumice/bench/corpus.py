@@ -331,6 +331,11 @@ def _pdf_samples() -> list[Sample]:
                 # 阅读顺序：先整栏左侧，再整栏右侧（逐行交错是错的）
                 "order": [f"LEFT-{i}-{SENTINEL}" for i in range(20)]
                 + [f"RIGHT-{i}-{SENTINEL}" for i in range(20)],
+                # 顺序由引擎决定：Pumice 侧没有阅读顺序重排（pdf_blocks 按
+                # Markdown 行序建块），这条 gold 衡量的是 pdf-inspector 的栏
+                # 检测是否生效。换引擎（MinerU / pdf-text）后这条不再是
+                # Pumice 的能力承诺，bench 只记不判（见 runner.evaluate_sample）。
+                "order_engines": ["pdf-inspector"],
                 "min_pages": 1,
                 "expect_tables": 0,
             },

@@ -230,3 +230,45 @@ def test_columns_sample_is_really_detected_as_two_columns():
     sample = {s.name: s for s in build_all()}["pdf_columns"]
     extraction = inspector.extract_pages_markdown_bytes(sample.data)
     assert extraction.pages_with_columns, "多栏样本没被栏检测识别"
+
+
+def test_order_gold_is_scoped_to_the_engines_it_was_measured_on(monkeypatch):
+    """顺序 gold 只在声明的引擎上判定（换引擎后它不是 Pumice 的能力承诺）。
+
+    Pumice 自己不重排阅读顺序——多栏顺序是 pdf-inspector 的栏检测给的。
+    `pdf_columns` 的 `order` gold 因此只在 `order_engines` 里声明的主引擎上
+    参与判定；换 MinerU / pdf-text 时只记不判，否则 benchmark 会把「引擎
+    能力差」当成「Pumice 回归」（research/16 §2.4-5）。
+    """
+    sample = {s.name: s for s in build_all()}["pdf_columns"]
+    assert sample.gold.get("order_engines"), "多栏样本必须声明适用引擎"
+
+    # 故意给交错顺序的产出：对声明的引擎就是回归，对换掉的引擎不应拦门禁
+    interleaved = " ".join(
+        anchor
+        for pair in zip(sample.gold["order"][:20], sample.gold["order"][20:])
+        for anchor in pair
+    )
+
+    for engine, should_gate in (("pdf-inspector", True), ("mineru", False)):
+        class _Outcome:
+            pass
+
+        outcome = _Outcome()
+        outcome.result = ParsedFile(
+            schema_version=SCHEMA_VERSION,
+            content=[TextBlock(page_number=0, text=interleaved)],
+            extra={"engine__primary": engine},
+        )
+        monkeypatch.setattr(runner, "route", lambda *a, **k: outcome)
+        metrics = evaluate_sample(sample)
+
+        assert metrics.order_engine == engine
+        if should_gate:
+            assert metrics.order_nid is not None and metrics.order_nid < 1.0
+            assert any(failure.startswith("order_nid") for failure in metrics.failures)
+            assert not metrics.ok
+        else:
+            assert metrics.order_nid is None
+            assert metrics.order_note == f"engine_out_of_scope:{engine}"
+            assert not any(failure.startswith("order_nid") for failure in metrics.failures)
