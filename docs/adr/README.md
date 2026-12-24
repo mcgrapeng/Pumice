@@ -25,6 +25,10 @@
 | [10-language-stack](../research/10-language-stack.md) | 实现语言与服务框架选型 | 004 |
 | [licenses](../research/licenses.md) | 许可证与权重准入 | 009 |
 | [11-capability-upgrade-recheck](../research/11-capability-upgrade-recheck.md) | 2026-12-19 四格式能力升级复审 | 002 / 003 / 005 / 009 |
+| [13-engine-frontier-2026](../research/13-engine-frontier-2026.md) | 2026-12-24 引擎前沿复审（38 个候选的许可与活跃度） | 005 / 008 / 009 |
+| [14-viz-ui-libraries-2026](../research/14-viz-ui-libraries-2026.md) | 2026-12-24 解析可视化前端库选型与体积实测 | 014 |
+| [15-parsing-process-viz-contracts-2026](../research/15-parsing-process-viz-contracts-2026.md) | 2026-12-24 解析过程可视化契约七问 | 003 / 010 / 011 / 012 |
+| [16-benchmark-and-parity-2026](../research/16-benchmark-and-parity-2026.md) | 2026-12-24 开源基准清单与能力对标审计 | 002 / 003 / 005 |
 
 ## 决策清单
 

@@ -4,6 +4,13 @@
 
 2026-12-19 增补 [11-capability-upgrade-recheck](11-capability-upgrade-recheck.md)：围绕 PDF / DOCX / PPTX / XLSX 的免费、活跃开源项目做复审，补充 `pdf-inspector`、`Docling`、`Unlimited-OCR`、`kensaku` 等候选，并给出可直接拆解的改造任务（见 [../plans/capability-upgrade-tasks.md](../plans/capability-upgrade-tasks.md)）。
 
+2026-12-24 增补四份，分别对应四条独立课题：
+
+- [13-engine-frontier-2026](13-engine-frontier-2026.md)：引擎前沿复审——38 个候选项目逐个核 stars / 最近 push / release / 代码许可 / 权重许可，定「默认栈 / 可选插件 / 仅借鉴 / 否决」四档。结论：**默认栈仍是 `pdf-inspector` + calamine/自研 OOXML**；权重侧的硬雷（Marker/Surya 的 modified OpenRAIL-M、PDF-Extract-Kit 的 AGPL）逐条标了出处。
+- [14-viz-ui-libraries-2026](14-viz-ui-libraries-2026.md)：解析可视化的前端库选型——本机实跑 esbuild 测体积、拷贝 `frontend/` 实测 `vite build`。结论：**不必再加重型库**，缺的是用法；两笔具体收益是 ECharts 按名导入（gzip −166.4 KB）与 pdf.js `TextLayer`（文本可选中/可搜索）；并查出 pdf.js 的 `cmaps`/`standard_fonts`/`wasm` 一个都没进产物——CJK 非嵌入字体与 JPEG2000 扫描件会渲染空白。
+- [15-parsing-process-viz-contracts-2026](15-parsing-process-viz-contracts-2026.md)：「解析过程可视化」的服务端契约七问（逐页进度事件、耗时落点、降级守恒式、OTel span、ArtifactRef、失败分类、trace 后端），逐问给了方案与依据。
+- [16-benchmark-and-parity-2026](16-benchmark-and-parity-2026.md)：开源基准清单与 `file-parser-api` 能力对标审计——哪些基准样本可再分发、哪些指标依赖 LLM judge，以及基线第 2/4 节逐条对回 Pumice 现状。
+
 本文件只做三件事：列出各调研的主结论、指出多份调研独立指向同一结论的地方、列出会改变架构的分歧点。具体证据在单篇调研里，ADR 引用单篇而不是复述本文件。
 
 ## 一、调研清单
@@ -22,6 +29,10 @@
 | [10-language-stack](10-language-stack.md) | 实现语言与服务框架 | 内核语言已被生态锁死在 Python；服务层选 Python+FastAPI，Rust/Go 因双运行时税落选 | 004 |
 | [licenses](licenses.md) | 许可与权重准入 | 雷区在模型权重不在代码；存在一条全 permissive 默认栈 | 009 |
 | [11-capability-upgrade-recheck](11-capability-upgrade-recheck.md) | 2026-12-19 能力升级复审 | `pdf-inspector` + calamine/自研 OOXML 为落地主线；**Docling 已决定不引入**；OCRia/Unlimited-OCR 仅可选 | 002 / 003 / 005 / 009 |
+| [13-engine-frontier-2026](13-engine-frontier-2026.md) | 2026-12-24 引擎前沿复审 | 38 个候选逐个核许可与活跃度；默认栈仍是 `pdf-inspector` + calamine；**权重侧的雷在模型不在代码**（Marker/Surya 的 modified OpenRAIL-M、PDF-Extract-Kit 的 AGPL）逐条标出处 | 005 / 008 / 009 |
+| [14-viz-ui-libraries-2026](14-viz-ui-libraries-2026.md) | 2026-12-24 可视化前端库选型 | **不必再加重型库**，缺的是用法；ECharts 按名导入 gzip −166.4 KB；pdf.js `TextLayer` 补上文本可选中/可搜索；`cmaps`/`standard_fonts`/`wasm` 未进产物导致 CJK 与 JPEG2000 渲染空白 | 014 |
+| [15-parsing-process-viz-contracts-2026](15-parsing-process-viz-contracts-2026.md) | 2026-12-24 解析过程可视化契约 | 逐页进度是 `JobEvent` 超集；**耗时不进输出**（破坏可复现）；`RouteOutcome` 补 `tiers[]`+`pages[]`+守恒式；OTel 五层 span；trace 后端**不随镜像发**（Grafana/Tempo 是 AGPL） | 003 / 010 / 011 / 012 |
+| [16-benchmark-and-parity-2026](16-benchmark-and-parity-2026.md) | 2026-12-24 基准与对标审计 | 可再分发的开源基准清单与各自指标实现；哪些指标依赖 LLM judge 不能当门禁；基线第 2/4 节逐条对回 Pumice 现状 | 002 / 003 / 005 |
 
 配套的前置文档（非调研）：[../baseline-file-parser-api.md](../baseline-file-parser-api.md) 是对标基线，[../non-functional-requirements.md](../non-functional-requirements.md) 是 76 条可验证 NFR，分 10 个硬需求域加性能目标域。
 
