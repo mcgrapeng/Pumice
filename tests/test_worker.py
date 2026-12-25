@@ -32,6 +32,7 @@ class _StubKernel(Kernel):
         file_path: str | Path,
         options: dict[str, object] | None = None,
         skip_engines: tuple[str, ...] = (),
+        progress: object | None = None,
     ) -> tuple[ParsedFile, list[dict[str, str]], dict[str, object]]:
         self.skips.append(tuple(skip_engines))
         result = ParsedFile(

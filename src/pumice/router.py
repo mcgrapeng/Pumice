@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from pumice.errors import ParseError
+from pumice.kernel.progress import ProgressEmitter, make_emitter
 from pumice.plugins.base import EngineContext, FormatSpec, PageResult, Tier
 from pumice.plugins.formats import FORMAT_BY_ID
 from pumice.plugins.registry import PLUGINS, REJECTED, available
@@ -43,11 +44,19 @@ def route(
     plugin_hint: str = "",
     options: Mapping[str, Any] | None = None,
     skip: Sequence[str] = (),
+    progress: ProgressEmitter | None = None,
 ) -> RouteOutcome:
+    """跑完降级链。
+
+    `progress` 是解析过程事件的发射器（`kernel/progress.py`）。不传就按环境
+    变量 `PUMICE_PROGRESS_EVENTS` 决定——默认静默，所以 `bench` 与单测直接
+    调 `route()` 不为遥测付代价。发射器失败不影响解析（遥测不能拖垮主路径）。
+    """
     spec = FORMAT_BY_ID.get(format_id)
     if spec is None:
         raise ParseError("unsupported", f"不支持的文件类型 {format_id!r}")
     tiers = _tiers(spec, plugin_hint)
+    emit = make_emitter(progress)
 
     events: list[dict[str, str]] = []
     warnings: list[str] = []
@@ -135,6 +144,7 @@ def route(
             )
             tier_started = time.monotonic()
             tier_pages_requested = len(gap) if gap is not None else None
+            emit.emit(
             try:
                 results = plugin.handler(current, ctx)
             except ParseError as exc:
@@ -151,6 +161,7 @@ def route(
                         "durationMs": round((time.monotonic() - tier_started) * 1000, 1),
                     }
                 )
+                emit.emit("tier", phase="end", **tier_stats[-1])
                 events.append(_event(plugin_name, _outcome_of(exc)))
                 logger.warning(
                     "router.plugin_failed",
@@ -187,6 +198,7 @@ def route(
                         "durationMs": round((time.monotonic() - tier_started) * 1000, 1),
                     }
                 )
+                emit.emit("tier", phase="end", **tier_stats[-1])
                 continue
             events.append(_event(plugin_name, "ok"))
             tier_blocks_produced = 0
@@ -217,6 +229,7 @@ def route(
                         tier_pages_escalated += 1
                         if result.fallback_blocks:
                             fallback[result.page_number] = result
+                        emit.emit(
                     continue
                 filled[result.page_number] = result
                 escalated.discard(result.page_number)
@@ -228,6 +241,7 @@ def route(
                 if tier_index > 0 and degraded_to is None:
                     degraded_to = plugin_name
                     degraded_reason = "render_ocr" if rendered else "page_escalated"
+                emit.emit(
             tier_stats.append(
                 {
                     "tier": tier_index,
@@ -241,6 +255,7 @@ def route(
                     "durationMs": round((time.monotonic() - tier_started) * 1000, 1),
                 }
             )
+            emit.emit("tier", phase="end", **tier_stats[-1])
 
     for page, result in sorted(fallback.items()):
         if page in filled or not result.fallback_blocks:

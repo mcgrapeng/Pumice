@@ -214,8 +214,9 @@ class TaskQueue(Protocol):
         # 返回 (执行中, 排队中) 两个计数，用于租户配额判定
         ...
 
-    def update_progress(self, task_id: str, snapshot: dict[str, Any]) -> None:
-        # 写入进度/耗时快照并推进 event_seq（一次 UPDATE，原子）
+    def update_progress(self, task_id: str, snapshot: Mapping[str, Any]) -> int | None:
+        # 写入进度/耗时快照并推进 event_seq（一次 UPDATE，原子）。
+        # 返回推进后的 event_seq；任务不存在返回 None。
         ...
 
 
@@ -456,41 +457,58 @@ class DbTaskQueue:
     def update_progress(
         self, task_id: str, snapshot: Mapping[str, Any]
     ) -> int | None:
-        """写入进度/耗时快照并推进 `event_seq`（一次 UPDATE，原子）。
+        """写入进度/耗时快照并推进 `event_seq`（一个事务内读-改-写）。
 
         返回推进后的 `event_seq`；任务不存在返回 None。`snapshot` 与已有内容
         浅合并（`stages` 按段名合并、保留既有段），`event_seq` 每次 +1——
         SSE 的 `id:` 就取这个值。
+
+        **必须在一个事务里**：`_connect` 用 `isolation_level=None`（自动提交），
+        裸的 SELECT + UPDATE 是两个事务，两个写者会读到同一份 `progress` 与
+        `event_seq`，后写的覆盖先写的——丢更新，且两人都拿到同一个
+        `event_seq`（SSE 的 `Last-Event-ID` 续传语义就废了）。
+
+        这不是理论风险：`_LiveProgress.sink` 在内核 stderr 的读线程里写，
+        worker 主线程同时在 `finish()` / `_record_progress` 里写同一个任务。
+        `BEGIN IMMEDIATE` 让第二个写者等锁，与 `lease()` 同一模式。
         """
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT progress, event_seq FROM tasks WHERE task_id = ?", (task_id,)
-            ).fetchone()
-            if row is None:
-                return None
-            merged = json.loads(row["progress"] or "{}")
-            # `stages` 逐段追加而不是整体覆盖：阶段耗时是分批写的（read/parse 在
-            # 解析后，persist 在落盘后），浅合并会把前两段冲掉。
-            incoming_stages = snapshot.get("stages")
-            if isinstance(incoming_stages, list):
-                existing = merged.get("stages")
-                by_name = {
-                    str(item.get("name")): item
-                    for item in (existing if isinstance(existing, list) else [])
-                    if isinstance(item, dict)
-                }
-                for item in incoming_stages:
-                    if isinstance(item, dict) and item.get("name"):
-                        by_name[str(item["name"])] = item
-                merged.update(snapshot)
-                merged["stages"] = list(by_name.values())
-            else:
-                merged.update(snapshot)
-            seq = int(row["event_seq"] or 0) + 1
-            conn.execute(
-                "UPDATE tasks SET progress = ?, event_seq = ? WHERE task_id = ?",
-                (json.dumps(merged, ensure_ascii=False), seq, task_id),
-            )
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    "SELECT progress, event_seq FROM tasks WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+                if row is None:
+                    conn.execute("ROLLBACK")
+                    return None
+                merged = json.loads(row["progress"] or "{}")
+                # `stages` 逐段追加而不是整体覆盖：阶段耗时是分批写的（read/parse 在
+                # 解析后，persist 在落盘后），浅合并会把前两段冲掉。
+                incoming_stages = snapshot.get("stages")
+                if isinstance(incoming_stages, list):
+                    existing = merged.get("stages")
+                    by_name = {
+                        str(item.get("name")): item
+                        for item in (existing if isinstance(existing, list) else [])
+                        if isinstance(item, dict)
+                    }
+                    for item in incoming_stages:
+                        if isinstance(item, dict) and item.get("name"):
+                            by_name[str(item["name"])] = item
+                    merged.update(snapshot)
+                    merged["stages"] = list(by_name.values())
+                else:
+                    merged.update(snapshot)
+                seq = int(row["event_seq"] or 0) + 1
+                conn.execute(
+                    "UPDATE tasks SET progress = ?, event_seq = ? WHERE task_id = ?",
+                    (json.dumps(merged, ensure_ascii=False), seq, task_id),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
         return seq
 
 

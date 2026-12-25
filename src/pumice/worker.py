@@ -19,6 +19,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 from pumice.circuit import CLOSED, HALF_OPEN, OPEN, CircuitBreaker
@@ -144,6 +145,10 @@ class Worker:
         started = time.monotonic()
         skip = self.breaker.skip_list(task.format)
         parse_started = time.monotonic()
+        # 边跑边写：内核在逐页落地时发事件，这里收到就聚合进 `tasks.progress`，
+        # SSE 靠 event_seq 递增把它们推给界面。聚合器自己管并发——worker 用
+        # 线程池并发跑任务，但每个任务一个聚合器，不共享。
+        live = _LiveProgress(self, task, started, parse_started)
         try:
             result, events, route_meta = self.kernel.parse_with_meta(
                 task.format,
@@ -151,13 +156,16 @@ class Worker:
                 task.input_path,
                 options=dict(task.options),
                 skip_engines=skip,
+                progress=live.sink,
             )
         except ParseError as exc:
             # 内核已把引擎异常收敛成稳定错误码，这里直接沿用
             self._feed_breaker(task, getattr(exc, "engine_events", []))
+            live.finish(state="failed")
             self._fail(task, exc.code, f"{type(exc).__name__}: {exc}", started)
             return
         except Exception as exc:  # noqa: BLE001 - 引擎不可信，异常必须收敛成协议内错误码
+            live.finish(state="failed")
             self._fail(task, classify_error(exc), f"{type(exc).__name__}: {exc}", started)
             return
 
@@ -167,6 +175,7 @@ class Worker:
         read_duration = max(0.0, parse_started - started)
         report = check_result(result, duration, self.time_budget_s, self.garble_ceiling)
         if "empty_content" in report.violations:
+            live.finish(state="failed")
             self._fail(task, "empty", "解析成功但内容为空", started)
             return
 
@@ -182,6 +191,11 @@ class Worker:
         _attach_page_quality(result, report)
 
         self._record_metrics(task, result, report, duration)
+        # 终态快照仍走 `_record_progress`——它带 route_meta 的完整 metrics
+        # （含 blocksFinal / tablesFinal / 守恒式），live 聚合器只有页级计数。
+        # live 已经把 parse 段标成 finished，这里再写一遍不会回退状态：
+        # `update_progress` 的 stages 按段名合并，同名段后者覆盖前者。
+        live.finish(state="succeeded")
         self._record_progress(
             task,
             route_meta,
@@ -524,3 +538,188 @@ def _attach_page_quality(result: ParsedFile, report: QualityReport) -> None:
 
 def _iso(timestamp: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(timestamp))
+
+
+class _LiveProgress:
+    """把内核的逐页事件聚合成 `tasks.progress` 快照，边跑边写。
+
+    ## 为什么需要它
+
+    改动前 `tasks.progress` 只在解析**返回后**写一次（`_record_progress`），
+    失败时根本不写（`_fail` 只写指标与日志）。结果：
+
+    - 解析过程中界面拿不到任何进度——「看着解析跑」无从谈起；
+    - 任务失败时 `progress` 是空的，而失败恰恰是操作员最需要看过程的时刻
+      （跑到第几页、哪一档炸的）。
+
+    ## 线程模型
+
+    `sink` 在内核 stderr 的读取线程里被调（`kernel/runner.py::_pump`），
+    **不是** worker 的主线程。所以聚合器自己持锁——两个线程会同时碰它：
+    读线程发事件，主线程在 `finish()` 里收尾。
+
+    ## 节流
+
+    2000 页的文档会产生 2000+ 条事件，逐条写 DB 就是 2000 次 UPDATE + 每次
+    一个 SSE 事件，界面反而被淹没。所以：
+
+    - `page` 事件**攒批**：最多攒 `PAGE_BATCH` 条或隔 `FLUSH_INTERVAL_S` 才写一次；
+    - `tier` 的 `end` 事件**立即写**——档位切换是界面最想立刻看到的节点。
+
+    写失败不抛：遥测不能拖垮解析（与 `_write_progress` 同一口径）。
+    """
+
+    #: 攒够这么多页就写一次。
+    PAGE_BATCH = 24
+    #: 或者隔这么久写一次（秒）——解析很慢时也要有动静。
+    FLUSH_INTERVAL_S = 0.5
+
+    def __init__(
+        self,
+        worker: Worker,
+        task: Task,
+        started: float,
+        parse_started: float,
+    ) -> None:
+        self._worker = worker
+        self._task = task
+        self._started = started
+        self._parse_started = parse_started
+        self._lock = threading.Lock()
+        self._pages: dict[int, dict[str, Any]] = {}
+        self._tiers: dict[tuple[int, str], dict[str, Any]] = {}
+        self._pages_known: int | None = None
+        self._pending_pages = 0
+        self._last_flush = time.monotonic()
+        self._seen = 0
+        self._finished = False
+
+    def sink(self, event: Any) -> None:
+        """内核事件回调。签名见 `kernel/progress.py::ProgressSink`。"""
+        kind = getattr(event, "kind", "")
+        fields = dict(getattr(event, "fields", {}) or {})
+        if kind == "page":
+            self._on_page(fields)
+        elif kind == "tier":
+            self._on_tier(fields)
+
+    def _on_page(self, fields: dict[str, Any]) -> None:
+        page = fields.get("page")
+        if not isinstance(page, int):
+            return
+        with self._lock:
+            self._seen += 1
+            known = fields.get("pagesKnown")
+            if isinstance(known, int):
+                self._pages_known = max(self._pages_known or 0, known)
+            entry = {k: v for k, v in fields.items() if k != "pagesKnown"}
+            # 同一页可能被多档碰过（先升档后补上）：后到的覆盖先到的，
+            # 终态以最终产出的那一档为准。
+            self._pages[page] = entry
+            self._pending_pages += 1
+            due = (
+                self._pending_pages >= self.PAGE_BATCH
+                or (time.monotonic() - self._last_flush) >= self.FLUSH_INTERVAL_S
+            )
+        if due:
+            self.flush()
+
+    def _on_tier(self, fields: dict[str, Any]) -> None:
+        tier = fields.get("tier")
+        engine = fields.get("engine")
+        phase = fields.get("phase", "")
+        if not isinstance(tier, int) or not isinstance(engine, str):
+            return
+        with self._lock:
+            key = (tier, engine)
+            current = self._tiers.get(key)
+            if phase == "start":
+                # start 只带 tier/engine/pagesRequested；不要用它覆盖 end 的结果。
+                if current is None:
+                    self._tiers[key] = {
+                        "tier": tier,
+                        "engine": engine,
+                        "outcome": "running",
+                        "pagesRequested": fields.get("pagesRequested"),
+                    }
+            else:
+                self._tiers[key] = {k: v for k, v in fields.items() if k != "phase"}
+        # 档位切换立刻写——这是界面最想马上看到的节点。
+        self.flush()
+
+    def flush(self) -> None:
+        """把当前聚合状态写进 `tasks.progress`。"""
+        with self._lock:
+            if self._finished:
+                return
+            pages = [self._pages[key] for key in sorted(self._pages)]
+            tiers = [self._tiers[key] for key in sorted(self._tiers)]
+            known = self._pages_known
+            filled = sum(1 for page in pages if page.get("outcome") == "filled")
+            self._pending_pages = 0
+            self._last_flush = time.monotonic()
+
+        now = time.monotonic()
+        snapshot: dict[str, Any] = {
+            "stages": [
+                {
+                    "name": "read",
+                    "state": "finished",
+                    "durationMs": round(
+                        max(0.0, self._parse_started - self._started) * 1000, 1
+                    ),
+                },
+                {
+                    "name": "parse",
+                    "state": "running",
+                    "durationMs": round((now - self._parse_started) * 1000, 1),
+                    "pagesDone": filled,
+                    "pagesTotal": known if known is not None else len(pages),
+                },
+            ],
+            "tiers": tiers,
+            "pages": pages,
+            "metrics": {
+                "pagesKnown": known if known is not None else len(pages),
+                "pagesFilled": filled,
+            },
+            "fallback": False,
+        }
+        self._worker._write_progress(self._task, snapshot)
+
+    def finish(self, *, state: str) -> None:
+        """收尾：把 parse 段标成终态再写一次。
+
+        **失败路径也必须走这里**——否则失败任务的 `progress` 里 parse 段永远
+        停在 `running`，界面显示「还在跑」，而任务已经是 failed。
+        """
+        with self._lock:
+            if self._finished:
+                return
+            self._finished = True
+            pages = [self._pages[key] for key in sorted(self._pages)]
+            tiers = [self._tiers[key] for key in sorted(self._tiers)]
+            known = self._pages_known
+            filled = sum(1 for page in pages if page.get("outcome") == "filled")
+
+        now = time.monotonic()
+        self._worker._write_progress(
+            self._task,
+            {
+                "stages": [
+                    {
+                        "name": "parse",
+                        "state": "finished" if state == "succeeded" else "failed",
+                        "durationMs": round((now - self._parse_started) * 1000, 1),
+                        "pagesDone": filled,
+                        "pagesTotal": known if known is not None else len(pages),
+                    }
+                ],
+                "tiers": tiers,
+                "pages": pages,
+                "metrics": {
+                    "pagesKnown": known if known is not None else len(pages),
+                    "pagesFilled": filled,
+                },
+            },
+        )

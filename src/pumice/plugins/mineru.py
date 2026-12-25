@@ -1,30 +1,50 @@
 """MinerU 插件：复用客户既有的 MinerU 部署做深度解析。
 
-MinerU 是 file-parser-api 已经在用的深度解析引擎（`/file_parse` 协议），
-客户环境里通常已经有一份长期运行的服务。Pumice 侧只做 HTTP 客户端，
-不 import 任何 MinerU / PyMuPDF 代码——**AGPL 风险整个留在服务侧**。
+MinerU 是 file-parser-api 已经在用的深度解析引擎，客户环境里通常已经有一份
+长期运行的服务。Pumice 侧只做 HTTP 客户端，**不 import 任何 MinerU 代码**——
+服务端的许可风险整个留在服务侧。
 
-这一点是硬约束：MinerU 的依赖闭包含 PyMuPDF（AGPL-3.0 OR Artifex
-Commercial）。Pumice 若 import 它，AGPL 会传染到客户交付的私有化镜像。
-所以本模块只依赖 `httpx`（MIT/BSD），协议层只碰 HTTP。
+这一点是硬约束，但**理由随版本变了**（2026-12-25 上游核验，见
+`docs/research/23-mineru-4x-contract-verified.md` 第 14 条）：
 
-协议（file-parser-api 实测形态，与 MinerU 3.2.3 的 `/file_parse` 一致）：
+- **1.x**（`magic-pdf 1.3.12`）：依赖闭包含 `PyMuPDF<1.25.0,>=1.24.9`
+  （AGPL-3.0 OR Artifex Commercial）。
+- **2.x**：AGPL 面换成 `pipeline` extra 的 `ultralytics` + `doclayout_yolo`。
+- **3.2.3 / 3.4.5 / 4.5.1**：PyMuPDF / doclayout_yolo / ultralytics 三者
+  **均 0 命中**（4.5.1 传递闭包走完 104 个包）。4.5 的权重是 Apache-2.0 的
+  `MinerU-4.5_models_torch/onnx`。
+
+所以「不 import 服务端代码」今天主要是**架构纪律**（引擎可插拔、进程边界、
+私有化镜像不含对方模型），不再是躲 AGPL 的必要条件——但纪律本身不变。
+
+## 两种协议
+
+`mineru.py`（本文件）是 **3.x** 客户端；**4.x** 在 `mineru_v2.py`。两者由
+`mineru_probe.py` 的探测结果二选一（探测失败默认 3.x）。
+
+3.x 形态（实测 openapi.json，**要求服务端 ≥ 3.3.0**）：
 
     POST {base}/file_parse
       files: {"files": (filename, content, mime)}
-      data:  {"is_ocr": "true", "return_format": "json", ...}
+      data:  {"lang_list": [...], "backend": ..., "effort": ..., ...}
 
-    响应: {"middle_json": "<JSON 字符串>", ...}
+    响应: {"results": {"<stem>": {"middle_json": "<JSON 字符串>"}}}
 
-`middle_json` 是字符串（不是对象），里面是 `pdf_info` → 每页 →
-`para_blocks` / `table_blocks` / `image_blocks` / `pre_blocks`。
+`middle_json` 是**字符串**，里面是 `pdf_info` → 每页 → `para_blocks` /
+`preproc_blocks` / `page_size` / `page_idx`。
 
-三条工程约束：
+4.x 形态（`mineru-kit file-parse-server`，4.1+）：
 
-1. **响应体有上限**。file-parser-api 实测 `middle_json` 在千页复杂文档上
-   可达 200 MB+，直接 `json.loads` 的内存峰值是字符串的 3–5 倍，单请求就
-   能击穿 NFR-LIM-11 的 2 GB。这里在解析前先按字节数卡住，超限就当这一页
-   没解析出来（partial 优于 failure）。
+    POST {base}/v1/file_parse
+      files: {"file": (filename, content, mime)}   ← 单数，7 字段白名单
+      响应: application/zip（根层 middle_json.json，docvortex.middle 2.0 对象）
+
+三条工程约束（两种协议都适用）：
+
+1. **响应体有上限**。千页复杂文档的 middle JSON 可达 200 MB+，直接
+   `json.loads` 的内存峰值是字符串的 3–5 倍，单请求就能击穿 NFR-LIM-11 的
+   2 GB。解析前先按字节数卡住，超限就当这一页没解析出来（partial 优于
+   failure）。4.x 还要额外防 ZIP 炸弹（解压前后双卡）。
 2. **不吞掉服务不可用**。连不上是部署问题不是文档问题，要和解析失败区分开。
 3. **超时留足余量**。MinerU 的 vLLM 后端冷启动要 90–120 s，超时必须宽于
    那个量级，否则首请求必挂。
@@ -33,6 +53,7 @@ Commercial）。Pumice 若 import 它，AGPL 会传染到客户交付的私有�
 from __future__ import annotations
 
 import json
+import logging
 import os
 from typing import Any
 
@@ -40,8 +61,11 @@ from pumice.errors import ParseError
 from pumice.external_service import ENV_MINERU_URL
 from pumice.plugins.base import EngineContext, PageResult
 from pumice.plugins.common import clamp_bbox
+from pumice.plugins.mineru_probe import V4_WRAPPER, ProbeResult, probe, require_supported
 from pumice.plugins.registry import PluginSpec, register
 from pumice.schema import BBox, TableBlock, TextBlock
+
+logger = logging.getLogger("pumice.mineru")
 
 # 服务基址。留空则插件不加载（准入期就拒）。
 ENV_SERVICE_URL = ENV_MINERU_URL
@@ -54,15 +78,24 @@ ENV_PARSE_METHOD = "PUMICE_MINERU_PARSE_METHOD"
 
 DEFAULT_SERVICE_URL = "http://127.0.0.1:8000/file_parse"
 DEFAULT_LANGUAGE = "ch"
-# effort 默认 high（实测依据）：MinerU 3.2.3 的 effort 分 medium / high 两档，
-# 只允许这两个值（low 会 HTTP 400）。实测同一批样本——
+# effort 默认 high（实测依据）：**MinerU 3.3.0 起**才有 effort 参数，分
+# medium / high 两档（3.3.0 `mineru/cli/backend_options.py`：
+# `HYBRID_EFFORT_CHOICES = ("medium", "high")`，low 会被 `validate_effort`
+# 拒）。实测同一批样本——
 #   pdf_table（两列三行稀疏表）：medium 只认出 "VALUE"（丢掉 NAME/alpha/beta），
 #     high 才给出完整 `<table><tr><td>NAME</td>...`；
 #   pdf_cross_page_table（40 行）：medium 缺首尾行，high 完整；
 #   pdf_columns / pdf_blank_page：两者等价。
 # 代价是 high 慢约 1.3–1.6 倍（+200~570 ms/份，实测），换来表格结构与
 # 边界行的正确——那是 RAG 保真度的主要收益点。
+#
+# **版本归属已核（2026-12-25，上游 raw 源码）**：`effort` 与 `hybrid-engine`
+# 在 `mineru-3.2.3-released` 的 `cli/fast_api.py` 里 **0 命中**，3.2.3 也没有
+# `cli/backend_options.py`（404），它的 `AsyncParseTask` 12 个字段里没有 effort。
+# 3.2.3 的 `version.py` 写 `3.2.2`。所以本文件的默认载荷**要求服务端 ≥ 3.3.0**。
 DEFAULT_EFFORT = "high"
+# 同样是 3.3.0 才有的名字（`BACKEND_HYBRID_ENGINE = "hybrid-engine"`）。
+# 3.2.3 只分发 `backend == "pipeline"`，其余走 `Unknown backend type` 分支。
 DEFAULT_BACKEND = "hybrid-engine"
 DEFAULT_PARSE_METHOD = "auto"
 
@@ -100,7 +133,11 @@ def _max_middle_json_bytes() -> int:
 def _data(page_span: tuple[int, int] | None = None) -> dict[str, Any]:
     """协议参数。
 
-    契约来自 MinerU 3.2.3 的 `POST /file_parse`（实测 openapi.json）：
+    契约来自 MinerU 3.3.0+ 的 `POST /file_parse`（`lang_list` / `backend` /
+    `effort` / `parse_method` / `return_middle_json` / `start_page_id` /
+    `end_page_id`）。3.2.3 的端点同名、多数字段同名，但没有 `effort`，且
+    `backend` 只认 `pipeline`——所以这份载荷**不能**对 3.2.3 发。
+
     `lang_list` 是**数组**；`return_middle_json` 默认 False——不开就拿不到
     结构化版面结果，必须显式打开。
     """
@@ -472,9 +509,53 @@ def parse_mineru_pdf(data: bytes, ctx: EngineContext) -> list[PageResult]:
 
     MinerU 是**文档级**引擎（一次请求出整份文档的版面分析结果），而路由器
     是逐页升档模型。两者的接口在这里对齐：路由把缺内容的页号集合交给
-    `ctx.pages`，本插件用 `page_ranges` 只请求那些页，再用 `page_idx` 把
-    结果映射回原始页号。
+    `ctx.pages`，本插件只请求那些页，再用 `page_idx` 把结果映射回原始页号。
+
+    ## 版本分流
+
+    先探测服务端形态（`mineru_probe.py`，只读、无副作用），再二选一：
+
+    - **3.x**（含探测失败）→ 本文件的 `POST /file_parse` 路径；
+    - **4.1+ wrapper** → `mineru_v2.parse_mineru_v4_pdf`（端点、字段、响应体
+      形状、middle JSON schema 全不同）；
+    - **4.0.x / 4.1+ api-server** → 明确报 `unsupported`（前者选项走 query，
+      后者没有同步单文件端点——两种分支都跑不通，静默当 3.x 试只会给出
+      误导性的错误）。
+
+    探测结果按服务基址缓存——同一个 MinerU 实例的版本不会变，每个任务探一次
+    是白花 5 s 超时预算。
     """
+    from pumice.plugins.mineru_v2 import parse_mineru_v4_pdf
+
+    url = _service_url()
+    kind = require_supported(_cached_probe(url))
+    if kind == V4_WRAPPER:
+        return parse_mineru_v4_pdf(
+            data, ctx, service_url=url, timeout_s=_timeout()
+        )
+    return _parse_v3(data, ctx)
+
+
+#: 探测结果缓存：`{服务基址: ProbeResult}`。MinerU 实例的版本不会中途变，
+#: 每个任务探一次是白花超时预算。
+_PROBE_CACHE: dict[str, ProbeResult] = {}
+
+
+def _cached_probe(url: str) -> ProbeResult:
+    cached = _PROBE_CACHE.get(url)
+    if cached is not None:
+        return cached
+    result = probe(url)
+    _PROBE_CACHE[url] = result
+    logger.info(
+        "mineru.probed",
+        extra={"kind": result.kind, "version": result.version, "evidence": result.evidence},
+    )
+    return result
+
+
+def _parse_v3(data: bytes, ctx: EngineContext) -> list[PageResult]:
+    """3.x 路径：`POST /file_parse` + `pdf_info[]` 的 middle JSON。"""
     targets = set(ctx.pages) if ctx.pages is not None else None
     if targets is not None and not targets:
         return []

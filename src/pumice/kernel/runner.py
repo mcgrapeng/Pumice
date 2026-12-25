@@ -13,11 +13,14 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from pumice.errors import ParseError
 from pumice.kernel.limits import GIB, MemoryWatchdog
+from pumice.kernel.progress import ENV_ENABLE, ProgressSink, parse_line
 from pumice.kernel.protocol import ParseRequest, ParseResponse
 from pumice.kernel.workdir import TaskWorkDir
 from pumice.observability import span
@@ -54,10 +57,16 @@ class Kernel:
         file_path: str | Path,
         options: dict[str, object] | None = None,
         skip_engines: tuple[str, ...] = (),
+        progress: ProgressSink | None = None,
     ) -> tuple[ParsedFile, list[dict[str, str]]]:
         """跑一次解析。返回结果与各引擎的成败事件（宿主据此喂熔断）。"""
         result, events, _ = self.parse_with_meta(
-            format_id, plugin, file_path, options=options, skip_engines=skip_engines
+            format_id,
+            plugin,
+            file_path,
+            options=options,
+            skip_engines=skip_engines,
+            progress=progress,
         )
         return result, events
 
@@ -68,11 +77,15 @@ class Kernel:
         file_path: str | Path,
         options: dict[str, object] | None = None,
         skip_engines: tuple[str, ...] = (),
+        progress: ProgressSink | None = None,
     ) -> tuple[ParsedFile, list[dict[str, str]], dict[str, object]]:
         """同 `parse`，额外带回路由遥测（research/15 §3.4）。
 
         遥测单独一个返回值而不塞进 `ParsedFile`：它能回答「花了多久、
         降级了几页」，写进结果体会破坏 NFR-OFF-3 的可复现性口径。
+
+        `progress` 是解析过程事件的回调（`kernel/progress.py`）：内核在逐页
+        落地时逐条调它，宿主据此边跑边写 `tasks.progress`。不传就不发事件。
         """
         request = ParseRequest(
             plugin=plugin,
@@ -91,7 +104,7 @@ class Kernel:
                 "pumice.kernel.timeout_s": self.config.timeout_s,
             },
         ):
-            response, _ = self.exchange(request, work_dirs)
+            response, _ = self.exchange(request, work_dirs, progress)
         work_dir = work_dirs[0] if work_dirs else ""
         try:
             if not response.ok:
@@ -130,7 +143,10 @@ class Kernel:
                 shutil.rmtree(work_dir, ignore_errors=True)
 
     def exchange(
-        self, request: ParseRequest, work_out: list[Path] | None = None
+        self,
+        request: ParseRequest,
+        work_out: list[Path] | None = None,
+        progress: ProgressSink | None = None,
     ) -> tuple[ParseResponse, str]:
         """跑一次请求，返回解析后的响应与原始 stdout（后者用于校验协议通道未被污染）。
 
@@ -140,9 +156,8 @@ class Kernel:
         """
         work = TaskWorkDir(self.config.work_dir_base)
         work.create()
-        stdout, stderr = self._run(request, work)
-        for entry in stderr.splitlines():
-            logger.info("kernel %s", entry)
+        # stderr 的逐行日志在 `_run` / `_pump` 里已经打过，这里不重复。
+        stdout, _ = self._run(request, work, progress)
         line = stdout.strip().splitlines()[-1] if stdout.strip() else ""
         if not line:
             work.cleanup()
@@ -156,7 +171,12 @@ class Kernel:
             work_out.append(work.path)
         return response, stdout
 
-    def _run(self, request: ParseRequest, work: TaskWorkDir) -> tuple[str, str]:
+    def _run(
+        self,
+        request: ParseRequest,
+        work: TaskWorkDir,
+        sink: ProgressSink | None = None,
+    ) -> tuple[str, str]:
         env = dict(os.environ)
         env["PYTHONPATH"] = os.pathsep.join(
             part for part in (_package_root(), env.get("PYTHONPATH", "")) if part
@@ -167,21 +187,26 @@ class Kernel:
         env["TMPDIR"] = str(work.path)
         env["TMP"] = str(work.path)
         env["TEMP"] = str(work.path)
+        # 解析过程事件开关。只有宿主要收才打开——`bench` 与单测不该为遥测付
+        # 序列化代价，也不该往自己的 stderr 里写行。
+        if sink is not None:
+            env[ENV_ENABLE] = "1"
         try:
             proc = self._spawn_in(env, work.path)
         except OSError as exc:
             raise ParseError("spawn_failed", f"无法启动内核工作进程：{exc}") from exc
 
         watchdog = self._start_watchdog(proc)
+        pump = self._pump(proc, request, sink)
         try:
-            return proc.communicate(request.to_line() + "\n", timeout=self.config.timeout_s)
+            return pump.wait(self.config.timeout_s)
         except subprocess.TimeoutExpired:
             self._kill_group(proc)
-            # kill 之后要把管道读干净，同时拿到插件已经打印的诊断信息——超时时
-            # 丢掉 stderr 会让 NFR-OBS-2 的父子链路断在半路。
-            _, stderr = proc.communicate()
-            for entry in stderr.splitlines():
-                logger.info("kernel %s", entry)
+            # kill 之后等读线程收尾，拿到插件已经打印的诊断信息——超时时丢掉
+            # stderr 会让 NFR-OBS-2 的父子链路断在半路。**不能再调
+            # `communicate()`**：读线程已经持有并消费着两个管道，它一调就撞
+            # 「I/O operation on closed file」。
+            pump.drain_after_kill()
             # 内存超限也是「进程被外部杀死」，必须先于超时报告——否则 NFR-LIM-11
             # 的触限原因会被笼统的 timeout 掩盖。
             self._assert_limits(request, watchdog)
@@ -193,6 +218,74 @@ class Kernel:
             if watchdog is not None:
                 watchdog.stop()
                 self._assert_limits(request, watchdog)
+
+    def _pump(
+        self,
+        proc: subprocess.Popen[str],
+        request: ParseRequest,
+        sink: ProgressSink | None,
+    ) -> "_Pump":
+        """起两个读线程、写请求行，返回一个能等它们收尾的句柄。
+
+        **为什么不用 `communicate()`**：它把两个管道都读到 EOF 才返回，中途
+        一行都拿不到——「看着解析跑」就无从谈起。
+
+        **为什么两个线程**：`Popen` 的两个管道各有 64KB 缓冲。内核只往 stdout
+        写一行响应，但如果 stderr（插件日志 + 进度事件）写满而宿主不读，
+        内核会阻塞在 write 上——死锁。所以两个管道必须并发读，不能先读完
+        一个再读另一个。
+        """
+        assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+
+        stdout_lines: list[str] = []
+        stderr_lines: list[str] = []
+
+        def read_stdout() -> None:
+            assert proc.stdout is not None
+            try:
+                for line in proc.stdout:
+                    stdout_lines.append(line)
+            except (OSError, ValueError):
+                # 进程被 kill 时管道可能在读中途断掉——已读到的行仍然有用。
+                pass
+
+        def read_stderr() -> None:
+            assert proc.stderr is not None
+            try:
+                for line in proc.stderr:
+                    stderr_lines.append(line)
+                    if sink is None:
+                        continue
+                    event = parse_line(line)
+                    if event is None:
+                        continue
+                    try:
+                        sink(event)
+                    except Exception:  # noqa: BLE001 - 遥测回调不能拖垮解析
+                        logger.exception("progress.sink_failed")
+            except (OSError, ValueError):
+                pass
+
+        threads = [
+            threading.Thread(target=read_stdout, name="kernel-stdout", daemon=True),
+            threading.Thread(target=read_stderr, name="kernel-stderr", daemon=True),
+        ]
+        for thread in threads:
+            thread.start()
+
+        # 请求行写不进去也要让线程收尾，否则它们挂在读上。
+        try:
+            proc.stdin.write(request.to_line() + "\n")
+            proc.stdin.flush()
+        except (BrokenPipeError, OSError) as exc:
+            logger.warning("kernel.stdin_write_failed: %s", exc)
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
+        return _Pump(proc, threads, stdout_lines, stderr_lines)
 
     def _spawn_in(self, env: dict[str, str], cwd: Path) -> subprocess.Popen[str]:
         """起工作进程，cwd 落在任务目录里（NFR-ISO-4）。"""
@@ -236,6 +329,57 @@ class Kernel:
             proc.wait(timeout=self.config.grace_s)
         except subprocess.TimeoutExpired:
             logger.error("内核进程组 SIGKILL 后仍未退出，pid=%s", proc.pid)
+
+
+class _Pump:
+    """内核管道的读线程句柄：等它们收尾，或超时后让它们读完剩余内容。
+
+    存在理由：超时路径**不能再用 `proc.communicate()`**——读线程已经在消费
+    两个管道，communicate 会撞「I/O operation on closed file」。所以收尾逻辑
+    跟着线程走，而不是跟着 `Popen` 走。
+    """
+
+    def __init__(
+        self,
+        proc: subprocess.Popen[str],
+        threads: list[threading.Thread],
+        stdout_lines: list[str],
+        stderr_lines: list[str],
+    ) -> None:
+        self._proc = proc
+        self._threads = threads
+        self._stdout = stdout_lines
+        self._stderr = stderr_lines
+
+    def wait(self, timeout_s: float) -> tuple[str, str]:
+        """等读线程读到 EOF；超时抛 `TimeoutExpired`（由调用方 kill 进程组）。"""
+        deadline = time.monotonic() + timeout_s
+        for thread in self._threads:
+            remaining = max(0.0, deadline - time.monotonic())
+            thread.join(remaining)
+        if any(thread.is_alive() for thread in self._threads):
+            raise subprocess.TimeoutExpired(cmd=str(self._proc.pid), timeout=timeout_s)
+        self._proc.wait()
+        self._log_stderr()
+        return "".join(self._stdout), "".join(self._stderr)
+
+    def drain_after_kill(self) -> None:
+        """进程组已被 kill，等读线程把管道里剩下的读完。
+
+        kill 之后管道必然 EOF，所以这里给一个宽限期就够——不是超时语义，
+        不会再抛。
+        """
+        for thread in self._threads:
+            thread.join(_DRAIN_AFTER_KILL_S)
+        self._log_stderr()
+
+    def _log_stderr(self) -> None:
+        for entry in self._stderr:
+            logger.info("kernel %s", entry.rstrip("\n"))
+
+
+#: kill 之后等读线程收尾的宽限（秒）。管道已 EOF，通常立刻返回。
+_DRAIN_AFTER_KILL_S = 2.0
 
 
 def _fail(
