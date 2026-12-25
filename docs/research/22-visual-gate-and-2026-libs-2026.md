@@ -17,7 +17,7 @@
 | # | 结论 | 分档 |
 |---|---|---|
 | 1 | **dev 环境三处断链，已修并逐条实测**：`vite.config.ts` 的 `server.proxy` 指向 `127.0.0.1:8000`（本机是 chroma，全 404），Pumice 后端在 **8001**；**没有 `/ui/api` 代理**，该前缀被 SPA 回退当成页面返回 `index.html`；dev 下 HTML 由 Vite 给，浏览器永远碰不到后端签发会话 cookie 的 `GET /ui/`，所以 `/ui/api/*` 一律 401。三条都在 `frontend/vite.config.ts` 里补齐（未改 `src/`） | 已核验·本机 |
-| 2 | **渲染态失败 27 条**（文本 6 / 图标 5 / 点按 16；首轮只报了 1 处，见 §3.6 的口径更正）。文本侧最重的三处：暗色 kbd 压 `accent-wash` **4.00**、任务台 `opacity-80` 整段压暗后 **3.62**、设置页 `opacity-60` 禁用态 **2.43**。根因是 `DESIGN.md` 的矩阵只算「文字压四个中性背景」——漏了 `surface-hover` / `accent-wash` 作背景，也**没算 opacity**。**P0+P1 已修**（15:1x），文本失败 132 实例 → **0**；改动与复测记录在 `docs/plans/contrast-remediation-2026-12-25.md` | 已核验·本机 |
+| 2 | **渲染态失败 27 条**（文本 6 / 图标 5 / 点按 16；首轮只报了 1 处，见 §3.6 的口径更正）。文本侧最重的三处：暗色 kbd 压 `accent-wash` **4.00**、任务台 `opacity-80` 整段压暗后 **3.62**、设置页 `opacity-60` 禁用态 **2.43**。根因是 `DESIGN.md` 的矩阵只算「文字压四个中性背景」——漏了 `surface-hover` / `accent-wash` 作背景，也**没算 opacity**。**P0–P6 全部已修**（`2e1082d` + `a3855e6` + `52bb759`），文本失败 132 实例 → **0**。**本行的「27 条」是首轮计数**：精确重测为 **31 条**（文本 7 / 图标 5 / 点按 19），复测又新扫出 P5（3 条）与 P6（1 条）——**逐条改法与执行进度见 `docs/plans/contrast-remediation-2026-12-25.md`，本文只留首轮取证** | 已核验·本机 |
 | 3 | `DESIGN.md` 的「浅色 40 组、暗色 40 组全部通过」**成立**：按 4 背景 × 10 前景复算，唯一 < 4.5 的是 `--color-line-control` 的 4 组（3.05–3.61），而它按 `DESIGN.md` 自己的三档划分是控件边框、阈值 3.0 → 过。对端新增的 `--color-line-control` 我复算最坏 3.05（浅）/ 3.05（暗），**刚好卡线** | 已核验 |
 | 4 | **审阅页没有主题与动效开关**：`ReviewPage.tsx` 里 `ThemePicker` / `MotionPicker` / `useTheme` / `useMotionTier` 命中 **0**；两个开关只在 `AppShell.tsx`。审阅页是操作员停留最久的页面，切不了主题也降不了动效 | 已核验（仓内） |
 | 5 | **字号 token 漂移已量化**：`tokens.css` 定义 6 档（10.5 / 11.5 / 13 / 14 / 16 / 22），源码里用 token 类的只有 **40 处**（`text-meta` 38 + `text-lead` 1 + `text-figure` 1），用任意值 `text-[Npx]` 的有 **110 处**——其中 **36 处有对应 token**（可直接替换）、**74 处无 token**（12.5px ×28 是最大档，跨 11 个文件） | 已核验（仓内） |
@@ -273,7 +273,7 @@
 | 许可 | `python3 frontend/scripts/collect-runtime-licenses.py --check` | 登记与产物不一致 / 许可不在白名单 / 死依赖 |
 | 体积 | `du -sk src/pumice/ui/dist` < 10240 | 产物过大 |
 
-**没有 lint 工具**（`frontend/` 与仓库根都没有 eslint / biome / oxlint / prettier，`package.json` 无 `lint` 脚本），也**没有渲染态检查**——所以 §三 那 27 条失败（文本 6 / 图标 5 / 点按 16）与 §四 那 110 处只能靠人眼。这正是本轮要手工写脚本的原因，也是 §6.2/6.3 两个工具的价值所在。
+**没有 lint 工具**（`frontend/` 与仓库根都没有 eslint / biome / oxlint / prettier，`package.json` 无 `lint` 脚本），也**没有渲染态检查**——所以 §三 那 27 条失败（文本 6 / 图标 5 / 点按 16）与 §四 那 110 处只能靠人眼。这正是本轮要手工写脚本的原因，也是 §6.2/6.3 两个工具的价值所在。（**「27 条」是首轮计数，精确重测为 31 条并已全部修完——见 `docs/plans/contrast-remediation-2026-12-25.md`**；这句结论本身不受影响：没有工具就还得靠人眼。）
 
 ### 6.2 `@yitec/renderlint`（渲染态）
 
@@ -285,7 +285,7 @@
 | 用法 | `vite build && renderlint dist`（SPA fallback）；或 Vite 插件 `@yitec/renderlint/vite`（dev 浮层 + **build 后无头浏览器渲染，有 error 级缺陷就让 build 失败**）；`--format github` 出 PR 行内注释；`renderlint baseline` 冻结存量、只拦新增 |
 | 硬依赖 | `playwright@^1.45.0` + `pngjs@^7.0.0`（**不是 peer，是 dependencies**）→ 装它就要装 Playwright 浏览器 |
 | 对比度实现 | `src/analyzer/rules/a11y.js` 的注释写「contrast (DOM approximation)」，README 写「measured from real pixels, so it works on gradients and images」——**两套实现并存，未实跑，无法判断哪套默认生效** |
-| 对本仓的价值 | **本轮 27 条失败里它能自动查到的至少 3 类**：`contrast`（§3.5 的 6 处文本 + 5 条图标）、`tap-target`（§3.5 的 16 个，默认阈值 24px，与 WCAG 2.5.8 同值）、`font-size-min`（默认 12px——本仓有 5 处 10px、19 处 11px）。另有手工查不到的面：13 档宽度扫（320–1920px）+ 断点两侧 + 长文本/大数字重测、`text-clipped` / `element-overlap` / `popup-obscured` / `focus-indicator` / `unlabeled-control`。**opacity 与「图标在纯图标按钮里」这两类是否覆盖未核实**（`a11y.js` 里只见 `tap-target` / `font-size-min` / `contrast` 的实现片段） |
+| 对本仓的价值 | **本轮 27 条失败里它能自动查到的至少 3 类**：`contrast`（§3.5 的 6 处文本 + 5 条图标）、`tap-target`（§3.5 的 16 个，默认阈值 24px，与 WCAG 2.5.8 同值）、`font-size-min`（默认 12px——本仓有 5 处 10px、19 处 11px）。另有手工查不到的面：13 档宽度扫（320–1920px）+ 断点两侧 + 长文本/大数字重测、`text-clipped` / `element-overlap` / `popup-obscured` / `focus-indicator` / `unlabeled-control`。**opacity 与「图标在纯图标按钮里」这两类是否覆盖未核实**（`a11y.js` 里只见 `tap-target` / `font-size-min` / `contrast` 的实现片段）。**「至少 3 类」这个判断不受计数更正影响**（精确重测是 31 条 + P5/P6 共 4 条，逐条见 `docs/plans/contrast-remediation-2026-12-25.md`）；但本轮实测的失败里，opacity 类（P0 三条、P5 两条、P6 一条）占比不低，若它不覆盖 opacity，价值会打折 |
 | 落地代价 | ① CI 要装 Playwright 浏览器（构建时间与镜像体积）；② 产物门禁会从「能编译」变成「渲染过」；③ 私有化交付不受影响（工具是 dev/CI 期，不进 wheel） |
 
 ### 6.3 `@shadcn/lint`（源码态）
