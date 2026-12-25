@@ -8,6 +8,8 @@ from pathlib import Path
 
 from pumice.errors import ParseError
 from pumice.plugins.base import EngineContext, PageResult
+from pumice.plugins.common import basis_fields
+from pumice.plugins.pdf_labels import label_for, page_labels
 from pumice.plugins.registry import PluginSpec, find_binary, register
 from pumice.process import CommandTimeout, run
 from pumice.schema import TextBlock
@@ -19,16 +21,19 @@ def _utf16_len(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def _page_block(index: int, text: str) -> TextBlock | None:
+def _page_block(
+    index: int, text: str, page_label: str | None = None
+) -> TextBlock | None:
     if not text.strip():
         return None
     return TextBlock(
         page_number=index,
-        page_label=str(index + 1),
+        page_label=page_label or str(index + 1),
         text=text,
         char_start=0,
         char_end=_utf16_len(text),
-        char_basis="utf16",
+        # 基底是**本页文本**：偏移每页从 0 重新开始，`page_text[start:end]` 取回。
+        **basis_fields(text, "page_text"),
     )
 
 
@@ -48,6 +53,8 @@ def parse_pdf_text(data: bytes, ctx: EngineContext) -> list[PageResult]:
     except Exception as exc:
         raise ParseError("corrupt", "PDF 页结构无法解析") from exc
 
+    # M2：文档自带的页标签（/PageLabels）。读不到回落 `str(index + 1)`。
+    labels = page_labels(data)
     targets = ctx.pages if ctx.pages is not None else tuple(range(total))
     results: list[PageResult] = []
     for index in targets:
@@ -57,7 +64,7 @@ def parse_pdf_text(data: bytes, ctx: EngineContext) -> list[PageResult]:
             text = reader.pages[index].extract_text() or ""
         except Exception:  # noqa: BLE001 - 单页失败不该拖垮整份文档，抽不出文字的页交给路由升档
             text = ""
-        block = _page_block(index, text)
+        block = _page_block(index, text, label_for(labels, index))
         results.append(
             PageResult(
                 page_number=index,
@@ -89,12 +96,14 @@ def parse_pdftotext(data: bytes, ctx: EngineContext) -> list[PageResult]:
     while pages and not pages[-1].strip():
         pages.pop()
 
+    # M2：poppler 自己不报页标签，从 `/PageLabels` 读（读不到回落 `str(index + 1)`）。
+    labels = page_labels(data)
     targets = ctx.pages if ctx.pages is not None else tuple(range(len(pages)))
     results: list[PageResult] = []
     for index in targets:
         if index >= len(pages):
             continue
-        block = _page_block(index, pages[index])
+        block = _page_block(index, pages[index], label_for(labels, index))
         results.append(
             PageResult(
                 page_number=index,

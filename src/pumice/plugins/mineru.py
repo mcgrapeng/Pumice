@@ -60,7 +60,7 @@ from typing import Any
 from pumice.errors import ParseError
 from pumice.external_service import ENV_MINERU_URL
 from pumice.plugins.base import EngineContext, PageResult
-from pumice.plugins.common import clamp_bbox
+from pumice.plugins.common import PARSED_BLOCKS_FIELDS, attach_basis, clamp_bbox
 from pumice.plugins.mineru_probe import V4_WRAPPER, ProbeResult, probe, require_supported
 from pumice.plugins.registry import PluginSpec, register
 from pumice.schema import BBox, TableBlock, TextBlock
@@ -427,6 +427,8 @@ def _page_blocks(
     """
     blocks: list[TextBlock | TableBlock] = []
     offset = 0
+    # 推进 offset 的文本序列——每页独立基底（offset 在本函数内重置）。
+    span_texts: list[str] = []
     seen_tables: set[str] = set()
     page_size = _page_size(page)
 
@@ -455,16 +457,17 @@ def _page_blocks(
                     text=text,
                     char_start=offset,
                     char_end=offset + _utf16_len(text),
-                    char_basis="utf16",
+                    **PARSED_BLOCKS_FIELDS,
                     bbox=bbox,
                 )
             )
+            span_texts.append(text)
             offset += _utf16_len(text) + 1
 
     # 先收 para_blocks（已排版的块优先），再收 preproc_blocks 补漏。
     collect("para_blocks")
     collect("preproc_blocks")
-    return tuple(blocks)
+    return attach_basis(blocks, span_texts)
 
 
 def _normalize_page_number(page: dict[str, Any], fallback: int) -> int:

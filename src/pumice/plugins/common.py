@@ -38,6 +38,92 @@ def utf16_len(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
+def basis_credential(text: str) -> tuple[int, str]:
+    """基底凭据：`(UTF-16 码元长度, UTF-16 字节的 SHA-256)`。
+
+    消费方比对这两个值确认自己手里的基底与解析时是同一段文本——**长度不等即
+    偏移不可用**（research/02 §5.1）。没有凭据的偏移等于没有校验：长度恰好
+    相等但内容不同的情况（两篇文档同一位置的块）会静默错位。
+
+    哈希按 UTF-16 字节算，与 `char_start` / `char_end` 的计量单位一致——消费方
+    重建基底时按同一口径哈希即可比对。
+    """
+    raw = text.encode("utf-16-le")
+    return len(raw) // 2, hashlib.sha256(raw).hexdigest()
+
+
+def basis_fields(text: str, basis: str) -> dict[str, object]:
+    """给块构造用的 `char_unit` / `char_basis` / 凭据三件套。
+
+    `basis` 必须是 `CharBasis` 的三个值之一（`source_text` / `parsed_blocks` /
+    `page_text`），`text` 是**该块所属的基底全文**——不是块自己的文本：
+
+    - `source_text`：源文件全文
+    - `parsed_blocks`：块文本按序 `\n` 连接的序列
+    - `page_text`：本页文本
+
+    块级偏移与凭据必须出自同一段基底，否则 `basis[start:end]` 取不回块文本。
+    """
+    length, digest = basis_credential(text)
+    return {
+        "char_unit": "utf16",
+        "char_basis": basis,
+        "char_basis_length": length,
+        "char_basis_sha256": digest,
+    }
+
+
+def parsed_blocks_basis(texts: Sequence[str]) -> str:
+    """`parsed_blocks` 基底：块文本按序用 `\\n` 连接。
+
+    与各插件的 `offset += utf16_len(text) + 1` 累加口径**逐字节一致**——那 `+ 1`
+    就是这个连接符。所以 `basis[start:end]` 能取回块文本。
+
+    传进来的 `texts` 必须与构造块时传给 `char_end` 的是同一批字符串（同样的
+    strip、同样的顺序），否则凭据与偏移对不上。
+    """
+    return "\n".join(texts)
+
+
+#: 构造块时展开的基底标识（凭据由 `attach_basis` 事后补——基底全文要等全部
+#: 块建完才知道，但基底**名字**是构造时就确定的）。
+SOURCE_TEXT_FIELDS: dict[str, object] = {"char_unit": "utf16", "char_basis": "source_text"}
+PARSED_BLOCKS_FIELDS: dict[str, object] = {
+    "char_unit": "utf16",
+    "char_basis": "parsed_blocks",
+}
+PAGE_TEXT_FIELDS: dict[str, object] = {"char_unit": "utf16", "char_basis": "page_text"}
+
+
+def attach_basis(
+    blocks: Sequence[Any], texts: Sequence[str], basis: str = "parsed_blocks"
+) -> tuple[Any, ...]:
+    """给已建好的块补上**凭据**（基底标识在构造时已给）。
+
+    偏移在循环里累加，基底全文要等全部块建完才知道——所以先按现有口径建块，
+    再回头统一补 `char_basis_length` / `char_basis_sha256`。
+
+    **只给有偏移的块补**：`TableBlock` / `ImageBlock` 常常不带 `char_start`
+    （`ImageBlock` 干脆没有这个字段），凭空补凭据会让「凭据存在但偏移不可用」
+    反过来。用 `getattr` 而不是属性访问——块的字段集不齐。
+
+    `texts` 必须是**累加 offset 时用的那批字符串**（同顺序、同 strip 口径），
+    不是块的 `text` 字段——两者在少数插件里不同（`office_pptx` 累加的是
+    `text.strip()`，块里存的是原样）。
+    """
+    fields = basis_fields(parsed_blocks_basis(texts), basis)
+    credentials = {
+        "char_basis_length": fields["char_basis_length"],
+        "char_basis_sha256": fields["char_basis_sha256"],
+    }
+    return tuple(
+        block.model_copy(update=credentials)
+        if getattr(block, "char_start", None) is not None
+        else block
+        for block in blocks
+    )
+
+
 #: 链接 scheme 白名单。只放**导航语义**明确的 scheme。
 #:
 #: 不放 `data:`：它能装 `text/html` 载荷，`<a href="data:text/html,...">` 点击

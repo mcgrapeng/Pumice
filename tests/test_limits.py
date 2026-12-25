@@ -36,7 +36,7 @@ def parse(data, ctx):
     ballast = []
     for _ in range(400):
         ballast.append(bytearray(32 * 1024 * 1024))
-    return [PageResult(page_number=0, blocks=(TextBlock(page_number=0, text="done", char_start=0, char_end=4, char_basis="utf16"),), engine_id="hog")]
+    return [PageResult(page_number=0, blocks=(TextBlock(page_number=0, text="done", char_start=0, char_end=4, char_basis="page_text"),), engine_id="hog")]
 
 
 register(

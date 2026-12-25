@@ -561,15 +561,45 @@
           "char_basis": {
             "anyOf": [
               {
-                "const": "utf16",
+                "enum": [
+                  "source_text",
+                  "parsed_blocks",
+                  "page_text"
+                ],
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "字符偏移的计量基准",
+            "description": "偏移的**基底**——char_start/char_end 相对什么算。source_text=源文件；parsed_blocks=块文本拼接序列；page_text=单页内从零。",
             "title": "Char Basis"
+          },
+          "char_basis_length": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "基底凭据：基底的 UTF-16 码元长度。长度不等即偏移不可用。",
+            "title": "Char Basis Length"
+          },
+          "char_basis_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "基底凭据：基底 UTF-16 字节的 SHA-256（小写十六进制）。",
+            "title": "Char Basis Sha256"
           },
           "char_end": {
             "anyOf": [
@@ -594,6 +624,19 @@
               }
             ],
             "title": "Char Start"
+          },
+          "char_unit": {
+            "anyOf": [
+              {
+                "const": "utf16",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "字符偏移的计量单位。恒为 utf16（UTF-16 码元）。",
+            "title": "Char Unit"
           },
           "content_origin": {
             "default": "table",
@@ -666,15 +709,45 @@
           "char_basis": {
             "anyOf": [
               {
-                "const": "utf16",
+                "enum": [
+                  "source_text",
+                  "parsed_blocks",
+                  "page_text"
+                ],
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "字符偏移的计量基准",
+            "description": "偏移的**基底**——char_start/char_end 相对什么算。source_text=源文件；parsed_blocks=块文本拼接序列；page_text=单页内从零。",
             "title": "Char Basis"
+          },
+          "char_basis_length": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "基底凭据：基底的 UTF-16 码元长度。消费方比对——与自己的基底长度不等即偏移不可用（research/02 §5.1）。",
+            "title": "Char Basis Length"
+          },
+          "char_basis_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "基底凭据：基底 UTF-16 字节的 SHA-256（小写十六进制）。",
+            "title": "Char Basis Sha256"
           },
           "char_end": {
             "anyOf": [
@@ -699,6 +772,19 @@
               }
             ],
             "title": "Char Start"
+          },
+          "char_unit": {
+            "anyOf": [
+              {
+                "const": "utf16",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "字符偏移的计量单位。恒为 utf16（UTF-16 码元）。",
+            "title": "Char Unit"
           },
           "content_origin": {
             "default": "body",

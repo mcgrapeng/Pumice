@@ -183,6 +183,7 @@ def _diff_schema(
 
     _diff_enum(where, old, new, changes)
     _diff_required(where, old, new, changes)
+    _diff_variants(where, old, new, changes, seen)
 
     old_props = old.get("properties") or {}
     new_props = new.get("properties") or {}
@@ -199,11 +200,72 @@ def _diff_schema(
         _diff_schema(f"{where}[]", old["items"], new["items"], changes, seen)
 
 
+def _diff_variants(
+    where: str,
+    old: dict[str, Any],
+    new: dict[str, Any],
+    changes: list[Change],
+    seen: set[str],
+) -> None:
+    """比对 `anyOf` / `oneOf` 的分支。
+
+    **不下钻就会漏检 major 变更**：Pydantic 把 `Literal["a", "b"] | None` 序列化成
+    `anyOf: [{enum: [...]}, {type: "null"}]`，单值 `Literal["utf16"] | None` 则是
+    `anyOf: [{const: "utf16"}, {type: "null"}]`。两侧都有 `anyOf` 时如果只比外层
+    （都没有 `type` / `enum` / `properties`），枚举值被删光也报不出来。
+
+    分支按 `type` 配对（`null` 对 `null`、字符串对字符串），配不上的算删/增。
+    """
+    for keyword in ("anyOf", "oneOf"):
+        old_branches = old.get(keyword)
+        new_branches = new.get(keyword)
+        if not isinstance(old_branches, list) or not isinstance(new_branches, list):
+            continue
+        old_by_type = _branches_by_type(old_branches)
+        new_by_type = _branches_by_type(new_branches)
+        for key, old_branch in old_by_type.items():
+            new_branch = new_by_type.get(key)
+            if new_branch is None:
+                changes.append(
+                    Change("major", f"{where}.{keyword}", f"分支 {key} 被删除")
+                )
+                continue
+            _diff_schema(f"{where}.{keyword}[{key}]", old_branch, new_branch, changes, seen)
+        for key in new_by_type:
+            if key not in old_by_type:
+                changes.append(Change("minor", f"{where}.{keyword}", f"新增分支 {key}"))
+
+
+def _branches_by_type(branches: list[Any]) -> dict[str, dict[str, Any]]:
+    """按 `type` 给分支分组；同 type 多个时只留第一个（保守：宁可少报不误报）。"""
+    grouped: dict[str, dict[str, Any]] = {}
+    for index, branch in enumerate(branches):
+        if not isinstance(branch, dict):
+            continue
+        key = str(branch.get("type") or f"#{index}")
+        grouped.setdefault(key, branch)
+    return grouped
+
+
+def _enum_values(schema: dict[str, Any]) -> list[Any] | None:
+    """取枚举值列表；`const` 视为单值枚举。
+
+    OpenAPI 3.1 / JSON Schema 2020-12 用 `const` 表达单值，Pydantic 对
+    `Literal["utf16"]` 就走这条路——不认它就会把「单值被删」当成无变更。
+    """
+    enum = schema.get("enum")
+    if isinstance(enum, list):
+        return enum
+    if "const" in schema:
+        return [schema["const"]]
+    return None
+
+
 def _diff_enum(
     where: str, old: dict[str, Any], new: dict[str, Any], changes: list[Change]
 ) -> None:
-    old_enum = old.get("enum")
-    new_enum = new.get("enum")
+    old_enum = _enum_values(old)
+    new_enum = _enum_values(new)
     if old_enum is None or new_enum is None:
         if old_enum is None and new_enum is not None:
             changes.append(Change("major", where, "自由值被收紧成枚举"))

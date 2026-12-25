@@ -68,7 +68,14 @@ def test_kernel_roundtrip(tmp_path):
     assert result.schema_version == SCHEMA_VERSION
     assert [block.text for block in result.content] == ["第一行", "第二行"]
     assert all(block.page_number == 0 for block in result.content)
-    assert all(block.char_basis == "utf16" for block in result.content)
+    # char_basis 是**基底标识**（schema 2.0.0），不是计量单位——plain-text 的偏移
+    # 相对源文件全文，凭据按全文算，`source[start:end]` 能取回块文本。
+    assert all(block.char_basis == "source_text" for block in result.content)
+    assert all(block.char_unit == "utf16" for block in result.content)
+    source_text = "第一行\n第二行\n"
+    for block in result.content:
+        assert source_text[block.char_start : block.char_end] == block.text
+        assert block.char_basis_length == len(source_text.encode("utf-16-le")) // 2
     assert ("plain-text", "ok") in {(e["plugin"], e["outcome"]) for e in events}
 
 

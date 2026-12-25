@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from pumice.errors import ParseError
 from pumice.plugins.base import EngineContext, PageResult
+from pumice.plugins.common import basis_fields
 from pumice.plugins.registry import PluginSpec, register
 from pumice.schema import TextBlock
 
@@ -80,6 +81,8 @@ def _utf16_len(text: str) -> int:
 def parse_txt(data: bytes, ctx: EngineContext) -> list[PageResult]:
     text = _decode(data)
 
+    # 偏移相对**源文件全文**（`text[start:end]` 能取回块文本），所以凭据按全文算。
+    span_fields = basis_fields(text, "source_text")
     blocks: list[TextBlock] = []
     utf16_offset = 0
     for raw in text.splitlines(keepends=True):
@@ -93,7 +96,7 @@ def parse_txt(data: bytes, ctx: EngineContext) -> list[PageResult]:
                     text=stripped,
                     char_start=utf16_start,
                     char_end=utf16_start + _utf16_len(stripped),
-                    char_basis="utf16",
+                    **span_fields,
                 )
             )
         utf16_offset += _utf16_len(raw)

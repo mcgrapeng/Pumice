@@ -31,7 +31,11 @@ from typing import Any
 
 from pumice.errors import ParseError
 from pumice.plugins.base import EngineContext, PageResult
-from pumice.plugins.common import parse_xml_bytes
+from pumice.plugins.common import (
+    PARSED_BLOCKS_FIELDS,
+    attach_basis,
+    parse_xml_bytes,
+)
 from pumice.plugins.registry import PluginSpec, register
 from pumice.schema import TextBlock
 
@@ -80,8 +84,10 @@ def parse_xml(data: bytes, ctx: EngineContext) -> list[PageResult]:
     """
     root = parse_xml_bytes(data)
     blocks: list[TextBlock] = []
+    texts: list[str] = []
     offset = 0
     for text in _blocks(root):
+        texts.append(text)
         blocks.append(
             TextBlock(
                 page_number=0,
@@ -89,13 +95,15 @@ def parse_xml(data: bytes, ctx: EngineContext) -> list[PageResult]:
                 text=text,
                 char_start=offset,
                 char_end=offset + _utf16_len(text),
-                char_basis="utf16",
+                **PARSED_BLOCKS_FIELDS,
             )
         )
         offset += _utf16_len(text) + 1
     if not blocks:
         raise ParseError("empty", "XML 解析成功但没有任何文本内容")
-    return [PageResult(page_number=0, blocks=tuple(blocks), engine_id="xml")]
+    return [
+        PageResult(page_number=0, blocks=attach_basis(blocks, texts), engine_id="xml")
+    ]
 
 
 register(

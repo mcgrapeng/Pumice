@@ -8,6 +8,7 @@ from html.parser import HTMLParser
 
 from pumice.errors import ParseError
 from pumice.plugins.base import EngineContext, PageResult
+from pumice.plugins.common import PARSED_BLOCKS_FIELDS, attach_basis
 from pumice.plugins.registry import PluginSpec, register
 from pumice.schema import TextBlock
 
@@ -82,21 +83,29 @@ def parse_mhtml(data: bytes, ctx: EngineContext) -> list[PageResult]:
     text = extractor.text()
 
     blocks: list[TextBlock] = []
+    texts: list[str] = []
     offset = 0
     for line in text.splitlines():
         stripped = line.strip()
-        if stripped:
-            blocks.append(
-                TextBlock(
-                    page_number=0,
-                    text=stripped,
-                    char_start=offset,
-                    char_end=offset + _utf16_len(stripped),
-                    char_basis="utf16",
-                )
+        if not stripped:
+            continue
+        texts.append(stripped)
+        blocks.append(
+            TextBlock(
+                page_number=0,
+                text=stripped,
+                char_start=offset,
+                char_end=offset + _utf16_len(stripped),
+                **PARSED_BLOCKS_FIELDS,
             )
-        offset += _utf16_len(line) + 1
-    return [PageResult(page_number=0, blocks=tuple(blocks), engine_id="mhtml")]
+        )
+        # 只按**产出的块**推进——`parsed_blocks` 基底是块文本按 `\n` 连接，
+        # 与 `offset += len + 1` 逐字节对齐（空行与前导空白不进基底）。
+        # 此前按「每行都推进」累加，偏移指向的是行首空白，凭据把它暴露出来。
+        offset += _utf16_len(stripped) + 1
+    return [
+        PageResult(page_number=0, blocks=attach_basis(blocks, texts), engine_id="mhtml")
+    ]
 
 
 register(

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from pumice.errors import ParseError
 from pumice.plugins.base import EngineContext, PageResult
+from pumice.plugins.common import basis_fields
 from pumice.plugins.registry import PluginSpec, find_binary, register
 from pumice.process import CommandTimeout, run
 from pumice.schema import TextBlock
@@ -91,15 +92,17 @@ def _ocr_pdf(data: bytes, ctx: EngineContext, binary: str) -> list[PageResult]:
 
 def _page_result(index: int, text: str) -> PageResult:
     blocks: tuple[TextBlock, ...] = ()
-    if text.strip():
+    stripped = text.strip()
+    if stripped:
         blocks = (
             TextBlock(
                 page_number=index,
                 page_label=str(index + 1),
-                text=text.strip(),
+                text=stripped,
                 char_start=0,
-                char_end=_utf16_len(text.strip()),
-                char_basis="utf16",
+                char_end=_utf16_len(stripped),
+                # 基底是**本页识别文本**：偏移每页从 0 重新开始。
+                **basis_fields(stripped, "page_text"),
             ),
         )
     return PageResult(page_number=index, blocks=blocks, engine_id="tesseract")

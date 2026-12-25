@@ -15,7 +15,9 @@ from pumice.errors import ParseError
 from pumice.headings import MAX_HEADING_LEVEL
 from pumice.plugins.base import EngineContext, PageResult
 from pumice.plugins.common import (
+    PARSED_BLOCKS_FIELDS,
     apply_render_locations,
+    attach_basis,
     image_id,
     open_zip_safely,
     precheck_xml_parts,
@@ -336,6 +338,8 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
     # truncate_reasons 进 Diagnostics.truncated（research/16 §2.1 的缺口）。
     truncate_reasons: list[str] = []
     offset = 0
+    # 推进 offset 的文本序列——`attach_basis` 按它算 parsed_blocks 基底。
+    span_texts: list[str] = []
 
     def add_text(
         text: str,
@@ -355,13 +359,14 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
                 text=text,
                 char_start=offset,
                 char_end=offset + utf16_len(text),
-                char_basis="utf16",
+                **PARSED_BLOCKS_FIELDS,
                 content_origin=content_origin,  # type: ignore[arg-type]
                 heading_level=heading_level,
             )
         )
         entry = {"index": len(blocks) - 1, "kind": "paragraph", **extra}
         meta.append(entry)
+        span_texts.append(text)
         offset += utf16_len(text) + 1
 
     style_index: dict[str, str] = {}
@@ -463,7 +468,7 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
     return [
         PageResult(
             page_number=0,
-            blocks=tuple(blocks),
+            blocks=attach_basis(blocks, span_texts),
             engine_id="office-docx",
             warnings=tuple(dict.fromkeys(warnings)),
             extra=extra,

@@ -83,7 +83,7 @@ def test_metrics_count_table_cells_as_text(monkeypatch):
     result = ParsedFile(
         schema_version=SCHEMA_VERSION,
         content=[
-            TextBlock(page_number=0, text="段落", char_start=0, char_end=2, char_basis="utf16"),
+            TextBlock(page_number=0, text="段落", char_start=0, char_end=2, char_basis="page_text"),
             TableBlock(page_number=0, html="<table><tr><td>单元格文字</td></tr></table>"),
         ],
     )

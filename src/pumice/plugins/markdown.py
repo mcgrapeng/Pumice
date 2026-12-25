@@ -33,6 +33,7 @@ from typing import Any
 
 from pumice.errors import ParseError
 from pumice.plugins.base import EngineContext, PageResult
+from pumice.plugins.common import basis_fields
 from pumice.plugins.registry import PluginSpec, register
 from pumice.schema import ContentOrigin, TableBlock, TextBlock
 
@@ -141,8 +142,16 @@ def parse_markdown(data: bytes, ctx: EngineContext) -> list[PageResult]:
             "plugin_error", "缺少 markdown-it-py，无法解析 Markdown"
         ) from exc
 
+    # 偏移基底是**含 front matter 的原始全文**（M23）：`char_span` 给的是行范围，
+    # `source[start:end]` 能取回该块的源片段。凭据按原始全文算，消费方拿源文件
+    # 比对才对得上——按剥掉 front matter 的 body 算会对不上。
+    source = text
+    span_fields = basis_fields(source, "source_text")
+
     # front matter 在 parse 之前剥掉——见 `_split_front_matter` 的说明。
-    body, front_matter, _skipped = _split_front_matter(text)
+    body, front_matter, skipped = _split_front_matter(text)
+    # 偏移要补偿被剥掉的行数，否则 front matter 之后的块全部前移。
+    prefix = "".join(source.splitlines(keepends=True)[:skipped]) if skipped else ""
     text = body
 
     # commonmark + table：CommonMark 是事实标准方言，table 是 GFM 扩展。
@@ -154,7 +163,7 @@ def parse_markdown(data: bytes, ctx: EngineContext) -> list[PageResult]:
 
     # 字符偏移用 markdown-it 的 map：token.map 给出 [start, end] 行号，
     # 转成字符偏移需要逐行累加。
-    line_starts = [0]
+    line_starts = [_utf16_len(prefix)]
     for line in text.splitlines(keepends=True):
         line_starts.append(line_starts[-1] + _utf16_len(line))
 
@@ -186,7 +195,7 @@ def parse_markdown(data: bytes, ctx: EngineContext) -> list[PageResult]:
                         text=content,
                         char_start=start,
                         char_end=end,
-                        char_basis="utf16",
+                        **span_fields,
                         heading_level=int(token.tag[1:]),
                         content_origin="title",
                     )
@@ -210,7 +219,7 @@ def parse_markdown(data: bytes, ctx: EngineContext) -> list[PageResult]:
                         text=content,
                         char_start=start,
                         char_end=end,
-                        char_basis="utf16",
+                        **span_fields,
                         content_origin=origin,
                     )
                 )
@@ -228,7 +237,7 @@ def parse_markdown(data: bytes, ctx: EngineContext) -> list[PageResult]:
                         text=content,
                         char_start=start,
                         char_end=end,
-                        char_basis="utf16",
+                        **span_fields,
                         content_origin="code",
                     )
                 )
@@ -247,7 +256,7 @@ def parse_markdown(data: bytes, ctx: EngineContext) -> list[PageResult]:
                         text=content,
                         char_start=start,
                         char_end=end,
-                        char_basis="utf16",
+                        **span_fields,
                         content_origin="code",
                     )
                 )
@@ -264,7 +273,7 @@ def parse_markdown(data: bytes, ctx: EngineContext) -> list[PageResult]:
                         html=_table_html(rows, has_header),
                         char_start=start,
                         char_end=end,
-                        char_basis="utf16",
+                        **span_fields,
                         content_origin="table",
                     )
                 )

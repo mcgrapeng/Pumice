@@ -20,12 +20,13 @@ from pumice.headings import (
     is_heading_candidate,
 )
 from pumice.plugins.base import EngineContext, PageResult
-from pumice.plugins.common import clamp_bbox
+from pumice.plugins.common import PARSED_BLOCKS_FIELDS, attach_basis, clamp_bbox
 from pumice.plugins.pdf_blocks import (
     parse_markdown_blocks,
     squash,
 )
 from pumice.plugins.pdf_images import page_images
+from pumice.plugins.pdf_labels import document_info, label_for, page_labels
 from pumice.plugins.pdf_open import open_pdf
 from pumice.plugins.registry import PluginSpec, register
 from pumice.plugins.signals import DocumentSignals, PageSignal
@@ -338,10 +339,13 @@ def _merged_style(styles: list[tuple[float, bool, bool]]) -> tuple[float, bool, 
     return (size, bold, italic)
 
 
-def _line_blocks_from_items(items: list[Any], page_number: int) -> tuple[TextBlock, ...]:
+def _line_blocks_from_items(
+    items: list[Any], page_number: int, page_label: str | None = None
+) -> tuple[TextBlock, ...]:
     """升档页的最佳努力文本：按基线归并定位文本。"""
     if not items:
         return ()
+    label = page_label or str(page_number + 1)
     ordered = sorted(items, key=lambda it: (-float(it.y), float(it.x)))
     lines: list[list[Any]] = []
     for item in ordered:
@@ -354,28 +358,32 @@ def _line_blocks_from_items(items: list[Any], page_number: int) -> tuple[TextBlo
         else:
             lines.append([item])
     blocks: list[TextBlock] = []
+    span_texts: list[str] = []
     offset = 0
     for line in lines:
         line.sort(key=lambda it: float(it.x))
         text = " ".join(str(it.text).strip() for it in line if str(it.text).strip())
         if not text:
             continue
+        span_texts.append(text)
         blocks.append(
             TextBlock(
                 page_number=page_number,
-                page_label=str(page_number + 1),
+                page_label=label,
                 text=text,
                 char_start=offset,
                 char_end=offset + _utf16_len(text),
-                char_basis="utf16",
+                **PARSED_BLOCKS_FIELDS,
             )
         )
         offset += _utf16_len(text) + 1
-    return tuple(blocks)
+    return attach_basis(blocks, span_texts)
 
 
-def _markdown_fallback(markdown: str, page_number: int) -> tuple[TextBlock, ...]:
-    blocks = parse_markdown_blocks(markdown, page_number)
+def _markdown_fallback(
+    markdown: str, page_number: int, page_label: str | None = None
+) -> tuple[TextBlock, ...]:
+    blocks = parse_markdown_blocks(markdown, page_number, page_label)
     return tuple(block for block in blocks if isinstance(block, TextBlock))
 
 
@@ -457,6 +465,10 @@ def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
     for item in positioned:
         items_by_page.setdefault(int(item.page) - 1, []).append(item)
     dims_by_page = _page_dimensions(data, target_pages)
+    # M2：文档自带的页标签（/PageLabels）。读不到就回落 `str(page + 1)`——既有口径。
+    labels = page_labels(data)
+    # M3：/Info 与 XMP 两套元数据，落 extra（不进核心 schema）。
+    pdf_info = document_info(data)
     # 图片：每页的嵌入图（图表/插图）产 ImageBlock（research/16 记的缺口）。
     # 只带 image_id 哈希与 bbox，不出口字节（NFR-SEC-8）。
     images_by_page = page_images(data, set(target_pages) if targets is not None else None)
@@ -477,9 +489,10 @@ def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
             warnings.append(f"pdf_ocr_reason:{reason}")
         needs_ocr = bool(getattr(page, "needs_ocr", False))
         if needs_ocr or not markdown.strip():
-            fallback = _line_blocks_from_items(items, number)
+            label = label_for(labels, number)
+            fallback = _line_blocks_from_items(items, number, label)
             if not fallback:
-                fallback = _markdown_fallback(markdown, number)
+                fallback = _markdown_fallback(markdown, number, label)
             results.append(
                 PageResult(
                     page_number=number,
@@ -492,7 +505,9 @@ def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
             )
             continue
 
-        blocks: list[ContentBlock] = list(parse_markdown_blocks(markdown, number))
+        blocks: list[ContentBlock] = list(
+            parse_markdown_blocks(markdown, number, label_for(labels, number))
+        )
         skipped, block_styles = _assign_bboxes(blocks, items, dims_by_page.get(number))
         if skipped:
             warnings.append(f"bbox_skipped_rotated:{number}")
@@ -518,6 +533,11 @@ def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
         "permission_encrypted": permission_rewritten,
     }
     extra: dict[str, Any] = {_PAGE_EXTRA_KEY: meta}
+    if pdf_info:
+        # M3：`/Info` 与 XMP 两套元数据**不合并**（同名字段可以不一致，以哪套
+        # 为准是消费方的产品决定）。落 extra 不进核心 schema——文档属性是开放
+        # 集合，塞进 ParsedFile 会让契约跟着每个 PDF 工具的字段表漂。
+        extra["engine__pdf_info"] = pdf_info
     if ocr_reasons:
         extra[_OCR_REASONS_KEY] = ocr_reasons
     if results:

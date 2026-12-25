@@ -12,6 +12,7 @@ from html.parser import HTMLParser
 
 from pumice.errors import ParseError
 from pumice.plugins.base import EngineContext, PageResult
+from pumice.plugins.common import PARSED_BLOCKS_FIELDS, attach_basis
 from pumice.plugins.registry import PluginSpec, register
 from pumice.schema import TextBlock
 
@@ -93,21 +94,25 @@ def parse_html(data: bytes, ctx: EngineContext) -> list[PageResult]:
         raise ParseError("corrupt", "HTML 结构无法解析") from exc
 
     blocks: list[TextBlock] = []
+    texts: list[str] = []
     offset = 0
     for block_text, origin, level in parser.blocks:
+        texts.append(block_text)
         blocks.append(
             TextBlock(
                 page_number=0,
                 text=block_text,
                 char_start=offset,
                 char_end=offset + _utf16_len(block_text),
-                char_basis="utf16",
+                **PARSED_BLOCKS_FIELDS,
                 content_origin=origin,  # type: ignore[arg-type]
                 heading_level=level,
             )
         )
         offset += _utf16_len(block_text) + 1
-    return [PageResult(page_number=0, blocks=tuple(blocks), engine_id="html")]
+    return [
+        PageResult(page_number=0, blocks=attach_basis(blocks, texts), engine_id="html")
+    ]
 
 
 register(

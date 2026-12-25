@@ -84,7 +84,7 @@ def parse(data, ctx):
                 handle.write("escaped")
         except OSError:
             pass
-    return [PageResult(page_number=0, blocks=(TextBlock(page_number=0, text="done", char_start=0, char_end=4, char_basis="utf16"),), engine_id="writer")]
+    return [PageResult(page_number=0, blocks=(TextBlock(page_number=0, text="done", char_start=0, char_end=4, char_basis="page_text"),), engine_id="writer")]
 
 
 register(

@@ -10,6 +10,7 @@ import io
 import zipfile
 
 import pytest
+from pypdf.generic import NameObject, NumberObject
 
 from pumice.admission import load_whitelist
 from pumice.plugins.base import FormatSpec
@@ -602,3 +603,276 @@ def test_source_quality_reflects_degradation_path():
             else:
                 registry.PLUGINS[name] = spec
         FORMAT_BY_ID["txt"] = saved_spec
+
+
+# ── M2：PDF 页标签 /PageLabels ───────────────────────────────────────
+
+
+def _pdf_with_labels(nums: object, pages: int = 3) -> bytes:
+    """造带 `/PageLabels` 数字树的 PDF（reportlab 出正文，pypdf 挂标签）。"""
+    from io import BytesIO
+
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import ArrayObject, DictionaryObject
+    from reportlab.pdfgen import canvas
+
+    buf = BytesIO()
+    sheet = canvas.Canvas(buf)
+    for index in range(pages):
+        sheet.drawString(72, 720, f"Page {index}")
+        sheet.showPage()
+    sheet.save()
+
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(buf.getvalue())))
+    if nums is not None:
+        tree = ArrayObject()
+        for page_index, entry in nums:
+            tree.append(NumberObject(page_index))
+            tree.append(
+                DictionaryObject({NameObject(k): v for k, v in entry.items()})
+            )
+        writer._root_object[NameObject("/PageLabels")] = DictionaryObject(
+            {NameObject("/Nums"): tree}
+        )
+    out = BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def test_page_label_respects_document_page_labels():
+    """前言用罗马数字、附录用 `1-1` 的文档，`page_label` 要跟文档走。
+
+    此前恒为 `str(page_number + 1)`，消费方按标签引用页码全部对不上。
+    """
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.pdf import parse_pdf_text
+
+    data = _pdf_with_labels(
+        [
+            (0, {"/S": NameObject("/r")}),
+            (2, {"/S": NameObject("/D"), "/St": NumberObject(1)}),
+        ],
+        pages=4,
+    )
+    pages = parse_pdf_text(data, EngineContext(pages=None, format="pdf"))
+    labels = [page.blocks[0].page_label for page in pages if page.blocks]
+    assert labels == ["i", "ii", "1", "2"]
+
+
+def test_page_label_falls_back_when_absent_or_malformed():
+    """无 `/PageLabels` 或畸形 `/Nums` → 回落 `str(page + 1)`，不抛异常。"""
+    from io import BytesIO
+
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import ArrayObject, DictionaryObject
+
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.pdf import parse_pdf_text
+
+    ctx = EngineContext(pages=None, format="pdf")
+    plain = parse_pdf_text(_pdf_with_labels(None, pages=3), ctx)
+    assert [p.blocks[0].page_label for p in plain if p.blocks] == ["1", "2", "3"]
+
+    # 畸形：/Nums 的值不是字典
+    reader = PdfReader(BytesIO(_pdf_with_labels([], pages=2)))
+    writer = PdfWriter(clone_from=reader)
+    writer._root_object[NameObject("/PageLabels")] = DictionaryObject(
+        {NameObject("/Nums"): ArrayObject([NumberObject(0), NumberObject(5)])}
+    )
+    out = BytesIO()
+    writer.write(out)
+    pages = parse_pdf_text(out.getvalue(), ctx)
+    assert [p.blocks[0].page_label for p in pages if p.blocks] == ["1", "2"]
+
+
+def test_page_label_aligns_to_document_position_for_page_subset():
+    """只请求后段页时，标签要按**全文档位置**取，不是按子集下标。
+
+    `reader.page_labels` 给的是全文档列表；按子集重新从 0 数会把「附录第 1 页」
+    标成「附录第 3 页」。
+    """
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.pdf import parse_pdf_text
+
+    data = _pdf_with_labels(
+        [
+            (0, {"/S": NameObject("/r")}),
+            (2, {"/S": NameObject("/D"), "/St": NumberObject(1)}),
+        ],
+        pages=4,
+    )
+    pages = parse_pdf_text(data, EngineContext(pages=(2, 3), format="pdf"))
+    assert [p.page_number for p in pages] == [2, 3]
+    assert [p.blocks[0].page_label for p in pages] == ["1", "2"]
+
+
+# ── M3：/Info 与 XMP ────────────────────────────────────────────────
+
+
+def test_pdf_info_and_xmp_land_in_extra_without_merging():
+    """两套元数据都读但**不合并**——同名字段可以不一致，以哪套为准是产品决定。"""
+    from io import BytesIO
+
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import StreamObject
+    from reportlab.pdfgen import canvas
+
+    from pumice.plugins.pdf_labels import document_info
+
+    buf = BytesIO()
+    sheet = canvas.Canvas(buf)
+    sheet.drawString(72, 720, "body")
+    sheet.showPage()
+    sheet.save()
+
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(buf.getvalue())))
+    writer.add_metadata({"/Title": "Info标题", "/Author": "张", "/Producer": "pypdf"})
+    xmp = (
+        '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF '
+        'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description rdf:about="" '
+        'xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        '<dc:title><rdf:Alt><rdf:li xml:lang="x-default">XMP标题</rdf:li>'
+        "</rdf:Alt></dc:title>"
+        "</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
+    )
+    stream = StreamObject()
+    stream.set_data(xmp.encode("utf-8"))
+    stream[NameObject("/Type")] = NameObject("/Metadata")
+    stream[NameObject("/Subtype")] = NameObject("/XML")
+    writer._root_object[NameObject("/Metadata")] = writer._add_object(stream)
+    out = BytesIO()
+    writer.write(out)
+
+    info = document_info(out.getvalue())
+    assert info["info"]["Title"] == "Info标题"
+    assert info["info"]["Author"] == "张"
+    # XMP 的 dc_title 是 `{语言: 文本}` 字典——规整成字符串
+    assert info["xmp"]["dc_title"] == "XMP标题"
+    assert info["info"]["Title"] != info["xmp"]["dc_title"], "两套不该被合并"
+
+
+def test_pdf_info_absent_or_garbage_never_raises():
+    """元数据是增量能力：读不到就整段省略，不阻断正文。"""
+    from pumice.plugins.pdf_labels import document_info
+
+    assert document_info(b"not a pdf") == {}
+
+
+# ── M23：char_basis 是基底标识，凭据可校验 ──────────────────────────
+
+
+def test_char_basis_is_basis_identifier_not_unit():
+    """`char_basis` 说「偏移相对什么」，单位另有 `char_unit`（schema 2.0.0）。
+
+    此前填的是单位 `utf16`，而各插件的基底根本不同（源文件 / 块拼接 / 页内），
+    消费方拿到 `char_start=100` 无从判断它指哪里。
+    """
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.txt import parse_txt
+
+    pages = parse_txt(b"  alpha  \nbeta\n", EngineContext(pages=None, format="txt"))
+    block = pages[0].blocks[0]
+    assert block.char_basis == "source_text"
+    assert block.char_unit == "utf16"
+
+
+def test_basis_credential_lets_consumer_retrieve_block_text():
+    """凭据的价值：`basis[start:end]` 能取回块文本，长度/sha 对得上。"""
+    import hashlib
+
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.common import parsed_blocks_basis
+    from pumice.plugins.html import parse_html
+
+    pages = parse_html(
+        b"<h1>T</h1><p>one</p><p>two</p>", EngineContext(pages=None, format="html")
+    )
+    blocks = [b for b in pages[0].blocks if b.char_start is not None]
+    basis = parsed_blocks_basis([b.text for b in blocks])
+    for block in blocks:
+        assert basis[block.char_start : block.char_end] == block.text
+        assert block.char_basis == "parsed_blocks"
+        assert block.char_basis_length == len(basis.encode("utf-16-le")) // 2
+        assert block.char_basis_sha256 == hashlib.sha256(
+            basis.encode("utf-16-le")
+        ).hexdigest()
+
+
+def test_page_text_basis_is_per_page():
+    """每页从 0 重新开始的插件，基底是**本页文本**（不是全文、不是拼接）。"""
+    from pumice.plugins.ocr import _page_result
+
+    page = _page_result(0, "  识别文本  ")
+    block = page.blocks[0]
+    assert block.char_basis == "page_text"
+    assert block.char_start == 0
+    assert block.char_basis_length == len(block.text.encode("utf-16-le")) // 2
+
+
+def test_offset_without_basis_is_rejected():
+    """没有基底的偏移是**不可用**的——构造时就要拒。
+
+    此前 `char_basis` 填单位时这个约束没有意义（单位恒为 utf16），现在它是真约束。
+    """
+    from pydantic import ValidationError
+
+    from pumice.schema import TextBlock
+
+    with pytest.raises(ValidationError, match="char_basis"):
+        TextBlock(page_number=0, text="x", char_start=0, char_end=1)
+    with pytest.raises(ValidationError):
+        TextBlock(
+            page_number=0, text="x", char_start=0, char_end=1, char_basis="utf16"
+        )
+
+
+def test_blocks_without_offsets_get_no_credentials():
+    """表格/图片块不带偏移时**不补凭据**——凭空补会让「凭据存在但偏移不可用」反过来。"""
+    from io import BytesIO
+
+    from docx import Document
+
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.office_docx import parse_docx
+
+    doc = Document()
+    doc.add_paragraph("正文")
+    doc.add_table(rows=1, cols=1).cell(0, 0).text = "格"
+    buf = BytesIO()
+    doc.save(buf)
+
+    pages = parse_docx(buf.getvalue(), EngineContext(pages=None, format="docx"))
+    tables = [b for b in pages[0].blocks if b.type == "table"]
+    assert tables, "要有表格块"
+    assert tables[0].char_start is None
+    assert tables[0].char_basis_length is None
+
+
+def test_contract_gate_detects_deleted_enum_value():
+    """契约门禁要能看见 `anyOf` 里的枚举值删除（major）。
+
+    Pydantic 把 `Literal["utf16"] | None` 序列化成 `anyOf: [{const: ...}, {type: null}]`；
+    此前 `_diff_schema` 不下钻 `anyOf`、`_diff_enum` 不认 `const`，major 变更会被
+    静默放过。
+    """
+    from pumice.contract import Change, _diff_schema
+
+    changes: list[Change] = []
+    _diff_schema(
+        "T.char_basis",
+        {"anyOf": [{"const": "utf16", "type": "string"}, {"type": "null"}]},
+        {
+            "anyOf": [
+                {"enum": ["source_text", "page_text"], "type": "string"},
+                {"type": "null"},
+            ]
+        },
+        changes,
+        set(),
+    )
+    majors = [c for c in changes if c.level == "major"]
+    assert any("utf16" in c.what for c in majors), (
+        f"删除枚举值必须报 major，实际：{[(c.level, c.what) for c in changes]}"
+    )

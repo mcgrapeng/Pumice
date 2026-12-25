@@ -30,6 +30,7 @@ from typing import Any
 
 from pumice.errors import ParseError
 from pumice.plugins.base import EngineContext, PageResult
+from pumice.plugins.common import basis_fields
 from pumice.plugins.registry import PluginSpec, register
 from pumice.schema import TextBlock
 
@@ -199,7 +200,8 @@ def _page_result(index: int, text: str) -> PageResult:
                 text=stripped,
                 char_start=0,
                 char_end=_utf16_len(stripped),
-                char_basis="utf16",
+                # 基底是**本页识别文本**：偏移每页从 0 重新开始。
+                **basis_fields(stripped, "page_text"),
             ),
         )
     return PageResult(page_number=index, blocks=blocks, engine_id="rapidocr")

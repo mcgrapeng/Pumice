@@ -34,7 +34,12 @@ from typing import Any
 
 from pumice.errors import ParseError
 from pumice.plugins.base import EngineContext, PageResult
-from pumice.plugins.common import clamp_bbox, utf16_len
+from pumice.plugins.common import (
+    PARSED_BLOCKS_FIELDS,
+    attach_basis,
+    clamp_bbox,
+    utf16_len,
+)
 from pumice.schema import BBox, TableBlock, TextBlock
 
 logger = logging.getLogger("pumice.mineru.v4")
@@ -501,6 +506,8 @@ def _page_blocks(
     """
     blocks: list[TextBlock | TableBlock] = []
     offset = 0
+    # 推进 offset 的文本序列——每页独立基底（offset 在本函数内重置）。
+    span_texts: list[str] = []
     seen_tables: set[str] = set()
     for block in page.get("blocks") or ():
         if not isinstance(block, dict):
@@ -538,7 +545,7 @@ def _page_blocks(
                 text=text,
                 char_start=offset,
                 char_end=offset + utf16_len(text),
-                char_basis="utf16",
+                **PARSED_BLOCKS_FIELDS,
                 bbox=bbox,
                 heading_level=heading,
                 # `heading_level` 必须配 `content_origin='title'`
@@ -546,8 +553,9 @@ def _page_blocks(
                 content_origin="title" if heading is not None else _origin_of(kind),
             )
         )
+        span_texts.append(text)
         offset += utf16_len(text) + 1
-    return tuple(blocks)
+    return attach_basis(blocks, span_texts)
 
 
 def _origin_of(kind: str) -> str:

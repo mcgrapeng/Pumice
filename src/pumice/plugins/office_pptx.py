@@ -15,6 +15,8 @@ from typing import Any
 from pumice.errors import ParseError
 from pumice.plugins.base import EngineContext, PageResult
 from pumice.plugins.common import (
+    PARSED_BLOCKS_FIELDS,
+    attach_basis,
     clamp_bbox,
     open_zip_safely,
     parse_xml_bytes,
@@ -316,6 +318,8 @@ def parse_pptx(data: bytes, ctx: EngineContext) -> list[PageResult]:
         blocks: list[ContentBlock] = []
         meta: list[dict[str, Any]] = []
         offset = 0
+        # 推进 offset 的文本序列——每页独立基底（offset 在 slide 循环内重置）。
+        span_texts: list[str] = []
         # 标题占位符：它的文本要标 content_origin="title"（Core Schema 核心字段）
         title_element_id: int | None = None
         try:
@@ -342,13 +346,14 @@ def parse_pptx(data: bytes, ctx: EngineContext) -> list[PageResult]:
                     text=text.strip(),
                     char_start=offset,
                     char_end=offset + utf16_len(text.strip()),
-                    char_basis="utf16",
+                    **PARSED_BLOCKS_FIELDS,
                     bbox=bbox,
                     content_origin=content_origin,  # type: ignore[arg-type]
                     heading_level=heading_level,
                 )
             )
             meta.append({"index": len(blocks) - 1, **info})
+            span_texts.append(text.strip())
             offset += utf16_len(text.strip()) + 1
 
         flat = _flatten_shapes(slide.shapes)
@@ -508,7 +513,7 @@ def parse_pptx(data: bytes, ctx: EngineContext) -> list[PageResult]:
         results.append(
             PageResult(
                 page_number=index,
-                blocks=page_blocks,
+                blocks=attach_basis(page_blocks, span_texts),
                 engine_id="office-pptx",
                 warnings=tuple(warnings),
                 extra=extra,
