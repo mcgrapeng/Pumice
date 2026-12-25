@@ -245,3 +245,8 @@ frontend/node_modules/.tmp/
 # 前端构建产物必须入库（ADR-014）：镜像构建期断网（--network=none），
 # 只 COPY 不编译——产物不入库，镜像里就没有界面。
 !src/pumice/ui/dist/
+
+# Pumice 本机数据目录。`pumice.service.app` 在模块导入时 `create_app()` 就建
+# SQLite + 会话密钥，不设 PUMICE_DATA_DIR 就落到 cwd 的 `.pumice-*`——跑测试或
+# 起 dev server 都会留下。跑测试请用 PUMICE_DATA_DIR=$(mktemp -d)。
+.pumice-*/
