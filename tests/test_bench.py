@@ -324,3 +324,150 @@ def test_cross_page_table_sample_really_has_a_table():
     assert gold["expect_tables"] == 1, "跨页表样本的表格期望退化成了 0"
     assert gold["min_pages"] == 2
     assert gold["table_contains"]
+
+
+# --- 预路由决策汇总（ADR-017 P4） ---------------------------------------
+
+
+def test_evaluate_sample_records_decision_and_engine_pages(monkeypatch):
+    """路由结果里的 `engine__decision` 与 `engine__pages` 要落到样本指标。"""
+    sample = Sample(name="unit", format_id="pdf", data=b"", gold={})
+    result = ParsedFile(
+        schema_version=SCHEMA_VERSION,
+        content=[],
+        extra={
+            "engine__decision": {
+                "policy": "test.1",
+                "source": "pdf-inspector:classify",
+                "pages": [
+                    {
+                        "page": 0,
+                        "labels": ["text"],
+                        "candidates": ["pdf-inspector", "pdf-text"],
+                        "reason": "policy:test.1:signal:text",
+                    }
+                ],
+            },
+            "engine__pages": {"0": "pdf-inspector"},
+        },
+    )
+
+    class _Outcome:
+        pass
+
+    outcome = _Outcome()
+    outcome.result = result
+    monkeypatch.setattr(runner, "route", lambda *a, **k: outcome)
+    metrics = evaluate_sample(sample)
+
+    assert metrics.decision["policy"] == "test.1"
+    assert metrics.decision["pages"][0]["candidates"] == ["pdf-inspector", "pdf-text"]
+    assert metrics.engine_pages == {"0": "pdf-inspector"}
+
+
+def test_evaluate_sample_does_not_invent_decision_when_absent(monkeypatch):
+    """无计划（或 plugin_hint 旁路）的路由结果不伪造决策记录。"""
+    sample = Sample(name="unit", format_id="pdf", data=b"", gold={})
+    result = ParsedFile(
+        schema_version=SCHEMA_VERSION,
+        content=[],
+        extra={"engine__pages": {"0": "mineru"}},
+    )
+
+    class _Outcome:
+        pass
+
+    outcome = _Outcome()
+    outcome.result = result
+    monkeypatch.setattr(runner, "route", lambda *a, **k: outcome)
+    metrics = evaluate_sample(sample)
+
+    assert metrics.decision == {}
+    assert metrics.engine_pages == {"0": "mineru"}
+
+
+def test_decision_summary_groups_label_by_engine_and_counts_misses():
+    from pumice.bench.runner import SampleMetrics, summarize_decisions
+
+    samples = [
+        SampleMetrics(
+            name="a",
+            format_id="pdf",
+            decision={
+                "policy": "test.1",
+                "source": "probe",
+                "pages": [
+                    {
+                        "page": 0,
+                        "labels": ["text"],
+                        "candidates": ["pdf-inspector", "mineru"],
+                        "reason": "policy:test.1:signal:text",
+                    },
+                    {
+                        "page": 1,
+                        "labels": ["table"],
+                        "candidates": ["mineru", "pdf-inspector"],
+                        "reason": "policy:test.1:signal:table",
+                    },
+                ],
+            },
+            engine_pages={"0": "pdf-inspector", "1": "pdf-inspector"},
+        ),
+        SampleMetrics(
+            name="b",
+            format_id="pdf",
+            decision={
+                "policy": "test.1",
+                "source": "probe",
+                "pages": [
+                    {
+                        "page": 0,
+                        "labels": ["text"],
+                        "candidates": ["pdf-inspector", "mineru"],
+                        "reason": "policy:test.1:signal:text",
+                    }
+                ],
+            },
+        ),
+    ]
+
+    summary = summarize_decisions(samples)
+
+    assert summary["planned_pages"] == 3
+    # 第二页计划首候选是 mineru，实际由 pdf-inspector 接住；第三页没有实际引擎
+    assert summary["first_candidate_misses"] == 1
+    assert summary["by_label_engine"] == {
+        "table->pdf-inspector": 1,
+        "text->(none)": 1,
+        "text->pdf-inspector": 1,
+    }
+
+
+def test_bench_report_json_exposes_decision_summary():
+    from pumice.bench.runner import BenchReport, SampleMetrics, summarize_decisions
+
+    samples = [
+        SampleMetrics(
+            name="unit",
+            format_id="pdf",
+            decision={
+                "policy": "test.1",
+                "source": "probe",
+                "pages": [
+                    {
+                        "page": 0,
+                        "labels": ["text"],
+                        "candidates": ["fast", "heavy"],
+                        "reason": "policy:test.1:signal:text",
+                    }
+                ],
+            },
+            engine_pages={"0": "fast"},
+        )
+    ]
+    report = BenchReport(samples=samples)
+    report.decision_summary = summarize_decisions(samples)
+    payload = report.to_json()
+    assert payload["decision_summary"]["by_label_engine"] == {"text->fast": 1}
+    assert payload["samples"][0]["decision"]["source"] == "probe"
+    assert payload["samples"][0]["engine_pages"] == {"0": "fast"}

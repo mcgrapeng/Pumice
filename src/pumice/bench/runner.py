@@ -18,6 +18,7 @@ import html as html_lib
 import json
 import re
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -69,6 +70,10 @@ class SampleMetrics:
     degraded_reason: str | None = None
     duration_ms: float = 0.0
     failures: list[str] = field(default_factory=list)
+    #: 预路由决策（`extra.engine__decision`）；无计划或 plugin_hint 旁路时为空
+    decision: dict[str, Any] = field(default_factory=dict)
+    #: 每页实际产出引擎（`extra.engine__pages`）
+    engine_pages: dict[str, str] = field(default_factory=dict)
 
 @dataclass
 class FormatMetrics:
@@ -96,6 +101,8 @@ class BenchReport:
     formats: dict[str, FormatMetrics] = field(default_factory=dict)
     samples: list[SampleMetrics] = field(default_factory=list)
     total_duration_ms: float = 0.0
+    #: 预路由决策汇总（页标签 × 选中引擎），见 `summarize_decisions`
+    decision_summary: dict[str, Any] = field(default_factory=dict)
 
     @property
     def passed(self) -> bool:
@@ -105,9 +112,62 @@ class BenchReport:
         return {
             "passed": self.passed,
             "total_duration_ms": round(self.total_duration_ms, 2),
+            "decision_summary": self.decision_summary,
             "formats": {k: asdict(v) for k, v in sorted(self.formats.items())},
             "samples": [asdict(s) for s in self.samples],
         }
+
+
+def _record_decision(metrics: SampleMetrics, result: ParsedFile) -> None:
+    """把路由结果里的决策与逐页引擎落进样本指标（缺字段就留空，不伪造）。"""
+    decision = result.extra.get("engine__decision")
+    if isinstance(decision, Mapping):
+        metrics.decision = {
+            "policy": str(decision.get("policy", "")),
+            "source": str(decision.get("source", "")),
+            "pages": [
+                {
+                    "page": int(page.get("page", 0)),
+                    "labels": list(page.get("labels", [])),
+                    "candidates": list(page.get("candidates", [])),
+                    "reason": str(page.get("reason", "")),
+                }
+                for page in decision.get("pages", [])
+                if isinstance(page, Mapping)
+            ],
+        }
+    pages = result.extra.get("engine__pages")
+    if isinstance(pages, Mapping):
+        metrics.engine_pages = {str(k): str(v) for k, v in pages.items()}
+
+
+def summarize_decisions(samples: Sequence[SampleMetrics]) -> dict[str, Any]:
+    """按「页标签 → 实际引擎」汇总 `engine__decision`（供策略标定）。
+
+    - `planned_pages`：有决策记录的页数；
+    - `first_candidate_misses`：实际引擎不是计划首候选的页数（回落/升档信号）；
+    - `by_label_engine`：键 `"text->pdf-inspector"` 的页计数，排序后输出。
+    """
+    by_label_engine: dict[str, int] = {}
+    planned = 0
+    missed = 0
+    for sample in samples:
+        pages = sample.decision.get("pages") or []
+        for page in pages:
+            page_key = str(page.get("page", ""))
+            labels = "+".join(str(label) for label in (page.get("labels") or ())) or "unknown"
+            engine = sample.engine_pages.get(page_key) or "(none)"
+            key = f"{labels}->{engine}"
+            by_label_engine[key] = by_label_engine.get(key, 0) + 1
+            planned += 1
+            candidates = page.get("candidates") or []
+            if candidates and engine != "(none)" and engine != candidates[0]:
+                missed += 1
+    return {
+        "planned_pages": planned,
+        "first_candidate_misses": missed,
+        "by_label_engine": dict(sorted(by_label_engine.items())),
+    }
 
 
 def _text_of(result: ParsedFile) -> str:
@@ -154,6 +214,7 @@ def evaluate_sample(sample: Sample) -> SampleMetrics:
     metrics.duration_ms = (time.perf_counter() - started) * 1000
 
     result = outcome.result
+    _record_decision(metrics, result)
     text = _text_of(result)
     tables = _tables_of(result)
 
@@ -351,6 +412,7 @@ def run(samples: list[Sample] | None = None) -> BenchReport:
         )
         report.formats[format_id] = fmt
 
+    report.decision_summary = summarize_decisions(report.samples)
     report.total_duration_ms = (time.perf_counter() - started) * 1000
     return report
 

@@ -38,6 +38,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
         for sample in report.samples:
             if not sample.ok:
                 print(f"  ✗ {sample.name}: {'; '.join(sample.failures)}")
+        summary = report.decision_summary
+        print(
+            f"预路由决策 {summary.get('planned_pages', 0)} 页  "
+            f"首候选未命中 {summary.get('first_candidate_misses', 0)} 页"
+        )
+        for key, count in summary.get("by_label_engine", {}).items():
+            print(f"  {key}: {count}")
         print(f"总耗时 {report.total_duration_ms:.1f} ms")
 
     if not args.gate:

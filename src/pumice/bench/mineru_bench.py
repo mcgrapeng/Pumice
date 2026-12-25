@@ -32,7 +32,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from pumice.bench.corpus import Sample, build_all
-from pumice.bench.runner import SampleMetrics, _recall, _tables_of, _text_of
+from pumice.bench.runner import (
+    SampleMetrics,
+    _recall,
+    _record_decision,
+    _tables_of,
+    _text_of,
+    summarize_decisions,
+)
 
 ENV_MINERU_URL = "PUMICE_MINERU_URL"
 
@@ -74,6 +81,7 @@ class MinerUBenchReport:
     samples: list[SampleMetrics] = field(default_factory=list)
     total_duration_ms: float = 0.0
     skipped: str = ""
+    decision_summary: dict[str, Any] = field(default_factory=dict)
 
     @property
     def passed(self) -> int:
@@ -85,6 +93,7 @@ class MinerUBenchReport:
             "samples": len(self.samples),
             "passed": self.passed,
             "total_duration_ms": self.total_duration_ms,
+            "decision_summary": self.decision_summary,
             "results": [
                 {
                     "name": item.name,
@@ -93,6 +102,8 @@ class MinerUBenchReport:
                     "text_recall": item.text_recall,
                     "tables": item.actual_tables,
                     "duration_ms": item.duration_ms,
+                    "decision": item.decision,
+                    "engine_pages": item.engine_pages,
                     "failures": item.failures,
                 }
                 for item in self.samples
@@ -103,15 +114,22 @@ class MinerUBenchReport:
 def _evaluate(sample: Sample, gold: dict[str, Any]) -> SampleMetrics:
     """跑一份样本并比对 MinerU 路径的 gold。
 
-    走完整的 `route()` 而不是直接调插件——这样测的是**生产路径**：
-    路由选了 MinerU、同档互备、页码映射、降级标记，全都在覆盖范围内。
+    走完整的 `route()` 并用 `plugin_hint="mineru"` 锁定引擎——这套 gold 衡量
+    的是 **MinerU 引擎本身**的输出（HTTPS 服务返回的表格 HTML 与本地
+    `pdf-inspector` 的 Markdown 管道表不同，见模块 docstring）。
+
+    为什么不走默认路由：ADR-017 预路由生效后，干净文本页会被策略表排到
+    `pdf-inspector`（实测同等质量、快 100 倍以上）。默认路由是否该选 MinerU
+    由 `runner.py` 的 `decision_summary` 衡量；这里锁定 MinerU 才能保证
+    「测的是 MinerU 这条路」，否则 `engine_primary == mineru` 这条断言在
+    预路由生效时必然失败。
     """
     from pumice.router import route
 
     metrics = SampleMetrics(name=sample.name, format_id=sample.format_id)
     started = time.perf_counter()
     try:
-        outcome = route(sample.data, sample.format_id)
+        outcome = route(sample.data, sample.format_id, plugin_hint="mineru")
     except Exception as exc:  # 基准要把引擎异常记成失败，不让整轮中断
         metrics.ok = False
         metrics.failures.append(f"exception:{type(exc).__name__}:{exc}")
@@ -120,6 +138,7 @@ def _evaluate(sample: Sample, gold: dict[str, Any]) -> SampleMetrics:
     metrics.duration_ms = (time.perf_counter() - started) * 1000
 
     result = outcome.result
+    _record_decision(metrics, result)
     text = _text_of(result)
     tables = _tables_of(result)
 
@@ -170,6 +189,7 @@ def run() -> MinerUBenchReport:
         if gold is None:
             continue
         report.samples.append(_evaluate(sample, gold))
+    report.decision_summary = summarize_decisions(report.samples)
     report.total_duration_ms = (time.perf_counter() - started) * 1000
     return report
 

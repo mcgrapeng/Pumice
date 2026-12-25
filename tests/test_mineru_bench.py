@@ -176,4 +176,42 @@ def test_mineru_bench_report_json_shape():
     payload = report.to_json()
     assert "samples" in payload
     assert "passed" in payload
+    assert "decision_summary" in payload
     assert json.dumps(payload)  # 可序列化
+
+
+def test_mineru_bench_evaluate_pins_mineru_hint(monkeypatch):
+    """MinerU 路径的 gold 衡量 MinerU 自身输出：必须传 plugin_hint 锁定引擎。"""
+    from pumice.bench.corpus import Sample
+    from pumice.bench.mineru_bench import _evaluate
+    from pumice.schema import SCHEMA_VERSION, ParsedFile, TextBlock
+
+    seen: dict[str, object] = {}
+
+    class _Outcome:
+        pass
+
+    outcome = _Outcome()
+    outcome.result = ParsedFile(
+        schema_version=SCHEMA_VERSION,
+        content=[TextBlock(page_number=0, text="000 ROW-")],
+        extra={
+            "engine__primary": "mineru",
+            "engine__pages": {"0": "mineru"},
+        },
+    )
+
+    def fake_route(data, format_id, plugin_hint=""):
+        seen["format_id"] = format_id
+        seen["plugin_hint"] = plugin_hint
+        return outcome
+
+    import pumice.router
+
+    monkeypatch.setattr(pumice.router, "route", fake_route)
+    sample = Sample(name="unit", format_id="pdf", data=b"", gold={})
+    metrics = _evaluate(sample, {"text_contains": ["000 ROW-"], "expect_tables": 0})
+
+    assert seen == {"format_id": "pdf", "plugin_hint": "mineru"}
+    assert metrics.ok
+    assert metrics.engine_pages == {"0": "mineru"}
