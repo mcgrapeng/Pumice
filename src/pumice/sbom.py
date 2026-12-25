@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from pumice.admission import Whitelist, license_allowed, load_whitelist
+from pumice.admission import Whitelist, license_allowed, load_whitelist, spdx_atoms
 
 SPDX_VERSION = "SPDX-2.3"
 NOASSERTION = "NOASSERTION"
@@ -233,14 +233,13 @@ def _normalize(name: str) -> str:
 
 
 def _atoms(expression: str) -> frozenset[str]:
-    """表达式里的原子许可 id。"""
-    atoms: set[str] = set()
-    for branch in re.split(r"\s+OR\s+", expression, flags=re.IGNORECASE):
-        for part in re.split(r"\s+AND\s+", branch, flags=re.IGNORECASE):
-            token = part.strip().rstrip("+")
-            if token:
-                atoms.add(token)
-    return frozenset(atoms)
+    """表达式里的原子许可 id。
+
+    委托给 `admission.spdx_atoms`——解析口径只有一份。改动前这里自己用
+    `re.split` 切，括号会留在 atom 里（`(MIT` ≠ `MIT`），带括号的登记表达式
+    一律对不上，许可漂移检查会误报。
+    """
+    return spdx_atoms(expression)
 
 
 def _spdx_id(name: str) -> str:

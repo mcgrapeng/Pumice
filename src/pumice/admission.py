@@ -99,23 +99,152 @@ def allowed_exception_plugins() -> frozenset[str]:
 def license_allowed(expression: str, allowed: frozenset[str]) -> bool:
     """SPDX 表达式是否落在许可集合内。
 
-    AND 要求全部命中，OR 任一分支命中即可。未声明（空、NOASSERTION、NONE）
-    一律不通过——「没查过」不等于「可以用」。
+    AND 要求全部命中，OR 任一分支命中即可，括号改变结合顺序（SPDX 优先级：
+    `WITH` > `AND` > `OR`）。未声明（空、NOASSERTION、NONE）一律不通过——
+    「没查过」不等于「可以用」。
+
+    **解析不了就拒**：括号不配对、空括号、尾部悬空运算符、空格分隔的多 token
+    一律返回 False。许可门禁宁可误拒也不能误放——误拒只是让人补登记，误放是
+    把 GPL 组件装进私有化镜像。
+
+    `WITH` 例外（`MIT WITH Classpath-exception-2.0`）当**一个整体**查白名单，
+    不拆开看 base——例外会改变义务（Classpath exception 豁免源码传染），
+    拆开判断等于把「带例外的 GPL」按「普通 GPL」放行。要放行就整体登记。
     """
     text = expression.strip()
     if not text or text.upper() in {"NOASSERTION", "NONE"}:
         return False
-    for branch in re.split(r"\s+OR\s+", text, flags=re.IGNORECASE):
-        parts = re.split(r"\s+AND\s+", branch, flags=re.IGNORECASE)
-        if all(_license_id_allowed(part, allowed) for part in parts):
-            return True
-    return False
+    tokens = _spdx_tokens(text)
+    if not tokens:
+        return False
+    parser = _SpdxParser(tokens, allowed)
+    try:
+        value = parser.parse_or()
+    except _SpdxSyntaxError:
+        return False
+    # 必须消费完所有 token——否则 `MIT AND` 这种悬空尾会被当成合法。
+    return value and parser.at_end()
 
 
-def _license_id_allowed(part: str, allowed: frozenset[str]) -> bool:
-    token = part.strip()
-    token = token.removesuffix("+")
-    return token in allowed
+#: SPDX 表达式的 token：括号、运算符、许可 id（`[A-Za-z0-9.\-+]`）。
+#: 运算符大小写不敏感（实际数据里 `and` / `or` 都出现过），但 **license id
+#: 大小写敏感**——`mit` 不等于 `MIT`，查白名单时按原样比。
+_SPDX_TOKEN = re.compile(
+    r"\s*(\(|\)|\bAND\b|\bOR\b|\bWITH\b|[A-Za-z0-9.\-+]+)", re.IGNORECASE
+)
+
+
+class _SpdxSyntaxError(Exception):
+    """表达式不合法（括号不配对、悬空运算符等）。"""
+
+
+def _spdx_tokens(text: str) -> list[str]:
+    """把表达式切成 token 序列。遇到无法识别的字符返回空列表。"""
+    tokens: list[str] = []
+    position = 0
+    while position < len(text):
+        match = _SPDX_TOKEN.match(text, position)
+        if match is None:
+            # 剩余部分不是合法 token（空白除外）——整体判非法。
+            return [] if text[position:].strip() else tokens
+        tokens.append(match.group(1))
+        position = match.end()
+    return tokens
+
+
+class _SpdxParser:
+    """递归下降解析器：`or := and (OR and)*`、`and := term (AND term)*`。
+
+    **不做短路求值**：`AND` 的左侧为假时仍要消费右侧的 token，否则
+    `GPL-3.0-only AND (MIT` 这种括号不配对的表达式会因为右侧没解析而漏判
+    语法错误。许可门禁要的是「整条表达式合法且满足」，不是「能证明为真」。
+    """
+
+    def __init__(self, tokens: list[str], allowed: frozenset[str]) -> None:
+        self._tokens = tokens
+        self._allowed = allowed
+        self._pos = 0
+
+    def at_end(self) -> bool:
+        return self._pos >= len(self._tokens)
+
+    def _peek(self) -> str | None:
+        return self._tokens[self._pos] if self._pos < len(self._tokens) else None
+
+    def parse_or(self) -> bool:
+        value = self.parse_and()
+        while self._peek() is not None and self._peek().upper() == "OR":  # type: ignore[union-attr]
+            self._pos += 1
+            value = self.parse_and() or value
+        return value
+
+    def parse_and(self) -> bool:
+        value = self.parse_term()
+        while self._peek() is not None and self._peek().upper() == "AND":  # type: ignore[union-attr]
+            self._pos += 1
+            value = self.parse_term() and value
+        return value
+
+    def parse_term(self) -> bool:
+        token = self._peek()
+        if token is None:
+            raise _SpdxSyntaxError("表达式在需要操作数处结束")
+        if token == "(":
+            self._pos += 1
+            value = self.parse_or()
+            if self._peek() != ")":
+                raise _SpdxSyntaxError("括号不配对")
+            self._pos += 1
+            return value
+        if token == ")" or token.upper() in {"AND", "OR", "WITH"}:
+            raise _SpdxSyntaxError(f"需要许可 id，却遇到 {token!r}")
+        self._pos += 1
+        # `WITH` 例外当整体：拼成 `base WITH exception` 再查白名单。
+        if self._peek() is not None and self._peek().upper() == "WITH":  # type: ignore[union-attr]
+            self._pos += 1
+            exception = self._peek()
+            if exception is None or exception in {"(", ")"}:
+                raise _SpdxSyntaxError("WITH 后缺例外 id")
+            self._pos += 1
+            token = f"{token} WITH {exception}"
+        return token in self._allowed
+
+
+def spdx_atoms(expression: str) -> frozenset[str]:
+    """表达式里的原子许可 id（`WITH` 组合当一个原子）。
+
+    `sbom.py` 的许可漂移检测用它：把登记的表达式拆成原子集合，看 SBOM 声明的
+    许可是否落在集合里。**畸形表达式返回空集**——空集会让漂移检查判为不匹配，
+    也就是报出来，这是保守方向。
+
+    改动前用 `re.split` 按 `OR`/`AND` 切，括号会留在 atom 里
+    （`(MIT` ≠ `MIT`），带括号的登记表达式一律对不上。
+    """
+    tokens = _spdx_tokens(expression.strip())
+    if not tokens:
+        return frozenset()
+    atoms: set[str] = set()
+    pending_with = False
+    for token in tokens:
+        upper = token.upper()
+        if token in {"(", ")"}:
+            pending_with = False
+            continue
+        if upper in {"AND", "OR"}:
+            pending_with = False
+            continue
+        if upper == "WITH":
+            pending_with = True
+            continue
+        if pending_with and atoms:
+            # 与上一个原子拼成 `base WITH exception`。
+            previous = atoms.pop()
+            atoms.add(f"{previous} WITH {token}")
+            pending_with = False
+            continue
+        atoms.add(token)
+        pending_with = False
+    return frozenset(atoms)
 
 
 def admit_plugin(spec, whitelist: Whitelist) -> None:

@@ -15,6 +15,7 @@ from pumice.admission import (
     airgap_enabled,
     license_allowed,
     load_whitelist,
+    spdx_atoms,
 )
 from pumice.plugins.base import PluginSpec
 from pumice.plugins.registry import PLUGINS, REJECTED, load_modules
@@ -131,6 +132,118 @@ def test_license_expression_semantics():
     assert not license_allowed("GPL-2.0-only", allowed)
     assert not license_allowed("NOASSERTION", allowed), "没查过不等于可以用"
     assert not license_allowed("", allowed)
+
+
+def test_license_expression_honours_parentheses():
+    """括号必须改变结合顺序——旧实现按 `OR`/`AND` 裸切，括号留在 token 里
+    （`(MIT` ≠ `MIT`），**任何带括号的表达式都被误拒**，包括全 permissive 的。
+
+    `(MIT OR Apache-2.0) AND BSD-2-Clause` 三个许可都在白名单里，旧实现返回
+    False。
+    """
+    allowed = frozenset({"MIT", "Apache-2.0", "BSD-2-Clause"})
+
+    assert license_allowed("(MIT OR Apache-2.0) AND BSD-2-Clause", allowed)
+    assert license_allowed("MIT AND (Apache-2.0 OR BSD-2-Clause)", allowed)
+    assert license_allowed("((MIT))", allowed)
+    assert license_allowed("MIT OR (Apache-2.0 AND BSD-2-Clause)", allowed)
+    # 括号里的 AND 是收紧：括号内任一不命中，括号整体不命中。
+    assert not license_allowed("(MIT AND GPL-3.0-only)", allowed)
+    assert license_allowed("(MIT AND GPL-3.0-only) OR BSD-2-Clause", allowed)
+    assert not license_allowed("MIT AND (GPL-3.0-only AND BSD-2-Clause)", allowed)
+    # AND 优先于 OR：等价于 (MIT AND GPL) OR Apache
+    assert license_allowed("MIT AND GPL-3.0-only OR Apache-2.0", allowed)
+    assert not license_allowed("MIT AND GPL-3.0-only", allowed)
+
+
+def test_dual_license_or_lets_receiver_pick_permissive():
+    """SPDX 的 `OR` 是双许可：接收方可以选任一分支，只承担那一支的义务。
+
+    所以 `(MIT OR GPL-3.0-only) AND BSD-2-Clause` 可以只承担 MIT + BSD——全
+    permissive。括号 AND 才是收紧。
+    """
+    allowed = frozenset({"MIT", "BSD-2-Clause"})
+    assert license_allowed("(MIT OR GPL-3.0-only) AND BSD-2-Clause", allowed)
+    assert license_allowed("GPL-3.0-only OR MIT", allowed)
+    # 每个 OR 分支都必须能选到 permissive，否则还是有 GPL 义务。
+    assert not license_allowed("(GPL-3.0-only OR AGPL-3.0-only) AND MIT", allowed)
+
+
+def test_malformed_license_expression_fails_closed():
+    """解析不了就拒——许可门禁宁可误拒也不能误放。
+
+    误拒只是让人补登记；误放是把 GPL 组件装进私有化镜像。
+    """
+    allowed = frozenset({"MIT", "Apache-2.0"})
+    for broken in (
+        "(MIT",  # 括号不配对
+        "MIT)",  # 括号不配对
+        "MIT AND",  # 悬空尾
+        "AND MIT",  # 悬空头
+        "()",  # 空括号
+        "MIT AND ()",  # 空括号
+        "MIT OR OR MIT",  # 连续运算符
+        "MIT WITH",  # WITH 悬空
+        "MIT WITH (X)",  # WITH 后是括号
+        "MIT GPL-3.0-only",  # 空格分隔的多 token（缺运算符）
+        "MIT; DROP TABLE",  # 非法字符
+    ):
+        assert not license_allowed(broken, allowed), f"畸形表达式必须拒：{broken!r}"
+
+
+def test_with_exception_is_evaluated_as_a_whole():
+    """`WITH` 例外当整体查白名单，不拆开看 base。
+
+    例外会改变义务（Classpath exception 豁免源码传染）——拆开判断等于把「带
+    例外的 GPL」按「普通 GPL」放行。要放行就整体登记。
+    """
+    allowed = frozenset({"MIT", "GPL-2.0-only"})
+    # base 在白名单里，但带例外后整体不在 → 拒。
+    assert not license_allowed("MIT WITH Classpath-exception-2.0", allowed)
+    assert not license_allowed("GPL-2.0-only WITH Classpath-exception-2.0", allowed)
+    # 整体登记才放行。
+    whole = frozenset({"GPL-2.0-only WITH Classpath-exception-2.0"})
+    assert license_allowed("GPL-2.0-only WITH Classpath-exception-2.0", whole)
+
+
+def test_plus_suffix_is_not_stripped():
+    """`GPL-2.0+` 意为「2.0 或任何更高版本」，可能落到 GPL-3.0——义务更重。
+
+    旧实现 `removesuffix("+")` 把它按 `GPL-2.0` 放行，低估义务。
+    """
+    allowed = frozenset({"MIT", "GPL-2.0-only"})
+    assert not license_allowed("GPL-2.0+", allowed), "`+` 不能剥——更高版本义务更重"
+    assert not license_allowed("MIT+", allowed)
+
+
+def test_license_id_case_is_significant():
+    """license id 大小写敏感——`mit` 不等于 `MIT`。
+
+    运算符（AND/OR/WITH）大小写不敏感，id 敏感。
+    """
+    allowed = frozenset({"MIT"})
+    assert not license_allowed("mit", allowed)
+    assert license_allowed("MIT and MIT", allowed)
+    assert license_allowed("MIT or MIT", allowed)
+
+
+def test_spdx_atoms_strips_parentheses():
+    """`sbom.py` 的许可漂移检测靠它拆原子——括号不能留在 atom 里。
+
+    旧实现用 `re.split` 切，`(MIT` ≠ `MIT`，带括号的登记表达式一律对不上，
+    漂移检查会误报。
+    """
+    assert spdx_atoms("(MIT OR Apache-2.0) AND BSD-3-Clause") == frozenset(
+        {"MIT", "Apache-2.0", "BSD-3-Clause"}
+    )
+    assert spdx_atoms("MIT") == frozenset({"MIT"})
+    # WITH 组合是一个原子。
+    assert spdx_atoms("MIT WITH Classpath-exception-2.0") == frozenset(
+        {"MIT WITH Classpath-exception-2.0"}
+    )
+    # 畸形返回空集——漂移检查会报出来，保守方向。
+    assert spdx_atoms("") == frozenset()
+    assert spdx_atoms("NOASSERTION") == frozenset({"NOASSERTION"})
 
 
 def test_missing_whitelist_file_fails_closed():
