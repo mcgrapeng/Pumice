@@ -340,6 +340,65 @@ def read_xml_part(archive: zipfile.ZipFile, name: str) -> Any | None:
     return parse_xml_bytes(raw)
 
 
+#: docProps 部件的命名空间（OOXML 三格式共用同一套，路径也相同）。
+_DOCPROPS_NS = {
+    "cp": "http://schemas.openxmlformats.org/package/2006/metadata/core-properties",
+    "dc": "http://purl.org/dc/elements/1.1/",
+    "dcterms": "http://purl.org/dc/terms/",
+    "ep": "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties",
+}
+
+#: `docProps/core.xml` 的字段（键 → 标签）。
+_CORE_FIELDS = (
+    ("title", "dc:title"),
+    ("creator", "dc:creator"),
+    ("subject", "dc:subject"),
+    ("description", "dc:description"),
+    ("keywords", "cp:keywords"),
+    ("category", "cp:category"),
+    ("created", "dcterms:created"),
+    ("modified", "dcterms:modified"),
+)
+
+#: `docProps/app.xml` 的字段。
+_APP_FIELDS = (
+    ("application", "ep:Application"),
+    ("company", "ep:Company"),
+    ("app_version", "ep:AppVersion"),
+)
+
+
+def docprops(archive: zipfile.ZipFile) -> dict[str, str]:
+    """文档属性（`docProps/core.xml` + `app.xml`）。只取展示字段，不访问外部。
+
+    OOXML 三格式（xlsx / docx / pptx）的 docProps 部件**结构完全相同**——同样的
+    两个文件、同样的命名空间、同样的字段名，区别只在 `app.xml` 里统计的条目
+    （xlsx 记工作表数、docx 记页数/字数、pptx 记幻灯片数），那些是格式特有的
+    计数，不进这个通用层。
+
+    空字段不写入——消费方要能分辨「没有这个属性」与「属性是空字符串」。
+    """
+    props: dict[str, str] = {}
+    for part, fields in (
+        ("docProps/core.xml", _CORE_FIELDS),
+        ("docProps/app.xml", _APP_FIELDS),
+    ):
+        try:
+            root = read_xml_part(archive, part)
+        except ParseError:
+            # docProps 是增量能力：畸形部件不该拖垮正文解析。
+            continue
+        if root is None:
+            continue
+        for key, tag in fields:
+            prefix, local = tag.split(":", 1)
+            node = root.find(f"{{{_DOCPROPS_NS[prefix]}}}{local}")
+            text = (node.text or "").strip() if node is not None else ""
+            if text:
+                props[key] = text
+    return props
+
+
 def read_zip_member(
     archive: zipfile.ZipFile,
     name: str,

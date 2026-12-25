@@ -879,3 +879,400 @@ def test_contract_gate_detects_deleted_enum_value():
     assert any("utf16" in c.what for c in majors), (
         f"删除枚举值必须报 major，实际：{[(c.level, c.what) for c in changes]}"
     )
+
+
+# ── M8：.xls / .ods 走 calamine 结构直读 ────────────────────────────
+
+
+def _ods_bytes() -> bytes:
+    """最小合法 ODS（ODF 1.2）。calamine 靠 mimetype 条目识别。"""
+    manifest = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"'
+        ' manifest:version="1.2">'
+        '<manifest:file-entry manifest:full-path="/" manifest:version="1.2"'
+        ' manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/>'
+        '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>'
+        '<manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>'
+        '<manifest:file-entry manifest:full-path="meta.xml" manifest:media-type="text/xml"/>'
+        "</manifest:manifest>"
+    )
+    content = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<office:document-content'
+        ' xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"'
+        ' xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"'
+        ' xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"'
+        ' xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"'
+        ' xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"'
+        ' office:version="1.2"><office:automatic-styles/><office:body>'
+        "<office:spreadsheet>"
+        '<table:table table:name="数据表">'
+        "<table:table-row>"
+        '<table:table-cell office:value-type="string"><text:p>表头</text:p></table:table-cell>'
+        '<table:table-cell office:value-type="float" office:value="1"/>'
+        "</table:table-row>"
+        "<table:table-row>"
+        '<table:table-cell office:value-type="string"><text:p>数据</text:p></table:table-cell>'
+        '<table:table-cell office:value-type="float" office:value="2"/>'
+        "</table:table-row>"
+        "</table:table></office:spreadsheet></office:body></office:document-content>"
+    )
+    styles = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<office:document-styles'
+        ' xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"'
+        ' office:version="1.2"><office:styles/></office:document-styles>'
+    )
+    meta = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<office:document-meta'
+        ' xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"'
+        ' office:version="1.2"><office:meta/></office:document-meta>'
+    )
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(
+            "mimetype",
+            "application/vnd.oasis.opendocument.spreadsheet",
+            zipfile.ZIP_STORED,
+        )
+        archive.writestr("META-INF/manifest.xml", manifest)
+        archive.writestr("content.xml", content)
+        archive.writestr("styles.xml", styles)
+        archive.writestr("meta.xml", meta)
+    return out.getvalue()
+
+
+def test_legacy_sheets_route_to_structural_direct_read():
+    """`.xls` / `.ods` 首档是结构直读，不是 `_RENDER`（不启 LibreOffice）。
+
+    此前走渲染档：转 PDF 后单元格边界没了，`TableBlock` 产不出来。
+    """
+    for extension, format_id in ((".xls", "xls"), (".ods", "ods")):
+        assert format_for_extension(extension) == format_id
+        first = FORMAT_BY_ID[format_id].tiers[0]
+        assert first.plugins == ("office-legacy-sheet",), (
+            f"{extension} 首档应走 calamine 直读，实际 {first.plugins}"
+        )
+        # 渲染档保留作兜底（加密等 calamine 读不了的情况）
+        assert any(tier.converter for tier in FORMAT_BY_ID[format_id].tiers)
+
+
+def test_ods_produces_a_table_block_without_soffice():
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.office_legacy_sheet import parse_legacy_sheet
+
+    pages = parse_legacy_sheet(_ods_bytes(), EngineContext(pages=None, format="ods"))
+    assert len(pages) == 1
+    block = pages[0].blocks[0]
+    assert block.type == "table", "ODS 必须产出 TableBlock，不是渲染出来的文本"
+    assert "<td>表头</td>" in block.html
+    assert "<td>数据</td>" in block.html
+    # 如实标注：没有公式/批注/超链接的精细层
+    assert pages[0].extra["engine__legacy_sheet"]["fine_layer"] is False
+
+
+def test_legacy_sheet_rejects_garbage_without_crashing():
+    from pumice.errors import ParseError
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.office_legacy_sheet import parse_legacy_sheet
+
+    ctx = EngineContext(pages=None, format="xls")
+    for payload in (b"not a spreadsheet at all", b""):
+        with pytest.raises(ParseError) as exc:
+            parse_legacy_sheet(payload, ctx)
+        assert exc.value.code == "corrupt"
+
+
+# ── M12：docProps 三格式共用 ────────────────────────────────────────
+
+
+def test_docprops_read_from_docx_pptx_and_xlsx():
+    """OOXML 三格式的 docProps 部件结构完全相同，共用 `common.docprops`。"""
+    from io import BytesIO
+
+    from docx import Document
+    from openpyxl import Workbook
+    from pptx import Presentation
+
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.office_docx import parse_docx
+    from pumice.plugins.office_pptx import parse_pptx
+    from pumice.plugins.office_xlsx import parse_xlsx
+
+    ctx = EngineContext(pages=None, format="x")
+
+    doc = Document()
+    doc.add_paragraph("正文")
+    doc.core_properties.title = "文档标题"
+    doc.core_properties.author = "张三"
+    buf = BytesIO()
+    doc.save(buf)
+    props = parse_docx(buf.getvalue(), ctx)[0].extra.get("engine__docprops")
+    assert props["title"] == "文档标题"
+    assert props["creator"] == "张三"
+
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[1])
+    slide.shapes.title.text = "T"
+    deck.core_properties.title = "演示标题"
+    deck.core_properties.author = "李四"
+    buf = BytesIO()
+    deck.save(buf)
+    props = parse_pptx(buf.getvalue(), ctx)[0].extra.get("engine__docprops")
+    assert props["title"] == "演示标题"
+    assert props["creator"] == "李四"
+
+    # xlsx 走既有位置 `engine__xlsx.properties`（委托 common.docprops）
+    book = Workbook()
+    book.active["A1"] = "x"
+    book.properties.title = "表标题"
+    book.properties.creator = "王五"
+    buf = BytesIO()
+    book.save(buf)
+    props = parse_xlsx(buf.getvalue(), ctx)[0].extra["engine__xlsx"]["properties"]
+    assert props["title"] == "表标题"
+    assert props["creator"] == "王五"
+
+
+def test_docprops_omits_empty_fields():
+    """空字段不写入——消费方要能分辨「没有这个属性」与「属性是空字符串」。"""
+    import zipfile as zf
+
+    from pumice.plugins.common import docprops
+
+    empty = io.BytesIO()
+    with zf.ZipFile(empty, "w") as archive:
+        archive.writestr("docProps/core.xml", '<?xml version="1.0"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"/>')
+    with zf.ZipFile(empty) as archive:
+        assert docprops(archive) == {}
+
+
+# ── M5：DOCX 修订跟踪 ───────────────────────────────────────────────
+
+
+def _docx_with_revisions() -> bytes:
+    """造带 `w:ins` / `w:del` 的 DOCX（含一个整段被删的段落）。"""
+    from io import BytesIO
+
+    from docx import Document
+    from docx.oxml.ns import qn
+    from lxml import etree
+
+    doc = Document()
+    doc.add_paragraph("普通段落")
+    paragraph = doc.add_paragraph()._p
+
+    ins = etree.SubElement(paragraph, qn("w:ins"))
+    ins.set(qn("w:id"), "1")
+    ins.set(qn("w:author"), "张三")
+    ins.set(qn("w:date"), "2026-01-01T10:00:00Z")
+    run = etree.SubElement(ins, qn("w:r"))
+    etree.SubElement(run, qn("w:t")).text = "插入的内容"
+
+    dele = etree.SubElement(paragraph, qn("w:del"))
+    dele.set(qn("w:id"), "2")
+    dele.set(qn("w:author"), "李四")
+    dele.set(qn("w:date"), "2026-01-02T11:00:00Z")
+    run2 = etree.SubElement(dele, qn("w:r"))
+    etree.SubElement(run2, qn("w:delText")).text = "删除的内容"
+
+    # 整段被删：正文里只剩 delText
+    deleted_only = doc.add_paragraph()._p
+    dele2 = etree.SubElement(deleted_only, qn("w:del"))
+    dele2.set(qn("w:id"), "3")
+    dele2.set(qn("w:author"), "王五")
+    run3 = etree.SubElement(dele2, qn("w:r"))
+    etree.SubElement(run3, qn("w:delText")).text = "整段删除"
+
+    buf = BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def test_docx_revisions_land_in_extra_not_core_schema():
+    """插入与删除都可见，正文口径不变（接受修订后的视图）。
+
+    此前 `_text_of` 跳过 `w:delText`、插入文本混进普通正文——消费方拿到的文档
+    像是「本来就这样」，无从知道它被改过。落 `extra` 不进核心 schema：修订是
+    审阅痕迹，不是 RAG 检索单元。
+    """
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.office_docx import parse_docx
+
+    pages = parse_docx(
+        _docx_with_revisions(), EngineContext(pages=None, format="docx")
+    )
+    texts = [b.text for b in pages[0].blocks if b.type == "text"]
+    assert "普通段落" in texts
+    assert "插入的内容" in texts, "插入的文本照常进正文块"
+    assert "删除的内容" not in texts, "删除的文本不进正文（接受修订后的视图）"
+
+    revisions = pages[0].extra["pumice__revisions"]
+    kinds = {
+        item["kind"] for items in revisions.values() for item in items
+    }
+    assert kinds == {"insert", "delete"}
+
+    # 整段被删：没有正文块可挂，记到 -1 兜底槽，否则会静默消失
+    assert "-1" in revisions
+    deleted_only = revisions["-1"]
+    assert deleted_only[0]["text"] == "整段删除"
+    assert deleted_only[0]["author"] == "王五"
+    assert deleted_only[0]["date"] is None, "缺 date 属性给 None，不猜"
+
+    # 有正文块的段落：修订挂在该块下标上
+    assert "1" in revisions
+    assert {item["kind"] for item in revisions["1"]} == {"insert", "delete"}
+
+
+def test_docx_without_revisions_has_no_revisions_key():
+    from io import BytesIO
+
+    from docx import Document
+
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.office_docx import parse_docx
+
+    doc = Document()
+    doc.add_paragraph("干净文档")
+    buf = BytesIO()
+    doc.save(buf)
+    pages = parse_docx(buf.getvalue(), EngineContext(pages=None, format="docx"))
+    assert "pumice__revisions" not in pages[0].extra
+
+
+# ── M1：PDF 业务保真 8 类 ───────────────────────────────────────────
+
+
+def _pdf_with_fidelity() -> bytes:
+    """造带 outline / 批注 / AcroForm / 附件 / 签名 / JS / Tagged 的 PDF。"""
+    from io import BytesIO
+
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import (
+        ArrayObject,
+        DictionaryObject,
+        TextStringObject,
+    )
+    from reportlab.pdfgen import canvas
+
+    buf = BytesIO()
+    sheet = canvas.Canvas(buf)
+    for index in range(3):
+        sheet.drawString(72, 720, f"Page {index}")
+        sheet.showPage()
+    sheet.save()
+
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(buf.getvalue())))
+    top = writer.add_outline_item("第一章", 0)
+    writer.add_outline_item("1.1 节", 1, parent=top)
+
+    annot = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Text"),
+            NameObject("/Contents"): TextStringObject("批注内容"),
+            NameObject("/T"): TextStringObject("批注者"),
+            NameObject("/Rect"): ArrayObject(
+                [
+                    NumberObject(100),
+                    NumberObject(700),
+                    NumberObject(200),
+                    NumberObject(720),
+                ]
+            ),
+        }
+    )
+    writer.pages[0][NameObject("/Annots")] = ArrayObject([writer._add_object(annot)])
+
+    field = DictionaryObject(
+        {
+            NameObject("/FT"): NameObject("/Tx"),
+            NameObject("/T"): TextStringObject("姓名"),
+            NameObject("/V"): TextStringObject("已填"),
+            NameObject("/Ff"): NumberObject(0),
+        }
+    )
+    writer._root_object[NameObject("/AcroForm")] = DictionaryObject(
+        {
+            NameObject("/Fields"): ArrayObject([writer._add_object(field)]),
+            NameObject("/SigFlags"): NumberObject(3),
+        }
+    )
+    writer.add_attachment("note.txt", b"attachment bytes")
+    writer._root_object[NameObject("/StructTreeRoot")] = DictionaryObject({})
+    writer._root_object[NameObject("/OpenAction")] = DictionaryObject(
+        {NameObject("/S"): NameObject("/JavaScript")}
+    )
+    out = BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def test_pdf_fidelity_reads_all_classes_into_extra():
+    """8 类保真落 `extra.engine__pdf_fidelity`，不进 `content[]`。
+
+    批注与表单字段进 `content[]` 会被当成正文切 chunk——保真是文档属性，不是
+    RAG 检索单元，所以不新增 `ContentOrigin` 值。
+    """
+    from pumice.plugins.pdf_fidelity import document_fidelity
+
+    fidelity = document_fidelity(_pdf_with_fidelity())
+
+    assert [item["title"] for item in fidelity["outline"]] == ["第一章", "1.1 节"]
+    assert [item["level"] for item in fidelity["outline"]] == [0, 1]
+    assert fidelity["outline"][0]["page"] == 0
+
+    note = fidelity["annotations"]["0"][0]
+    assert note["kind"] == "note"
+    assert note["contents"] == "批注内容"
+    assert note["author"] == "批注者"
+    # rect 是 PDF 用户空间点值，未归一化（与 BBox 的 0..1 口径不同）
+    assert note["rect"] == [100.0, 700.0, 200.0, 720.0]
+
+    assert fidelity["form_fields"]["姓名"]["value"] == "已填"
+    # 附件只给文件名与字节数，不出字节（NFR-SEC-8）
+    assert fidelity["attachments"] == [{"name": "note.txt", "bytes": 16}]
+
+    flags = fidelity["flags"]
+    assert flags["has_signature"] is True
+    assert flags["tagged"] is True
+    assert flags["open_action"] == "/JavaScript"
+    # OpenAction 里的 JS 也是 JS——只看 /Names/JavaScript 会漏掉「打开即执行」
+    assert flags["has_javascript"] is True
+    assert flags["linearized"] is False
+
+
+def test_pdf_fidelity_never_raises_on_plain_or_garbage():
+    """保真是增量能力：朴素 PDF 只报全 False 的标志，垃圾输入返回空。"""
+    from io import BytesIO
+
+    from reportlab.pdfgen import canvas
+
+    from pumice.plugins.pdf_fidelity import document_fidelity
+
+    buf = BytesIO()
+    sheet = canvas.Canvas(buf)
+    sheet.drawString(72, 720, "plain")
+    sheet.showPage()
+    sheet.save()
+
+    plain = document_fidelity(buf.getvalue())
+    assert plain["flags"]["has_signature"] is False
+    assert plain["flags"]["tagged"] is False
+    assert "outline" not in plain
+    assert "annotations" not in plain
+
+    assert document_fidelity(b"not a pdf") == {}
+
+
+def test_pdf_fidelity_annotations_respect_page_subset():
+    """只请求部分页时，批注按请求的页取（不是全文档）。"""
+    from pumice.plugins.pdf_fidelity import document_fidelity
+
+    data = _pdf_with_fidelity()
+    assert "0" in document_fidelity(data)["annotations"]
+    # 页 1 没有批注
+    assert "0" not in document_fidelity(data, pages=(1,)).get("annotations", {})

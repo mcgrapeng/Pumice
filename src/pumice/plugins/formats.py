@@ -234,11 +234,14 @@ FORMATS: tuple[FormatSpec, ...] = (
     ),
     # 老 Excel/PowerPoint 与 .doc 共用 OLE2 头——靠流名区分（见 _ole2_kind），
     # 以前都归到 doc，结果 `.xls` 被当 Word 渲染（research/16 §2.5-4）。
+    # `.xls` 走结构直读（research/19 M8）：calamine 认 BIFF8，产出 `TableBlock`。
+    # 此前走 `_RENDER`——LibreOffice 转 PDF 后单元格边界没了，表格结构全丢。
+    # `_RENDER` 留作兜底：calamine 读不了的（比如加密）仍能渲染出文本。
     FormatSpec(
         "xls",
         (".xls",),
         ("application/vnd.ms-excel",),
-        (_RENDER, _OCR_PDF),
+        (Tier(plugins=("office-legacy-sheet",)), _RENDER, _OCR_PDF),
         magic=(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",),
     ),
     FormatSpec(
@@ -262,11 +265,12 @@ FORMATS: tuple[FormatSpec, ...] = (
         (_RENDER, _OCR_PDF),
         verify=_container_verify("odt"),
     ),
+    # `.ods` 同样走 calamine（M8）：ODF 是 ZIP，calamine 靠 mimetype 条目识别。
     FormatSpec(
         "ods",
         (".ods",),
         ("application/vnd.oasis.opendocument.spreadsheet",),
-        (_RENDER, _OCR_PDF),
+        (Tier(plugins=("office-legacy-sheet",)), _RENDER, _OCR_PDF),
         verify=_container_verify("ods"),
     ),
     FormatSpec(

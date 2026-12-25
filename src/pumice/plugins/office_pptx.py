@@ -18,6 +18,7 @@ from pumice.plugins.common import (
     PARSED_BLOCKS_FIELDS,
     attach_basis,
     clamp_bbox,
+    docprops,
     open_zip_safely,
     parse_xml_bytes,
     precheck_xml_parts,
@@ -301,6 +302,8 @@ def parse_pptx(data: bytes, ctx: EngineContext) -> list[PageResult]:
     slide_h = float(presentation.slide_height or 0)
     comments = _comments_by_slide(archive)
     embeddings = _ole_embeddings(archive)
+    # M12：文档属性（docProps/core.xml + app.xml）。archive 关之前读。
+    properties = docprops(archive)
     archive.close()
 
     results: list[PageResult] = []
@@ -499,6 +502,9 @@ def parse_pptx(data: bytes, ctx: EngineContext) -> list[PageResult]:
             },
         }
         if index == 0:
+            if properties:
+                # 落 extra 不进核心 schema——文档属性是开放集合。
+                extra["engine__docprops"] = properties
             extra["engine__pptx"] = {
                 "slide_count": len(presentation.slides),
                 "embeddings": len(embeddings),

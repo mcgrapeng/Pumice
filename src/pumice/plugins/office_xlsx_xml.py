@@ -403,34 +403,12 @@ def _chart_values(node: Any | None) -> list[str]:
 
 
 def workbook_properties(archive: zipfile.ZipFile) -> dict[str, str]:
-    """工作簿属性（docProps/core.xml 与 app.xml）。只取展示字段，不访问外部。"""
-    props: dict[str, str] = {}
-    core = read_xml_part(archive, "docProps/core.xml")
-    if core is not None:
-        for key, tag in (
-            ("title", "dc:title"),
-            ("creator", "dc:creator"),
-            ("subject", "dc:subject"),
-            ("description", "dc:description"),
-            ("keywords", "cp:keywords"),
-            ("category", "cp:category"),
-            ("created", "dcterms:created"),
-            ("modified", "dcterms:modified"),
-        ):
-            node = core.find(_q(tag))
-            if node is not None and (node.text or "").strip():
-                props[key] = (node.text or "").strip()
-    app = read_xml_part(archive, "docProps/app.xml")
-    if app is not None:
-        for key, tag in (
-            ("application", "ep:Application"),
-            ("company", "ep:Company"),
-            ("app_version", "ep:AppVersion"),
-        ):
-            node = app.find(_q(tag))
-            if node is not None and (node.text or "").strip():
-                props[key] = (node.text or "").strip()
-    return props
+    """工作簿属性（`docProps/core.xml` 与 `app.xml`）。
+
+    委托 `common.docprops`——OOXML 三格式的 docProps 部件结构完全相同，
+    xlsx / docx / pptx 共用同一套读取（research/19 M12）。
+    """
+    return docprops(archive)
 
 
 def part_inventory(archive: zipfile.ZipFile) -> dict[str, int]:

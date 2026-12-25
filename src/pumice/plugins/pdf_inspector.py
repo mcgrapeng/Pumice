@@ -25,6 +25,7 @@ from pumice.plugins.pdf_blocks import (
     parse_markdown_blocks,
     squash,
 )
+from pumice.plugins.pdf_fidelity import document_fidelity
 from pumice.plugins.pdf_images import page_images
 from pumice.plugins.pdf_labels import document_info, label_for, page_labels
 from pumice.plugins.pdf_open import open_pdf
@@ -469,6 +470,8 @@ def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
     labels = page_labels(data)
     # M3：/Info 与 XMP 两套元数据，落 extra（不进核心 schema）。
     pdf_info = document_info(data)
+    # M1：8 类业务保真（outline / 批注 / AcroForm / 附件 / 签名 / JS / 线性化 / Tagged）。
+    pdf_fidelity = document_fidelity(data, target_pages)
     # 图片：每页的嵌入图（图表/插图）产 ImageBlock（research/16 记的缺口）。
     # 只带 image_id 哈希与 bbox，不出口字节（NFR-SEC-8）。
     images_by_page = page_images(data, set(target_pages) if targets is not None else None)
@@ -538,6 +541,10 @@ def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
         # 为准是消费方的产品决定）。落 extra 不进核心 schema——文档属性是开放
         # 集合，塞进 ParsedFile 会让契约跟着每个 PDF 工具的字段表漂。
         extra["engine__pdf_info"] = pdf_info
+    if pdf_fidelity:
+        # M1：落 extra 不进核心 schema——保真信息是文档属性，不是 RAG 检索单元；
+        # 批注与表单字段进 content[] 会被当成正文切 chunk。
+        extra["engine__pdf_fidelity"] = pdf_fidelity
     if ocr_reasons:
         extra[_OCR_REASONS_KEY] = ocr_reasons
     if results:

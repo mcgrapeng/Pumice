@@ -68,6 +68,51 @@ def _text_of(element: Any) -> str:
     return "".join(parts)
 
 
+def _revision_text(element: Any) -> str:
+    """修订节点里的文本：**包括** `w:delText`。
+
+    与 `_text_of` 的差别就是这一个标签——`_text_of` 给正文用（= 接受修订后的
+    视图：插入保留、删除丢弃），这里给修订明细用（要看到被删掉的原文）。
+    """
+    parts: list[str] = []
+    for node in element.iter():
+        tag = node.tag
+        if tag in (_q("w:t"), _q("w:delText"), _q("m:t")):
+            parts.append(node.text or "")
+    return "".join(parts)
+
+
+def _revisions_of(element: Any) -> list[dict[str, Any]]:
+    """段落里的修订明细：`w:ins`（插入）与 `w:del`（删除）。
+
+    落 `extra.pumice__revisions`，**不进核心 schema**（research/19 M5）——新增
+    `ContentOrigin` 值要动 schema，而修订是文档的审阅痕迹、正文之外的旁路信息：
+    RAG 检索要的是「接受修订后的正文」，不是「谁在什么时候删了什么」。
+
+    正文口径不变：插入的文本照常进块（现状如此），删除的文本不进块（现状如此）。
+    此前两者的差别**完全不可见**——插入与普通正文混在一起、删除的原文直接消失，
+    消费方拿到的文档像是「本来就这样」，无从知道它被改过。
+
+    `w:ins` / `w:del` 的 author/date 是可选属性，缺了就给 `None`（不猜）。
+    """
+    found: list[dict[str, Any]] = []
+    for kind in ("w:ins", "w:del"):
+        for node in element.iter(_q(kind)):
+            text = _revision_text(node).strip()
+            if not text:
+                continue
+            found.append(
+                {
+                    "kind": "insert" if kind == "w:ins" else "delete",
+                    "text": text,
+                    "author": node.get(_q("w:author")) or None,
+                    "date": node.get(_q("w:date")) or None,
+                    "id": node.get(_q("w:id")) or None,
+                }
+            )
+    return found
+
+
 def _cell_text(tc: Any) -> str:
     chunks: list[str] = []
     for child in tc:
