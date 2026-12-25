@@ -81,11 +81,18 @@ def test_key_runtime_packages_are_registered(runtime_licenses: dict):
         "react-dom",
         "framer-motion",
         "motion-dom",
-        "echarts",
         "cmdk",
         "lucide-react",
         "pdfjs-dist",
         "@base-ui/react",
+        # 新栈的四个关键包：dockview 的面板体系、zustand 的 store、
+        # animejs 的时间线、react-virtual 的虚拟化。它们压缩后名字不明显。
+        "dockview-react",
+        "dockview-core",
+        "zustand",
+        "animejs",
+        "@tanstack/react-virtual",
+        "@number-flow/react",
     ):
         assert name in runtime_licenses, f"{name} 在产物里但没登记许可"
 

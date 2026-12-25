@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import re
 from pathlib import Path
 
@@ -69,11 +70,11 @@ def test_clip_path_d_has_outer_and_hole_in_one_string(source: str):
     m = re.search(r"const clipPathD = useMemo\(\(\) => \{(.*?)\}, \[", source, re.S)
     assert m, "源码里找不到 clipPathD 的计算"
     body = m.group(1)
-    assert "outer" in body and "holes" in body, (
-        "clipPathD 应当把外框（outer）与选中块（holes）合成一个 d"
+    assert "outer" in body and "hole" in body, (
+        "clipPathD 应当把外框（outer）与选中块（hole）合成一个 d"
     )
-    assert re.search(r"return\s+`\$\{outer\}\s+\$\{holes\}`", body), (
-        "clipPathD 应当把 outer 与 holes 用空格拼成同一个 d——"
+    assert re.search(r"return\s+`\$\{outer\}\s+\$\{hole\}`", body), (
+        "clipPathD 应当把 outer 与 hole 用空格拼成同一个 d——"
         "分成两个 shape 就挖不出洞"
     )
 
@@ -112,14 +113,15 @@ def test_selection_scrolls_to_the_block_not_the_page():
     viewport = (REPO / "frontend" / "src" / "components" / "DocumentViewport.tsx").read_text(
         encoding="utf-8"
     )
-    # 不能再有「滚整页居中」这条主路径（无 bbox 的回退分支允许存在）。
-    assert 'scrollIntoView({ behavior: "smooth", block: "center" })' in viewport, (
-        "选中断言里已经没有居中整页的滚动了——确认这是回退分支，"
-        "主路径必须按 bbox 精确滚动"
+    # 不能再有「滚整页居中」这条主路径。虚拟化之后整页的偏移走
+    # `measurementsCache[...].start`，无 bbox 的回退分支允许存在，但主路径
+    # 必须按 bbox 换算页内偏移。
+    assert 'scrollIntoView({ behavior: "smooth", block: "center" })' not in viewport, (
+        "选中断言里出现了居中整页的滚动——主路径必须按 bbox 精确滚动"
     )
-    # 主路径要按 bbox 换算偏移。
-    assert "b.y0 * pageH" in viewport, "选中滚动没有用 bbox 换算页内偏移"
-    assert "b.x0 * pageW" in viewport, "选中滚动没有用 bbox 换算页内横向偏移"
+    # 主路径要按 bbox 换算偏移（0..1 归一化 × 页面渲染尺寸）。
+    assert "block.bbox.y0 * view.height" in viewport, "选中滚动没有用 bbox 换算页内偏移"
+    assert "block.bbox.x0 * view.width" in viewport, "选中滚动没有用 bbox 换算页内横向偏移"
     # 必须滚到滚动容器上，而不是靠 scrollIntoView 推算。
     assert "scroller.scrollTo(" in viewport, "选中滚动没有精确控制滚动容器的位置"
     # 目标位置：把块放在视口偏上 1/3 处，上方留白给上下文。
@@ -136,23 +138,23 @@ def test_bundle_is_fresh(bundle: str):
 
 
 def test_no_external_resource_urls(bundle: str):
-    """产物里不能有外网资源地址（私有化环境无外网）。"""
-    allowed = (
-        "w3.org",
-        "react.dev",
-        "motion.dev",
-        "tailwindcss.com",
-        "example.com",
-        "foo.bar",
-        "apache.org",
-        "xfa.org",
-        "adobe.com",
-        "github.com",
-        "mozilla.org",
-        "base-ui.com",
+    """产物里不能有外网资源地址（私有化环境无外网）。
+
+    白名单只有一份：`frontend/scripts/check-external-refs.py` 的 ALLOWED_HOSTS。
+    以前这里手写了一份，两边一漂就对不上——CI 看到的外网引用跟测试不一样。
+    """
+    spec = importlib.util.spec_from_file_location(
+        "check_external_refs",
+        REPO / "frontend" / "scripts" / "check-external-refs.py",
     )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
     for host in re.findall(r"https?://([a-zA-Z0-9.-]+)", bundle):
-        assert any(host.endswith(h) for h in allowed), f"产物里有外网引用：{host}"
+        assert any(host.endswith(h) for h in module.ALLOWED_HOSTS), (
+            f"产物里有外网引用：{host}"
+        )
 
 
 def test_text_layer_is_wired_into_the_viewport():
@@ -166,10 +168,16 @@ def test_text_layer_is_wired_into_the_viewport():
 
 
 def test_text_layer_css_exists():
-    """文字层样式必须在：没有它就只是叠了一堆可见的重复文字。"""
-    css = (REPO / "frontend" / "src" / "index.css").read_text(encoding="utf-8")
-    assert ".textLayer" in css, "index.css 里没有文字层样式"
+    """文字层样式必须在：没有它就只是叠了一堆可见的重复文字。
+
+    样式拆到了 `styles/pdf.css`（入口 `index.css` 用 @import 引它）。
+    """
+    css = (REPO / "frontend" / "src" / "styles" / "pdf.css").read_text(encoding="utf-8")
+    assert ".textLayer" in css, "pdf.css 里没有文字层样式"
     assert ".textLayer :is(span, br)" in css, "文字层的 span 没设透明/定位"
+    # 入口必须真的引它，否则样式不进产物。
+    index = (REPO / "frontend" / "src" / "index.css").read_text(encoding="utf-8")
+    assert "./styles/pdf.css" in index, "index.css 没有 @import pdf.css"
 
 
 def test_table_blocks_render_real_html():
@@ -178,10 +186,16 @@ def test_table_blocks_render_real_html():
         encoding="utf-8"
     )
     assert "dangerouslySetInnerHTML" in table, "表格块没有渲染 HTML"
+    # 表格在块列表里**就地展开**（那里有横向空间），不在侧栏重复渲染。
+    blocks = (REPO / "frontend" / "src" / "components" / "BlockList.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert "BlockTable" in blocks, "块列表没有用真表格渲染"
+    # 侧栏不得重复渲染同一张表——两张表各滚各的，且窄栏里会逐字换行。
     bar = (REPO / "frontend" / "src" / "components" / "BlockDetailBar.tsx").read_text(
         encoding="utf-8"
     )
-    assert "BlockTable" in bar, "底栏没有用真表格渲染"
+    assert "BlockTable" not in bar, "详情栏重复渲染了表格（应只在块列表就地展开）"
 
 
 def test_text_formats_have_a_source_view():
@@ -194,9 +208,16 @@ def test_text_formats_have_a_source_view():
 
 
 def test_process_panel_consumes_progress_telemetry():
-    """耗时遥测要真的用在界面上，不能只躺在 DB 里。"""
-    panel = (REPO / "frontend" / "src" / "components" / "ProcessPanel.tsx").read_text(
+    """耗时遥测要真的用在界面上，不能只躺在 DB 里。
+
+    面板从 `ProcessPanel` 换成了 `PageGrid`（逐页进度网格 + 降级链时间线），
+    消费的还是同一份 `progress.stages / tiers / pages`。
+    """
+    panel = (REPO / "frontend" / "src" / "components" / "PageGrid.tsx").read_text(
         encoding="utf-8"
     )
     assert "stages" in panel and "tiers" in panel, "解析过程面板没有消费 stages/tiers"
     assert "fallback" in panel, "面板没标近似值标记"
+    # 降级链必须读 `engine`——`router.py` 写的是 `engine` 不是 `plugin`。
+    # 上一版读 `tier.plugin`，结果每档都显示成「档 N」，引擎名永不出现。
+    assert "tier.engine" in panel, "降级链读的不是 engine 字段（会显示成「档 N」）"

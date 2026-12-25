@@ -3,8 +3,11 @@ import { createContext, useCallback, useContext, useEffect, useState } from "rea
 /**
  * 主题。
  *
- * 默认跟随系统，但客户内网环境常是受控桌面，系统主题不可控——
- * 所以提供显式切换，切换结果存 localStorage。
+ * **默认浅色**，不是跟随系统：使用场景是内网办公室白天、经常投屏演示、
+ * 截图要贴进验收报告——这三件事都要求浅色。客户内网常是受控桌面，系统主题
+ * 本来就不可控，跟着它走等于把界面交给一个随机值。
+ *
+ * 用户可以显式切到深色（长时间盯屏）或「跟随系统」，选择存 localStorage。
  *
  * 实现方式：给 <html> 加 data-theme，CSS 里按属性选择器覆盖 token。
  * 不用 class，避免与 Tailwind 的 dark: 变体冲突。
@@ -20,15 +23,16 @@ interface ThemeContextValue {
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
-  theme: "system",
-  resolved: "dark",
+  theme: "light",
+  resolved: "light",
   setTheme: () => {},
 });
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setThemeState] = useState<Theme>(() => {
     const stored = localStorage.getItem(STORAGE_KEY);
-    return stored === "dark" || stored === "light" || stored === "system" ? stored : "system";
+    // 没存过就是浅色——只有用户显式选过才尊重他的选择。
+    return stored === "dark" || stored === "light" || stored === "system" ? stored : "light";
   });
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia("(prefers-color-scheme: dark)").matches,

@@ -1,0 +1,215 @@
+/*
+ * 设计 token —— Pumice 解析质检台
+ *
+ * 两套表面共用一份色板，只换密度：
+ *
+ *   data-surface="pipeline"  流水线台（落地页 / 任务台）
+ *       主视觉是逐页进度网格。看的是「现在系统在干什么、哪几个卡住了」。
+ *       密度松，格子要大到能看清状态形状。
+ *
+ *   data-surface="trace"     溯源台（审阅页）
+ *       主视觉是原文↔结果对照。看的是「这个块对应原文哪一块」。
+ *       密度紧，正文是主角，元数据压到一行小字。
+ *
+ * 三条硬纪律（比色值本身重要）：
+ *
+ * 1. **中性面彩度锁 ≤ 0.015**，统一偏冷（hue 250）。彩度预算全部留给
+ *    语义色——正文压在中性面上，不压在一层色雾上。
+ * 2. **块类型与质量分级不共享色相带**。块类型走 250 / 165 / 320，
+ *    质量分级走 150→25。两者同屏出现也不误读。
+ * 3. **状态用形状 + 颜色双编码**。色觉障碍用户靠形状也能分，不能只靠颜色。
+ *
+ * 浅色是默认（内网办公室白天、经常投屏、截图贴验收报告）。暗色是独立调过
+ * 的一套，不是浅色反相。
+ */
+
+@theme {
+  /* ── 中性面 ── */
+  --color-canvas: oklch(0.975 0.004 250);
+  --color-canvas-sunk: oklch(0.948 0.006 250);
+  --color-surface: oklch(1 0 0);
+  --color-surface-raised: oklch(0.968 0.005 250);
+  --color-surface-hover: oklch(0.955 0.006 250);
+  --color-ink: oklch(0.2 0.012 250);
+  --color-ink-muted: oklch(0.44 0.014 250);
+  /*
+   * 对比度纪律：文字色压**四个背景**（canvas / canvas-sunk / surface /
+   * surface-raised）全部 ≥ 4.5:1，控件边框 ≥ 3:1。按最坏背景取值，不按
+   * canvas 单点——否则压 canvas 过了、压 surface-raised 就差 0.1。
+   *
+   *   ink-subtle  压四个背景最坏 4.59
+   *   warn        压四个背景最坏 4.60
+   *   idle        压四个背景最坏 4.59
+   *   line-control 压四个背景最坏 3.05
+   */
+  --color-ink-subtle: oklch(0.527 0.014 250);
+  /*
+   * 边框分三档，语义不同、阈值不同：
+   *
+   *   line         分隔线（表格行线、面板边界）。纯装饰——WCAG 1.4.11 不要求
+   *                装饰性分隔线达 3:1，压到 3:1 会变成一条抢视线的深灰线。
+   *   line-strong  浮层边界（抽屉、弹出层）。浮层本身靠阴影分层，边框只是
+   *                辅助；仍不按控件标准要求。
+   *   line-control 控件边框（输入框、按钮、复选框）。用户要靠它认出「这里
+   *                能点/能输」，**必须** ≥ 3:1。
+   */
+  --color-line: oklch(0.9 0.006 250);
+  --color-line-strong: oklch(0.78 0.01 250);
+  --color-line-control: oklch(0.626 0.012 250);
+
+  /* ── 强调色：单一 hue 255，不进质量档的色相带 ── */
+  --color-accent: oklch(0.52 0.16 255);
+  --color-accent-hover: oklch(0.46 0.16 255);
+  --color-accent-fg: oklch(0.99 0.002 255);
+  --color-accent-wash: oklch(0.95 0.03 255);
+
+  /* ── 状态（全部 ≥ 4.5:1 压 canvas，可当文字用） ── */
+  --color-ok: oklch(0.5 0.13 150);
+  --color-warn: oklch(0.535 0.14 70);
+  --color-danger: oklch(0.52 0.19 25);
+  --color-info: oklch(0.52 0.13 240);
+  --color-idle: oklch(0.527 0.012 250);
+
+  /* ── 块类型：等明度、近似彩度，只靠色相区分 ── */
+  --color-block-text: oklch(0.5 0.14 250);
+  --color-block-table: oklch(0.5 0.11 165);
+  --color-block-image: oklch(0.5 0.15 320);
+  --color-block-other: oklch(0.55 0.015 250);
+
+  /* ── 质量分级：明度与色相都单调（150→25），色觉障碍靠明度也能排序 ── */
+  --color-grade-excellent: oklch(0.52 0.13 150);
+  --color-grade-good: oklch(0.53 0.125 130);
+  --color-grade-fair: oklch(0.55 0.125 75);
+  --color-grade-poor: oklch(0.5 0.19 25);
+  --color-grade-unknown: oklch(0.6 0.012 250);
+
+  /* ── 降级链档位：档位越深越靠后。全屏只出现在进度网格与时间线上 ── */
+  --color-tier-0: oklch(0.52 0.13 240);
+  --color-tier-1: oklch(0.52 0.13 200);
+  --color-tier-2: oklch(0.55 0.14 70);
+  --color-tier-3: oklch(0.52 0.17 35);
+
+  /* ── 结论三档：各自一个色相 + 各自的图标，全站只出现在结论条上 ── */
+  --color-verdict-pass: oklch(0.48 0.13 150);
+  --color-verdict-review: oklch(0.54 0.14 65);
+  --color-verdict-degraded: oklch(0.5 0.16 35);
+
+  /* ── 圆角：工作面，不追求大圆角 ── */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --radius-pill: 999px;
+
+  /* ── 阴影：带偏移与软模糊。零偏移的光晕是装饰，不是深度 ── */
+  --shadow-sm: 0 1px 2px oklch(0.2 0.02 250 / 6%);
+  --shadow-md: 0 1px 2px oklch(0.2 0.02 250 / 6%), 0 6px 18px oklch(0.2 0.02 250 / 8%);
+  --shadow-lg: 0 2px 4px oklch(0.2 0.02 250 / 8%), 0 16px 44px oklch(0.2 0.02 250 / 16%);
+
+  /* ── 字体 ── */
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-mono:
+    ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, "Liberation Mono",
+    monospace;
+
+  /* ── 字号：正文是主角，元数据压到一行小字 ── */
+  --text-micro: 10.5px;
+  --text-micro--line-height: 1.35;
+  --text-meta: 11.5px;
+  --text-meta--line-height: 1.4;
+  --text-ui: 13px;
+  --text-ui--line-height: 1.5;
+  --text-body: 14px;
+  --text-body--line-height: 1.65;
+  --text-lead: 16px;
+  --text-lead--line-height: 1.5;
+  --text-figure: 22px;
+  --text-figure--line-height: 1.15;
+  --text-figure--font-weight: 580;
+
+  /* ── 动效曲线与时长 ── */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-slow: 260ms;
+
+  /* ── 密度：流水线台默认（松），溯源台覆盖为紧 ── */
+  --density-row: 44px;
+  --density-cell-x: 14px;
+  --density-gap: 12px;
+  --density-pad: 20px;
+  --density-grid-cell: 18px;
+  --density-grid-gap: 3px;
+}
+
+/* 暗色：独立一组，不是浅色反相。彩度预算同样留给语义色。 */
+:root[data-theme="dark"] {
+  --color-canvas: oklch(0.16 0.008 250);
+  --color-canvas-sunk: oklch(0.135 0.008 250);
+  --color-surface: oklch(0.2 0.01 250);
+  --color-surface-raised: oklch(0.24 0.012 250);
+  --color-surface-hover: oklch(0.26 0.012 250);
+  --color-ink: oklch(0.955 0.004 250);
+  --color-ink-muted: oklch(0.75 0.012 250);
+  /* ink-subtle 压六个背景（含 surface-hover / accent-wash）最坏 4.70；0.62 时
+   * 压 accent-wash 只有 4.00、压 surface-hover 4.27。ink-muted(0.75) 与它的可
+   * 分辨度随之从 1.64 降到 1.40，三级层级仍在，差值由字号承担。 */
+  --color-ink-subtle: oklch(0.66 0.014 250);
+  --color-line: oklch(0.31 0.012 250);
+  --color-line-strong: oklch(0.44 0.016 250);
+  /* 控件边框 ≥ 3:1 压 canvas(0.16)：最小 L 是 0.482，取 0.49 留余量。 */
+  --color-line-control: oklch(0.525 0.016 250);
+
+  --color-accent: oklch(0.72 0.14 255);
+  --color-accent-hover: oklch(0.77 0.12 252);
+  --color-accent-fg: oklch(0.17 0.02 258);
+  --color-accent-wash: oklch(0.28 0.05 255);
+
+  --color-ok: oklch(0.74 0.14 150);
+  --color-warn: oklch(0.79 0.14 75);
+  --color-danger: oklch(0.66 0.18 25);
+  --color-info: oklch(0.74 0.12 240);
+  /* ≥ 4.5:1 压 canvas(0.16)：最小 L 是 0.578，取 0.59 留余量。 */
+  --color-idle: oklch(0.623 0.012 250);
+
+  --color-block-text: oklch(0.78 0.11 250);
+  --color-block-table: oklch(0.78 0.1 165);
+  --color-block-image: oklch(0.78 0.11 320);
+  --color-block-other: oklch(0.64 0.015 250);
+
+  --color-grade-excellent: oklch(0.8 0.14 150);
+  --color-grade-good: oklch(0.79 0.135 130);
+  --color-grade-fair: oklch(0.78 0.14 75);
+  --color-grade-poor: oklch(0.69 0.18 25);
+  --color-grade-unknown: oklch(0.64 0.012 250);
+
+  --color-tier-0: oklch(0.74 0.12 240);
+  --color-tier-1: oklch(0.74 0.12 200);
+  --color-tier-2: oklch(0.78 0.14 70);
+  --color-tier-3: oklch(0.7 0.16 35);
+
+  --color-verdict-pass: oklch(0.76 0.14 150);
+  --color-verdict-review: oklch(0.8 0.14 65);
+  --color-verdict-degraded: oklch(0.72 0.15 35);
+
+  --shadow-sm: 0 1px 2px oklch(0 0 0 / 30%);
+  --shadow-md: 0 1px 2px oklch(0 0 0 / 30%), 0 6px 18px oklch(0 0 0 / 28%);
+  --shadow-lg: 0 2px 4px oklch(0 0 0 / 34%), 0 16px 44px oklch(0 0 0 / 42%);
+}
+
+/*
+ * 溯源台密度：一屏里要放原文 + 结果 + 详情三栏，正文不能被元数据挤成两行。
+ * 只改密度变量，色板与上面完全同源——两套表面看起来是一家人。
+ */
+[data-surface="trace"] {
+  --density-row: 30px;
+  --density-cell-x: 10px;
+  --density-gap: 8px;
+  --density-pad: 12px;
+  --density-grid-cell: 12px;
+  --density-grid-gap: 2px;
+}

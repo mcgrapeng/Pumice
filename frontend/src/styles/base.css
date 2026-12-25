@@ -1,0 +1,192 @@
+/*
+ * 基础层：reset、滚动条、焦点、动效分级、浮层。
+ *
+ * 动效分三级，由 `<html data-motion>` 控制：
+ *
+ *   full    默认。全部效果开。
+ *   lite    关掉 backdrop-filter、逐页 filter、layout 投影；虚拟化必开。
+ *   static  再关掉 shimmer、数字滚动、图表动画。
+ *
+ * 三个来源取或：`prefers-reduced-motion` ∨ 界面内开关 ∨ 运行时低性能探针。
+ * 客户内网常是受控桌面，系统偏好本身是随机值——所以界面内开关是必需品，
+ * 不是可选项。
+ *
+ * 分级只关**成本**（软件合成下每帧重算的东西），不关**信息**：
+ * 颜色、透明度、状态形状在三级下完全一致。动效是装饰时关掉它无损失。
+ */
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    border-color: var(--color-line);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: var(--text-ui);
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  ::selection {
+    background: color-mix(in oklch, var(--color-accent) 24%, transparent);
+  }
+
+  /* 滚动条：细、不抢视线。浏览器默认滚动条不属于任何设计系统。 */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-line-strong) transparent;
+  }
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-line-strong);
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* 数字等宽：表格里的 1/7 一多，不等宽人眼会误判大小。硬要求。 */
+  .tnum {
+    font-variant-numeric: tabular-nums slashed-zero;
+  }
+
+  /* 表头：大写 + 宽字距，用形状而不是底色块分层（底色块会和行线打架）。 */
+  .th {
+    font-size: var(--text-meta);
+    line-height: 1.35;
+    letter-spacing: 0.05em;
+    font-weight: 560;
+    color: var(--color-ink-subtle);
+  }
+
+  /*
+   * 浮层底：只在**浮在一级面板之上**的少数层用（顶栏、浮层、抽屉）。
+   * 表格与数据密集面不用——滚动时会透出底下的内容，看着像残影。
+   *
+   * backdrop-filter 只写标准属性：同时写 -webkit- 前缀会让 Lightning CSS
+   * 去重时只保留带前缀的那个，而 Chrome 只认标准属性。
+   */
+  .overlay {
+    background: color-mix(in oklch, var(--color-surface) 88%, transparent);
+    backdrop-filter: blur(12px) saturate(140%);
+    border: 1px solid color-mix(in oklch, var(--color-line) 80%, transparent);
+    box-shadow: var(--shadow-md);
+  }
+
+  /*
+   * 骨架屏。
+   *
+   * 动画**不是无限循环**：`shimmer-sweep` 只播 3 次（约 3.6 s）就停成静态。
+   * 无限循环的骨架在软件合成下是常驻的每帧重绘，而骨架通常 300 ms 内就
+   * 该消失——真卡住了无限动画也只是让人更烦躁。
+   */
+  .shimmer {
+    position: relative;
+    overflow: hidden;
+    background: color-mix(in oklch, var(--color-surface-raised) 80%, transparent);
+  }
+  .shimmer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, oklch(1 0 0 / 10%), transparent);
+    transform: translateX(-100%);
+    animation: shimmer-sweep 1.2s var(--ease-in-out) 3;
+  }
+
+  /*
+   * 结论条：三档各有色相 + 各自的图标。
+   *
+   * 色觉障碍用户靠图标也能分——不能只靠颜色。形状（图标）+ 颜色 + 文案
+   * 三重编码。
+   */
+  .verdict {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border: 1.5px solid currentColor;
+    border-radius: var(--radius-md);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    background: color-mix(in oklch, var(--color-surface) 92%, transparent);
+  }
+}
+
+@keyframes shimmer-sweep {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/*
+ * ── 动效分级 ──
+ *
+ * lite / static 下关掉的是**成本**，不是信息。
+ */
+
+/* 背景滤镜：软件合成下每帧重算，底下还是不断变化的 canvas。 */
+:root[data-motion="lite"] .overlay,
+:root[data-motion="static"] .overlay {
+  backdrop-filter: none;
+  background: var(--color-surface);
+}
+
+/* 逐页 filter 层：2000 页 = 2000 个离屏表面。lite 下改直接换色。 */
+:root[data-motion="lite"] .filter-layer,
+:root[data-motion="static"] .filter-layer {
+  filter: none !important;
+}
+
+/* 骨架动画：static 下停掉。lite 保留（transform 在合成层，成本低）。 */
+:root[data-motion="static"] .shimmer::after {
+  animation: none;
+  opacity: 0.4;
+  transform: none;
+}
+
+/* 系统偏好是硬门：位置与运动类动画停掉，颜色/透明度/渐变保留。 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.15s !important;
+    scroll-behavior: auto !important;
+  }
+  .shimmer::after {
+    animation: none;
+    opacity: 0.4;
+    transform: none;
+  }
+}
+
+/* hover 动效门控在精细指针上。触屏点一下就会触发 hover，误触发看着像 bug。 */
+@media not all and (hover: hover) and (pointer: fine) {
+  .hover-only {
+    display: none !important;
+  }
+}

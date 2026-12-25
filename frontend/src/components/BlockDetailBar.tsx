@@ -1,15 +1,21 @@
-import { motion } from "motion/react";
 import type { ContentBlock } from "@/api";
-import { BLOCK_COLORS, stripHtml } from "@/lib/utils";
-import { BlockTable } from "./BlockTable";
+import {
+  BLOCK_COLORS,
+  blockLabel,
+  headingLabel,
+  originLabel,
+  stripHtml,
+} from "@/lib/utils";
 
 /**
- * 底栏：选中块的详情。
+ * 选中块的详情。
  *
- * 悬停展开。用 height:auto 的方式靠 clip-path 裁切，不动 height（触发重排）。
+ * **说人话**：schema 里的 `content_origin`（body/title/table）、`heading_level`、
+ * bbox 四位小数都是数据契约的字段名，不是界面语言。这里全部换成人话，
+ * 原始坐标只以「相对位置」的形式给出（页面上偏左/偏上），不给数字。
  *
- * 表格块直接渲染真表格（而不是 stripHtml 成一行字）：行列合并丢了就没有
- * 「表」了，客户没法判断解析出来的结构对不对。
+ * 表格块**不在这里重复渲染**：它已经在块列表里就地展开了（那里有横向
+ * 空间）。这里只有 18–26% 宽，同一张表再塞一遍只会是一列竖排。
  */
 export function BlockDetailBar({
   block,
@@ -18,57 +24,85 @@ export function BlockDetailBar({
   block: ContentBlock | undefined;
   index: number | null;
 }) {
-  const open = block !== undefined && index !== null;
-  const isTable = block?.type === "table" && !!block.html;
-  const text = block
-    ? block.type === "table"
-      ? stripHtml(block.html || "")
-      : (block.text || "")
-    : "";
+  if (!block || index === null) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-2 px-4 py-8 text-center">
+        <p className="text-[13px] text-[var(--color-ink-subtle)]">
+          在原文或结果里选一个块
+        </p>
+        <p className="text-[var(--text-meta)] text-[var(--color-ink-subtle)]">
+          详情会出现在这里
+        </p>
+      </div>
+    );
+  }
+
+  const color = BLOCK_COLORS[block.type] ?? "var(--color-block-other)";
+  const heading = headingLabel(block.heading_level);
+  const origin = originLabel(block.content_origin);
+  const text = block.type === "table" ? stripHtml(block.html || "") : block.text || "";
 
   return (
-    <motion.footer
-      className="glass-raised z-10 shrink-0 overflow-hidden border-t"
-      initial={false}
-      animate={{ height: open ? (isTable ? 200 : 108) : 0, opacity: open ? 1 : 0 }}
-      transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
-    >
-      {block && (
-        <div className="flex h-full items-start gap-3 px-4 py-2.5">
-          <span
-            className="mt-1 h-2 w-2 shrink-0 rounded-full"
-            style={{ background: BLOCK_COLORS[block.type] ?? BLOCK_COLORS.text }}
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 text-[11px] text-[var(--color-fg-subtle)]">
-              <span className="font-mono">#{index! + 1}</span>
-              <span>{block.type}</span>
-              <span>第 {block.page_number + 1} 页</span>
-              {block.content_origin && <span>· {block.content_origin}</span>}
-              {block.heading_level != null && <span>· H{block.heading_level}</span>}
-              {block.bbox && (
-                <span className="font-mono">
-                  · x {block.bbox.x0.toFixed(3)}–{block.bbox.x1.toFixed(3)} · y{" "}
-                  {block.bbox.y0.toFixed(3)}–{block.bbox.y1.toFixed(3)}
-                </span>
-              )}
-            </div>
-            {isTable ? (
-              <BlockTable
-                html={block.html || ""}
-                className="mt-1 max-h-[130px] text-[12px]"
-              />
-            ) : (
-              <p className="mt-1 line-clamp-3 text-[12px] leading-relaxed text-[var(--color-fg-muted)]">
-                {text}
-              </p>
-            )}
-          </div>
-          <span className="shrink-0 rounded border border-[var(--color-border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--color-fg-subtle)]">
-            j / k 切换 · Esc 取消
-          </span>
-        </div>
+    <div className="space-y-3 p-3.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="h-2.5 w-2.5 shrink-0 rounded-[2px]" style={{ background: color }} />
+        <span className="text-[13px] font-semibold">{blockLabel(block.type)}</span>
+        {heading && (
+          <span className="text-[var(--text-meta)] text-[var(--color-ink-muted)]">{heading}</span>
+        )}
+        {origin && origin !== blockLabel(block.type) && (
+          <span className="text-[var(--text-meta)] text-[var(--color-ink-muted)]">{origin}</span>
+        )}
+        <span className="ml-auto text-[var(--text-meta)] text-[var(--color-ink-subtle)]">
+          第 {block.page_number + 1} 页
+        </span>
+      </div>
+
+      {!block.bbox && (
+        <p className="rounded-[var(--radius-md)] border border-[var(--color-line)] bg-[var(--color-surface)] px-2.5 py-2 text-[12px] leading-snug text-[var(--color-ink-muted)]">
+          这个块没有对应到原文位置，所以不能在原文上高亮。
+        </p>
       )}
-    </motion.footer>
+
+      {block.type === "table" ? (
+        <p className="text-[13px] leading-[1.65] text-[var(--color-ink-subtle)]">
+          表格已在块列表里就地展开（那里有横向空间）。
+        </p>
+      ) : (
+        <p className="whitespace-pre-wrap text-[13.5px] leading-[1.65] text-[var(--color-ink-muted)]">
+          {text || "（空）"}
+        </p>
+      )}
+
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-[var(--color-line)] pt-3 text-[var(--text-meta)]">
+        <dt className="text-[var(--color-ink-subtle)]">序号</dt>
+        <dd className="tnum font-mono text-[var(--color-ink-muted)]">{index + 1}</dd>
+        {block.bbox && (
+          <>
+            <dt className="text-[var(--color-ink-subtle)]">原文位置</dt>
+            <dd className="text-[var(--color-ink-muted)]">
+              {describePosition(block.bbox)}
+            </dd>
+          </>
+        )}
+      </dl>
+    </div>
   );
+}
+
+/**
+ * bbox → 人话。
+ *
+ * 不给「x0 0.1234 y0 0.5678」——操作员读不出四位小数在页面哪里。
+ * 说「页面上部偏左」他能立刻在原文里找到。
+ */
+function describePosition(bbox: { x0: number; y0: number; x1: number; y1: number }): string {
+  const cx = (bbox.x0 + bbox.x1) / 2;
+  const cy = (bbox.y0 + bbox.y1) / 2;
+  const vertical = cy < 0.33 ? "上部" : cy < 0.67 ? "中部" : "下部";
+  const horizontal = cx < 0.33 ? "偏左" : cx < 0.67 ? "居中" : "偏右";
+  const w = bbox.x1 - bbox.x0;
+  const h = bbox.y1 - bbox.y0;
+  const size = w > 0.7 && h > 0.7 ? "，占满整页" : w > 0.6 ? "，横跨整行" : "";
+  return `页面${vertical}${horizontal}${size}`;
 }

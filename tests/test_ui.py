@@ -27,6 +27,44 @@ def test_ui_index_is_served(client: TestClient):
     assert "Pumice 解析可视化" in response.text
 
 
+def test_ui_deep_links_serve_the_app_shell(client: TestClient):
+    """深链接刷新要回到页面，不能 404。
+
+    操作台是多页应用（`/ui/files`、`/ui/jobs/<id>`、`/ui/settings`）。
+    用户刷新或把 URL 发给同事时，服务端必须把 index.html 送过去让前端
+    路由接手——否则一刷新就 404，多页就退化成了「只能从首页点进去」。
+    """
+    for path in ("/ui/files", "/ui/tasks", "/ui/settings", "/ui/jobs/abc123"):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert "text/html" in response.headers["content-type"], path
+        assert "Pumice 解析可视化" in response.text, path
+
+
+def test_ui_fallback_does_not_shadow_the_api(client: TestClient):
+    """SPA 回退不能吃掉 `/ui/api/*`。
+
+    FastAPI 按注册顺序匹配路由：catch-all 挂在 API 之前会把整块 API
+    变成 HTML。这里钉的是「API 依旧返回 JSON」，不只是 200。
+    """
+    # 这个 fixture 带的是 API Key 不是 UI 会话，所以 /ui/api/* 会 401/403——
+    # 关键是它**依旧是 JSON 错误**，没有被 catch-all 换成 HTML。
+    response = client.get("/ui/api/engines")
+    assert response.status_code in (401, 403)
+    assert response.headers["content-type"].startswith("application/json")
+    assert "error" in response.json()
+
+
+def test_ui_fallback_rejects_missing_assets(client: TestClient):
+    """不存在的资源文件要 404，不能返回 index.html。
+
+    否则浏览器会收到一个 MIME 为 text/html 的 “JS 文件”，报的错是
+    「Expected a JavaScript-or-Wasm module script」——离真正的原因很远。
+    """
+    response = client.get("/ui/assets/definitely-not-here.js")
+    assert response.status_code == 404
+
+
 def test_ui_redirects_to_directory_form(client: TestClient):
     """`/ui` 要重定向到 `/ui/`。
 
@@ -111,7 +149,10 @@ def test_build_assets_are_mounted(client: TestClient):
         return  # 没编译过构建产物，跳过
 
     index = (DIST_ASSETS.parent / "index.html").read_text(encoding="utf-8")
-    assert "./assets/" in index, "构建产物要用相对路径引用 assets"
+    # 绝对路径（`/ui/assets/`）而非相对（`./assets/`）：操作台是多页应用，
+    # 深链接刷新时浏览器会用当前 URL 解析相对引用，`./assets/` 会变成
+    # `/ui/jobs/assets/...` 而全部 404。
+    assert "/ui/assets/" in index, "构建产物要用绝对路径引用 assets"
 
     # 取一个真实存在的资源，验证挂载可用。
     asset = next(p.name for p in DIST_ASSETS.iterdir() if p.suffix == ".js")

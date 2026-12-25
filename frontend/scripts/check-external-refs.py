@@ -35,6 +35,8 @@ ALLOWED_HOSTS = (
     "github.com",  # 许可证与文档链接
     "mozilla.org",  # pdf.js 的 Mozilla 引用
     "base-ui.com",  # Base UI 的 production-error 提示链接
+    "reactrouter.com",  # react-router 的「必须在 data router 内使用」报错链接
+    "localhost",  # react-router 内部 `new URL("http://localhost")` 的解析基准，从不发请求
 )
 
 URL_PATTERN = re.compile(r"https?://([a-zA-Z0-9.-]+)")

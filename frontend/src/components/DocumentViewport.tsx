@@ -1,19 +1,36 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { Minus, Plus, Scan } from "lucide-react";
 import { fetchSourceBlob } from "@/api";
-import type { ParseResult } from "@/api";
+import type { BlockFilter, ParseResult } from "@/api";
 import { TraceLayer, type TraceItem } from "./TraceLayer";
-import { EmptyState } from "./EmptyState";
+import { useMotionTier } from "@/motion";
 import { cn } from "@/lib/utils";
-import type { BlockFilter } from "./InspectorPanel";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
+
+/**
+ * pdf.js 的附加资源基址。
+ *
+ * **必须是绝对路径**：相对路径（`new URL("./vendor/pdfjs/", location.href)`）
+ * 在深链 `/ui/jobs/abc` 下会解析成 `/ui/jobs/vendor/pdfjs/`——404，CJK 非嵌入
+ * 字体与 JPEG2000 扫描件整页空白。上一版就是这么写的，审阅页一刷新就白页。
+ * 与 `vite.config.ts` 的 `base: "/ui/"` 同口径。
+ */
+const ASSET_BASE = "/ui/vendor/pdfjs/";
 
 interface PageView {
   pageNumber: number;
   width: number;
   height: number;
+}
+
+/** 缩放档位。`null` = 自适应（按容器宽度反算）。 */
+export interface DocumentViewportHandle {
+  /** 滚到指定页（0 基）。导航栏与页码输入框用它。 */
+  jumpToPage: (page: number) => void;
 }
 
 export function DocumentViewport({
@@ -25,6 +42,8 @@ export function DocumentViewport({
   onSelect,
   onHover,
   onReady,
+  onPageChange,
+  handleRef,
 }: {
   jobId: string;
   result: ParseResult | null;
@@ -34,54 +53,43 @@ export function DocumentViewport({
   onSelect: (index: number | null) => void;
   onHover: (index: number | null) => void;
   onReady: () => void;
+  /** 当前可见页变化（给导航栏用）。 */
+  onPageChange?: (page: number) => void;
+  /** 把 `jumpToPage` 交给父组件（导航栏要调）。`current` 可读可写即可。 */
+  handleRef?: { current: DocumentViewportHandle | null };
 }) {
+  const { tier } = useMotionTier();
   const [pdf, setPdf] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
-  const [pages, setPages] = useState<PageView[]>([]);
-  const [scale, setScale] = useState(1.4);
+  const [pageViews, setPageViews] = useState<PageView[]>([]);
+  const [scale, setScale] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  /** 页面渲染自哪里：原文（PDF）还是服务端渲染视图（Office）。 */
   const [sourceKind, setSourceKind] = useState<"source" | "render">("source");
-  /** 文本类格式（markdown/txt）的原文——它们渲染不成 PDF，直接给源码视图。 */
   const [sourceText, setSourceText] = useState<string | null>(null);
-  const canvasRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
-  const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const currentPageInputRef = useRef<HTMLInputElement | null>(null);
+  const [baseWidth, setBaseWidth] = useState<number | null>(null);
+  const [containerWidth, setContainerWidth] = useState(0);
 
-  /** 滚到指定页（1-based）。 */
-  const jumpToPage = (pageNumber: number) => {
-    const wrap = document.querySelector<HTMLElement>(
-      `.page-wrap[data-page="${pageNumber - 1}"]`,
-    );
-    wrap?.scrollIntoView({ behavior: "smooth", block: "start" });
-  };
-  /** 文字层容器（每页一个）：pdf.js 把文本 run 铺进去，让 canvas 上的字可选中/可复制/可搜索。 */
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
   const textLayerRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-  /** 未完成的 pdf.js 渲染任务——换缩放前要先 cancel，否则同 canvas 并发渲染会抛错。 */
-  const renderTasksRef = useRef<Map<number, { cancel: () => void }>>(new Map());
+  const renderTasksRef = useRef<Map<number, { cancel: () => void; promise: Promise<unknown> }>>(
+    new Map(),
+  );
   const readyRef = useRef(onReady);
   readyRef.current = onReady;
 
-  // 载入原文 PDF。先取原文判断格式：PDF 直接用，Office 才要渲染视图。
+  // 载入原文。先取原文判断格式：PDF 直接用，Office 才要渲染视图。
   useEffect(() => {
     if (!jobId || !result) return;
     let cancelled = false;
     (async () => {
       setError(null);
       setSourceText(null);
-      /**
-       * 先取原文，看它是不是 pdf.js 能直接打开的 PDF。
-       *
-       * 之前是先试 /render 再退回 /source——但 /render 是给 Office 文档用的
-       * （服务端把 docx/xlsx/pptx 渲染成 PDF），PDF 任务本身就能渲染，
-       * 所以每个 PDF 任务都会白发一次 410。改成按格式选路。
-       */
       let payload: { blob: Blob; contentType: string } | null = null;
       let kind: "source" | "render" = "source";
       try {
         payload = await fetchSourceBlob(jobId, "source");
       } catch (err) {
         if (cancelled) return;
-        // 原文取不到：可能是 Office 文档（需要渲染视图），再试 /render。
         try {
           payload = await fetchSourceBlob(jobId, "render");
           kind = "render";
@@ -95,21 +103,15 @@ export function DocumentViewport({
       }
       if (cancelled || !payload) return;
 
-      // Office 文档原文 pdf.js 打不开，得用服务端渲染出来的 PDF；
-      // 文本类格式（markdown/txt）压根没有页面概念——它们的「原文对照」
-      // 就是源码，直接当文本读出来做逐行对照。
       const isPdf = payload.contentType.includes("pdf");
       const isText =
-        payload.contentType.startsWith("text/") ||
-        /markdown/i.test(payload.contentType);
+        payload.contentType.startsWith("text/") || /markdown/i.test(payload.contentType);
       if (isText) {
         try {
           setSourceText(await payload.blob.text());
         } catch (err) {
           if (!cancelled) {
-            setError(
-              `原文读取失败：${err instanceof Error ? err.message : String(err)}`,
-            );
+            setError(`原文读取失败：${err instanceof Error ? err.message : String(err)}`);
           }
         }
         return;
@@ -131,16 +133,15 @@ export function DocumentViewport({
       try {
         const buf = await payload.blob.arrayBuffer();
         // pdf.js 的非嵌入字体（CJK）、JPX/JBIG2 扫描件、ICC 颜色都需要这些
-        // 附加资源；不配它们时 pdf.js 会抛 “Ensure that the ... API parameter
+        // 附加资源；不配它们时 pdf.js 抛 “Ensure that the ... API parameter
         // is provided”，页子白页。资源随包分发在 /ui/vendor/pdfjs/（离线可用）。
-        const assetBase = new URL("./vendor/pdfjs/", window.location.href).href;
         const doc = await pdfjsLib.getDocument({
           data: buf,
-          cMapUrl: `${assetBase}cmaps/`,
+          cMapUrl: `${ASSET_BASE}cmaps/`,
           cMapPacked: true,
-          standardFontDataUrl: `${assetBase}standard_fonts/`,
-          wasmUrl: `${assetBase}wasm/`,
-          iccUrl: `${assetBase}iccs/`,
+          standardFontDataUrl: `${ASSET_BASE}standard_fonts/`,
+          wasmUrl: `${ASSET_BASE}wasm/`,
+          iccUrl: `${ASSET_BASE}iccs/`,
         }).promise;
         if (cancelled) return;
         setPdf(doc);
@@ -156,79 +157,131 @@ export function DocumentViewport({
     };
   }, [jobId, result]);
 
-  // 先按当前缩放算出每页尺寸，React 才有版面可以铺。
+  // 面板宽度跟着拖动变：自适应模式下缩放要跟着算。
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setContainerWidth(el.clientWidth));
+    observer.observe(el);
+    setContainerWidth(el.clientWidth);
+    return () => observer.disconnect();
+  }, [pdf]);
+
+  /** 最终生效的缩放：手动值优先，否则按容器宽度铺满（两侧留 48px 边距）。 */
+  const effectiveScale =
+    scale ??
+    (baseWidth && containerWidth
+      ? Math.min(2.4, Math.max(0.5, (containerWidth - 48) / baseWidth))
+      : 1.4);
+
+  // 先按当前缩放算出每页尺寸，虚拟化才有行高可以铺。
   useEffect(() => {
     if (!pdf) return;
     let cancelled = false;
     (async () => {
+      if (baseWidth === null) {
+        const first = await pdf.getPage(1);
+        if (cancelled) return;
+        setBaseWidth(first.getViewport({ scale: 1 }).width);
+        return;
+      }
       const views: PageView[] = [];
       for (let n = 1; n <= pdf.numPages; n++) {
         const page = await pdf.getPage(n);
-        const viewport = page.getViewport({ scale });
+        const viewport = page.getViewport({ scale: effectiveScale });
         views.push({
           pageNumber: n - 1,
           width: Math.floor(viewport.width),
           height: Math.floor(viewport.height),
         });
       }
-      if (!cancelled) setPages(views);
+      if (!cancelled) setPageViews(views);
     })();
     return () => {
       cancelled = true;
     };
-  }, [pdf, scale]);
+  }, [pdf, baseWidth, effectiveScale]);
 
-  // canvas 由 React 铺出来，pdf.js 往里画。两者共用同一个 ref 映射。
+  /**
+   * 虚拟化：只挂载可见 ±2 页的 canvas。
+   *
+   * 上一版全量渲染所有页——2000 页 = 2000 个 canvas 位图，缩放一次全部重画，
+   * 无 GPU 机器上直接卡死。`@tanstack/react-virtual` 已在 package.json 里
+   * 却零 import（是死依赖），现在用上。
+   */
+  const virtualizer = useVirtualizer({
+    count: pageViews.length,
+    getScrollElement: () => scrollerRef.current,
+    // 页间留 16px 间隙。
+    estimateSize: (i) => (pageViews[i]?.height ?? 800) + 16,
+    overscan: 2,
+  });
+
+  const virtualItems = virtualizer.getVirtualItems();
+
+  /** 当前可见页（视口顶部那一页）。 */
   useEffect(() => {
-    if (!pdf || !pages.length) return;
-    let cancelled = false;
-    (async () => {
-      for (const view of pages) {
-        const canvas = canvasRefs.current.get(view.pageNumber);
-        if (!canvas) continue;
+    const first = virtualItems[0];
+    if (first) onPageChange?.(first.index);
+  }, [virtualItems, onPageChange]);
 
-        // 取消同一 canvas 上未完成的旧渲染——否则 pdf.js 抛
-        // 「Cannot use the same canvas during multiple render() operations」，
-        // 旧 canvas 尺寸留在页面上，bbox 叠加层与文字就对不齐了。
-        const prev = renderTasksRef.current.get(view.pageNumber);
-        if (prev) {
-          prev.cancel();
+  // 渲染可见页。canvas 由 React 铺出来，pdf.js 往里画。
+  useEffect(() => {
+    if (!pdf || !virtualItems.length) return;
+    let cancelled = false;
+
+    const renderPage = async (view: PageView) => {
+      const canvas = canvasRefs.current.get(view.pageNumber);
+      if (!canvas) return;
+
+      // 取消同一 canvas 上未完成的旧渲染——否则 pdf.js 抛
+      // 「Cannot use the same canvas during multiple render() operations」，
+      // 旧 canvas 尺寸留在页面上，bbox 叠加层与文字就对不齐了。
+      const prev = renderTasksRef.current.get(view.pageNumber);
+      if (prev) {
+        prev.cancel();
+        renderTasksRef.current.delete(view.pageNumber);
+      }
+
+      const page = await pdf.getPage(view.pageNumber + 1);
+      if (cancelled) return;
+      const viewport = page.getViewport({ scale: effectiveScale });
+      canvas.width = Math.floor(viewport.width);
+      canvas.height = Math.floor(viewport.height);
+      const task = page.render({
+        canvas,
+        canvasContext: canvas.getContext("2d")!,
+        viewport,
+      });
+      renderTasksRef.current.set(view.pageNumber, task);
+
+      // 文字层：canvas 上的字本质是图片，选不了也搜不到。TextLayer 把真实
+      // 文本按 viewport 坐标铺到 canvas 上面（透明），浏览器因此能选中、
+      // 复制、Ctrl+F 搜索——这是「解析结果与原页对照」的基本盘。
+      void renderTextLayer(page, view.pageNumber, viewport);
+
+      try {
+        await task.promise;
+      } catch (err) {
+        // 取消引发的 rejection 不是错误（我们自己 cancel 的）。
+        const name = (err as { name?: string })?.name;
+        if (!cancelled && name !== "RenderingCancelledException") throw err;
+      } finally {
+        if (renderTasksRef.current.get(view.pageNumber) === task) {
           renderTasksRef.current.delete(view.pageNumber);
         }
+      }
+    };
 
-        const page = await pdf.getPage(view.pageNumber + 1);
+    void (async () => {
+      for (const item of virtualItems) {
         if (cancelled) return;
-        const viewport = page.getViewport({ scale });
-        canvas.width = Math.floor(viewport.width);
-        canvas.height = Math.floor(viewport.height);
-        const task = page.render({
-          canvas,
-          canvasContext: canvas.getContext("2d")!,
-          viewport,
-        });
-        renderTasksRef.current.set(view.pageNumber, task);
-        // 文字层：canvas 上的字本质是图片，选不了也搜不到。TextLayer 把
-        // 真实文本按 viewport 坐标铺到 canvas 上面（透明），浏览器因此能
-        // 选中、复制、Ctrl+F 搜索——这是「解析结果与原页对照」的基本盘。
-        // 失败不阻断渲染：文字层只是叠加能力。
-        void renderTextLayer(page, view.pageNumber, viewport);
-        try {
-          await task.promise;
-        } catch (err) {
-          // 取消引发的 rejection 不是错误（我们自己 cancel 的）。
-          const name = (err as { name?: string })?.name;
-          if (!cancelled && name !== "RenderingCancelledException") {
-            throw err;
-          }
-        } finally {
-          if (renderTasksRef.current.get(view.pageNumber) === task) {
-            renderTasksRef.current.delete(view.pageNumber);
-          }
-        }
-        if (cancelled) return;
+        const view = pageViews[item.index];
+        if (view) await renderPage(view);
       }
       if (!cancelled) readyRef.current();
     })();
+
     return () => {
       cancelled = true;
     };
@@ -261,7 +314,7 @@ export function DocumentViewport({
         // 文字层失败不影响看图。
       }
     }
-  }, [pdf, pages, scale]);
+  }, [pdf, pageViews, virtualItems, effectiveScale]);
 
   // 卸载或换文档时，把未完成的渲染任务取消掉。
   useEffect(() => {
@@ -273,13 +326,10 @@ export function DocumentViewport({
   }, [pdf]);
 
   /**
-   * 滚轮 / 触控板捧合缩放。
+   * 滚轮 / 触控板捏合缩放。
    *
    * 只在按住 Ctrl/⌘ 时接管：不按修饰键的滚轮是滚动页面，抢过来会让长文档
-   * 没法翻。触控板捧合在浏览器里就是带 `ctrlKey` 的 wheel 事件，所以两者
-   * 用同一条路径。`passive:false` 才能 preventDefault（不然浏览器会先放大
-   * 整个页面）。缩放后滚轮位置下的内容会跳——对本工具（看坐标叠层）比
-   * “保持光标下的点不动”次要，不做锚点换算。
+   * 没法翻。触控板捏合在浏览器里就是带 `ctrlKey` 的 wheel 事件。
    */
   useEffect(() => {
     const scroller = scrollerRef.current;
@@ -289,91 +339,102 @@ export function DocumentViewport({
       event.preventDefault();
       const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1;
       setScale((prev) => {
-        const next = prev * factor;
-        // 与固定档位同下限上限：太小看不清字，太大一页要渲染很久。
+        const next = (prev ?? effectiveScale) * factor;
         return Math.min(4, Math.max(0.5, Math.round(next * 100) / 100));
       });
     };
     scroller.addEventListener("wheel", onWheel, { passive: false });
     return () => scroller.removeEventListener("wheel", onWheel);
-  }, [pdf]);
+  }, [pdf, effectiveScale]);
 
   /**
    * 选中块时滚到**那个块**，而不是那一页。
    *
-   * 之前滚的是 `.page-wrap` 并 `block: "center"`——居中的是整页。一页在
-   * 140% 下有 1178px 高，视口只有约 836px，页面顶部 342px 被裁掉；选中
-   * 的标题块在页内 y 0.077，落在被裁掉的那半截里。结果是：反白的洞确实
-   * 挖出来了，但洞在画面外，看上去整页一起变暗。
+   * 滚整页并居中时，一页在 140% 下有 1178px 高、视口只有约 836px，页面顶部
+   * 342px 被裁掉——选中块若落在那半截里，反白的洞挖出来了但在画面外，
+   * 看上去整页一起变暗。
    *
-   * 现在按选中块的 bbox 换算成页内偏移，直接滚到那个矩形上。若该块没有
-   * bbox（无坐标块），退回滚整页。
+   * 现在按选中块的 bbox 换算成页内偏移，直接滚到那个矩形上。
    */
   useEffect(() => {
     if (selectedIndex == null || !result) return;
     const block = result.content[selectedIndex];
     if (!block) return;
-    const wrap = document.querySelector<HTMLElement>(
-      `.page-wrap[data-page="${block.page_number}"]`,
-    );
-    if (!wrap) return;
+    const view = pageViews.find((v) => v.pageNumber === block.page_number);
+    const scroller = scrollerRef.current;
+    if (!view || !scroller) return;
 
-    const b = block.bbox;
-    if (!b) {
-      wrap.scrollIntoView({ behavior: "smooth", block: "center" });
+    // 虚拟项的 start 就是该页顶部的滚动偏移。`getOffsetForIndex` 在 v3 返回
+    // 元组（偏移 + 实际对齐方式），不是数——直接读 measurementsCache。
+    const offset = virtualizer.measurementsCache[pageViews.indexOf(view)]?.start ?? 0;
+
+    if (!block.bbox) {
+      scroller.scrollTo({
+        top: offset,
+        behavior: tier === "static" ? "instant" : "smooth",
+      });
       return;
     }
 
-    // bbox 是 0..1 归一化坐标；overlay 的 SVG 与 canvas 等尺寸，
-    // 所以页内像素偏移 = 归一化值 × 页面渲染尺寸。
-    const canvas = wrap.querySelector<HTMLCanvasElement>("canvas");
-    if (!canvas) {
-      wrap.scrollIntoView({ behavior: "smooth", block: "center" });
-      return;
-    }
-    const pageH = canvas.height;
-    const pageW = canvas.width;
-    const top = b.y0 * pageH;
-    const left = b.x0 * pageW;
+    // bbox 是 0..1 归一化坐标；叠加层与 canvas 等尺寸。
+    const top = block.bbox.y0 * view.height;
+    const left = block.bbox.x0 * view.width;
 
-    // 滚动容器是 overflow-auto 的那层，找到它才能用 scrollTo 精确控制。
-    const scroller = wrap.closest<HTMLElement>(".overflow-auto") ?? wrap.parentElement;
-    if (!scroller) {
-      wrap.scrollIntoView({ behavior: "smooth", block: "center" });
-      return;
-    }
-    const scrollerRect = scroller.getBoundingClientRect();
-    const wrapRect = wrap.getBoundingClientRect();
-    // wrap 相对滚动容器顶部的偏移。
-    const wrapTop = wrapRect.top - scrollerRect.top + scroller.scrollTop;
-    const wrapLeft = wrapRect.left - scrollerRect.left + scroller.scrollLeft;
-
-    // 目标：让选中块落在视口偏上 1/3 处——上方留白给上下文，下方留白给后续块。
-    const target = wrapTop + top - scroller.clientHeight / 3;
-    const targetX = wrapLeft + left - scroller.clientWidth / 3;
-
+    // 目标：让选中块落在视口偏上 1/3 处——上方留白给上下文，下方给后续块。
+    const distance = offset + top - scroller.scrollTop;
+    const instant = tier === "static" || Math.abs(distance) > scroller.clientHeight * 2;
     scroller.scrollTo({
-      top: Math.max(0, target),
-      left: Math.max(0, targetX),
-      behavior: "smooth",
+      top: Math.max(0, offset + top - scroller.clientHeight / 3),
+      left: Math.max(0, left - scroller.clientWidth / 3),
+      behavior: instant ? "instant" : "smooth",
     });
-  }, [selectedIndex, result]);
+  }, [selectedIndex, result, pageViews, virtualizer, tier]);
 
-  if (!result) {
-    return <EmptyState />;
-  }
+  const itemsByPage = useMemo(() => {
+    const map = new Map<number, TraceItem[]>();
+    result?.content.forEach((block, index) => {
+      if (!block.bbox || !filter[block.type]) return;
+      const list = map.get(block.page_number) ?? [];
+      list.push({ block, index });
+      map.set(block.page_number, list);
+    });
+    return map;
+  }, [result, filter]);
+
+  const jumpToPage = useCallback(
+    (pageNumber: number) => {
+      const scroller = scrollerRef.current;
+      if (!scroller) return;
+      const offset = virtualizer.measurementsCache[pageNumber]?.start ?? 0;
+      const distance = Math.abs(offset - scroller.scrollTop);
+      scroller.scrollTo({
+        top: offset,
+        behavior: tier === "static" || distance > scroller.clientHeight * 2 ? "instant" : "smooth",
+      });
+    },
+    [virtualizer, tier],
+  );
+
+  // 父组件通过 handleRef 拿到 jumpToPage——导航栏要跳页，但它不该知道
+  // 虚拟化的偏移怎么算。
+  useEffect(() => {
+    if (handleRef) handleRef.current = { jumpToPage };
+    return () => {
+      if (handleRef) handleRef.current = null;
+    };
+  }, [handleRef, jumpToPage]);
+
+  if (!result) return null;
 
   if (error) {
     return (
       <div className="grid h-full place-items-center p-8">
-        <p className="max-w-md text-center text-[13px] text-[var(--color-fg-muted)]">{error}</p>
+        <p className="max-w-md text-center text-[13px] text-[var(--color-ink-muted)]">{error}</p>
       </div>
     );
   }
 
-  if (sourceText !== null) {
-    return <SourceTextView text={sourceText} />;
-  }
+  if (sourceText !== null) return <SourceTextView text={sourceText} />;
 
   if (!pdf) {
     return (
@@ -390,88 +451,87 @@ export function DocumentViewport({
   return (
     <div className="relative h-full">
       <div ref={scrollerRef} className="h-full overflow-auto px-6 py-5">
-        {pages.map((page) => (
-          <div
-            key={page.pageNumber}
-            className="page-wrap relative mx-auto mb-4 w-fit"
-            data-page={page.pageNumber}
-          >
-            <canvas
-              ref={(el) => {
-                if (el) canvasRefs.current.set(page.pageNumber, el);
-                else canvasRefs.current.delete(page.pageNumber);
-              }}
-              className="block rounded-md shadow-lg"
-              style={{ width: page.width, height: page.height }}
-            />
-            <div
-              ref={(el) => {
-                if (el) textLayerRefs.current.set(page.pageNumber, el);
-                else textLayerRefs.current.delete(page.pageNumber);
-              }}
-              className="textLayer"
-              style={{ width: page.width, height: page.height }}
-            />
-            <TraceLayer
-              page={page}
-              items={itemsForPage(result, page.pageNumber, filter)}
-              selectedIndex={selectedIndex}
-              hoveredIndex={hoveredIndex}
-              onSelect={onSelect}
-              onHover={onHover}
-            />
-          </div>
-        ))}
+        <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
+          {virtualItems.map((item) => {
+            const view = pageViews[item.index];
+            if (!view) return null;
+            return (
+              <div
+                key={view.pageNumber}
+                className="page-wrap absolute left-0 right-0 mx-auto w-fit"
+                data-page={view.pageNumber}
+                style={{ transform: `translateY(${item.start}px)` }}
+              >
+                <canvas
+                  ref={(el) => {
+                    if (el) canvasRefs.current.set(view.pageNumber, el);
+                    else canvasRefs.current.delete(view.pageNumber);
+                  }}
+                  className="block rounded-[2px] shadow-[var(--shadow-sm)] ring-1 ring-[var(--color-line)]"
+                  style={{ width: view.width, height: view.height }}
+                />
+                <div
+                  ref={(el) => {
+                    if (el) textLayerRefs.current.set(view.pageNumber, el);
+                    else textLayerRefs.current.delete(view.pageNumber);
+                  }}
+                  className="textLayer"
+                  style={{ width: view.width, height: view.height }}
+                />
+                <TraceLayer
+                  page={view}
+                  items={itemsByPage.get(view.pageNumber) ?? []}
+                  selectedIndex={selectedIndex}
+                  hoveredIndex={hoveredIndex}
+                  onSelect={onSelect}
+                  onHover={onHover}
+                />
+              </div>
+            );
+          })}
+        </div>
       </div>
 
-      {/* 缩放与页码导航 */}
-      <div className="glass absolute right-4 bottom-4 flex items-center gap-2 rounded-lg px-2 py-1">
-        <div className="flex items-center gap-1">
-          {[0.9, 1.1, 1.4, 1.8, 2.4].map((s) => (
-            <button
-              key={s}
-              onClick={() => setScale(s)}
-              className={cn(
-                "rounded px-2 py-1 font-mono text-[11px] transition-colors",
-                Math.abs(scale - s) < 0.005
-                  ? "bg-[var(--color-primary)] text-white"
-                  : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
-              )}
-            >
-              {Math.round(s * 100)}%
-            </button>
-          ))}
-        </div>
-        <span className="h-4 w-px bg-[var(--color-border)]" />
-        {/* 页码跳转：页多时靠滚动找页不现实，直接填页号回去。 */}
-        <form
-          className="flex items-center gap-1"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!pdf) return;
-            const target = currentPageInputRef.current?.value ?? "";
-            const n = Number.parseInt(target, 10);
-            if (!Number.isFinite(n)) return;
-            jumpToPage(Math.min(Math.max(n, 1), pdf.numPages));
-          }}
+      {/*
+        缩放条。不透明底——它浮在滚动的 canvas 之上，backdrop-filter 在软件
+        合成下每帧重算（底下还是不断变化的 canvas），是最贵的一处。
+      */}
+      <div className="absolute bottom-4 right-4 flex items-center gap-1 rounded-[var(--radius-lg)] border border-[var(--color-line-strong)] bg-[var(--color-surface)] px-2 py-1 shadow-[var(--shadow-md)]">
+        <button
+          onClick={() => setScale(null)}
+          title="按面板宽度铺满"
+          className={cn(
+            "flex items-center gap-1 rounded-[var(--radius-sm)] px-2 py-1 text-[11px] transition-colors",
+            scale === null
+              ? "bg-[var(--color-accent)] text-[var(--color-accent-fg)]"
+              : "text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]",
+          )}
         >
-          <input
-            ref={currentPageInputRef}
-            type="text"
-            inputMode="numeric"
-            aria-label="跳转页码"
-            defaultValue={1}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.currentTarget.form?.requestSubmit();
-              }
-            }}
-            className="w-9 rounded bg-transparent px-1 py-1 text-right font-mono text-[11px] text-[var(--color-fg)] outline-none focus:bg-[var(--color-surface-raised)]"
-          />
-          <span className="font-mono text-[11px] text-[var(--color-fg-subtle)]">
-            / {pdf?.numPages ?? 0}
-          </span>
-        </form>
+          <Scan className="h-3 w-3" aria-hidden />
+          自适应
+        </button>
+        <span className="h-4 w-px bg-[var(--color-line)]" />
+        <button
+          onClick={() => setScale((prev) => Math.max(0.5, (prev ?? effectiveScale) - 0.2))}
+          aria-label="缩小"
+          className="flex min-h-6 min-w-6 items-center justify-center rounded-[var(--radius-sm)] p-1 text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-ink)]"
+        >
+          <Minus className="h-3 w-3" />
+        </button>
+        <span className="tnum w-11 text-center font-mono text-[11px] text-[var(--color-ink-muted)]">
+          {Math.round(effectiveScale * 100)}%
+        </span>
+        <button
+          onClick={() => setScale((prev) => Math.min(4, (prev ?? effectiveScale) + 0.2))}
+          aria-label="放大"
+          className="flex min-h-6 min-w-6 items-center justify-center rounded-[var(--radius-sm)] p-1 text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-ink)]"
+        >
+          <Plus className="h-3 w-3" />
+        </button>
+        <span className="h-4 w-px bg-[var(--color-line)]" />
+        <span className="px-1 font-mono text-[11px] text-[var(--color-ink-subtle)]">
+          {pdf.numPages} 页
+        </span>
       </div>
 
       {/* 页面来源：原文（PDF）还是服务端渲染视图（Office）。 */}
@@ -480,20 +540,6 @@ export function DocumentViewport({
       </span>
     </div>
   );
-}
-
-function itemsForPage(
-  result: ParseResult,
-  pageNumber: number,
-  filter: BlockFilter,
-): TraceItem[] {
-  const out: TraceItem[] = [];
-  result.content.forEach((block, index) => {
-    if (block.page_number === pageNumber && block.bbox && filter[block.type]) {
-      out.push({ block, index });
-    }
-  });
-  return out;
 }
 
 /**
@@ -506,12 +552,12 @@ function SourceTextView({ text }: { text: string }) {
   const lines = text.split("\n");
   return (
     <div className="h-full overflow-auto px-6 py-5">
-      <div className="mx-auto max-w-3xl rounded-md border border-[var(--color-border)] bg-[var(--color-surface)]">
-        <pre className="overflow-x-auto p-4 font-mono text-[12px] leading-relaxed text-[var(--color-fg-muted)]">
+      <div className="mx-auto max-w-3xl rounded-[var(--radius-lg)] border border-[var(--color-line)] bg-[var(--color-surface)]">
+        <pre className="overflow-x-auto p-4 font-mono text-[12px] leading-relaxed text-[var(--color-ink-muted)]">
           <code>
             {lines.map((line, index) => (
               <span key={index} className="block">
-                <span className="mr-3 inline-block w-8 shrink-0 select-none text-right text-[var(--color-fg-subtle)]">
+                <span className="mr-3 inline-block w-8 shrink-0 select-none text-right text-[var(--color-ink-subtle)]">
                   {index + 1}
                 </span>
                 {line || " "}

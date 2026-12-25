@@ -1,425 +1,61 @@
 @import "tailwindcss";
 
 /*
- * 设计系统 —— Pumice 解析可视化界面
+ * 样式入口。四份各管一件事：
  *
- * 色板走 oklch：深色为底（不是纯黑，深蓝灰才有纵深），主色靛蓝到青的
- * 渐变呼应阅读顺序流线的配色。
+ *   tokens.css  设计 token（两套表面共用一份色板，只换密度）
+ *   base.css    reset、滚动条、焦点、动效三级降级
+ *   pdf.css     pdf.js 文字层 + 解析器产出的裸表格
+ *   dockview.css 引入 dockview 的结构样式（它的主题变量由 tokens 覆盖）
  *
- * 质感四层：玻璃卡片（半透明 + 细边框 + 内侧高光）、渐变流线、
- * 发光边框（选中态）、全屏 2% 噪点（消除大面积纯色的塑料感）。
+ * 抄来的 shadcn / Base UI 组件里有 dark: 变体，本仓用 data-theme，
+ * 必须桥接这条 @custom-variant，否则那些 dark: 全部失效。
  */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-@theme {
-  --color-bg: oklch(0.16 0.02 265);
-  --color-bg-deep: oklch(0.13 0.02 265);
-  --color-surface: oklch(0.21 0.022 265);
-  --color-surface-raised: oklch(0.25 0.024 265);
-  --color-fg: oklch(0.95 0.008 265);
-  --color-fg-muted: oklch(0.68 0.018 265);
-  --color-fg-subtle: oklch(0.52 0.02 265);
-  --color-border: oklch(0.32 0.024 265);
-  --color-border-strong: oklch(0.42 0.03 265);
+@import "./styles/tokens.css";
+@import "./styles/base.css";
+@import "./styles/pdf.css";
 
-  --color-primary: oklch(0.62 0.19 268);
-  --color-primary-soft: oklch(0.72 0.14 200);
-  --color-accent: oklch(0.78 0.16 155);
-  --color-warm: oklch(0.8 0.15 75);
+/*
+ * dockview 的样式必须引（它的面板定位靠 CSS 变量与绝对定位），
+ * 但主题要跟本仓走：下面的变量覆盖把它的默认外观换成我们的 token。
+ */
+@import "dockview-react/dist/styles/dockview.css";
 
-  --color-text-block: oklch(0.66 0.17 268);
-  --color-table-block: oklch(0.75 0.15 195);
-  --color-image-block: oklch(0.8 0.15 75);
-
-  --color-good: oklch(0.78 0.16 158);
-  --color-fair: oklch(0.82 0.15 78);
-  --color-poor: oklch(0.68 0.19 22);
-
-  /* 玻璃质感参数：主题切换时一并换。
-     blur 用字面值（见 .glass 的注释），alpha 与阴影用变量。 */
-  --glass-alpha: 72%;
-  --glass-shadow: 0 8px 32px oklch(0 0 0 / 24%);
-  --glass-inner-highlight: inset 0 1px 0 oklch(1 0 0 / 6%);
-  --noise-opacity: 0.02;
-
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
-  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
-
-  --radius-panel: 14px;
-  --radius-card: 12px;
-
-  --font-sans:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
-    "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+/* dockview 主题变量 → 本仓 token。dockview 用 --dv-* 变量控制外观。 */
+.dv-dockview,
+.dv-theme-abyss {
+  --dv-background-color: var(--color-canvas);
+  --dv-paneview-header-border-color: var(--color-line);
+  --dv-tabs-and-actions-container-background-color: var(--color-canvas-sunk);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--color-surface);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--color-canvas-sunk);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--color-surface-raised);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--color-canvas-sunk);
+  --dv-tab-divider-color: var(--color-line);
+  --dv-activegroup-visiblepanel-tab-color: var(--color-ink);
+  --dv-activegroup-hiddenpanel-tab-color: var(--color-ink-subtle);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--color-ink-muted);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--color-ink-subtle);
+  --dv-separator-border: var(--color-line);
+  --dv-drag-over-background-color: var(--color-accent-wash);
+  --dv-drag-over-border-color: var(--color-accent);
+  --dv-tabs-container-scrollbar-color: var(--color-line-strong);
+  --dv-group-view-background-color: var(--color-surface);
+  --dv-tabs-and-actions-container-height: 34px;
+  --dv-tabs-container-height: 34px;
+  --dv-tab-height: 34px;
+  --dv-border-radius: var(--radius-md);
+  --dv-tab-font-size: var(--text-ui);
 }
 
 /*
- * 浅色主题。客户内网多是受控桌面，系统主题不可控——浅色是独立的
- * 一组 token，不是深色的反相。
+ * dockview 的面板关闭钮实测 19×19（11px 图标 + padding 4px×2），低于 24×24。
+ * 它的尺寸不由 --dv-* 变量控制，只能覆盖规则；选择器多带一层 .dv-dockview
+ * 以压过上游的 `.dv-tab .dv-default-tab .dv-default-tab-action`（0,3,0）。
  */
-:root[data-theme="light"] {
-  --color-bg: oklch(0.97 0.006 265);
-  --color-bg-deep: oklch(0.93 0.008 265);
-  --color-surface: oklch(1 0 0);
-  --color-surface-raised: oklch(0.98 0.004 265);
-  --color-fg: oklch(0.22 0.02 265);
-  --color-fg-muted: oklch(0.48 0.02 265);
-  --color-fg-subtle: oklch(0.62 0.02 265);
-  --color-border: oklch(0.88 0.012 265);
-  --color-border-strong: oklch(0.76 0.02 265);
-  --color-text-block: oklch(0.55 0.19 268);
-  --color-table-block: oklch(0.58 0.14 195);
-  --color-image-block: oklch(0.62 0.15 75);
-  --color-good: oklch(0.55 0.15 158);
-  --color-fair: oklch(0.62 0.14 68);
-  --color-poor: oklch(0.55 0.2 22);
-  --glass-alpha: 88%;
-  --glass-shadow: 0 8px 24px oklch(0 0 0 / 8%);
-  --glass-inner-highlight: inset 0 1px 0 oklch(1 0 0 / 90%);
-  --noise-opacity: 0.015;
-}
-
-/*
- * View Transitions：同文档视图替换的原生过渡。
- *
- * 支持时用原生 API（电影级的过渡质量），不支持时退回 Motion 的淡入。
- * 只在 <html> 上声明一次，具体的 view 名由调用方用 startViewTransition 包。
- */
-@view-transition {
-  navigation: auto;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-group(*),
-  ::view-transition-old(*),
-  ::view-transition-new(*) {
-    animation: none !important;
-  }
-}
-
-@layer base {
-  * {
-    border-color: var(--color-border);
-  }
-
-  html,
-  body,
-  #root {
-    height: 100%;
-  }
-
-  body {
-    margin: 0;
-    background: var(--color-bg);
-    color: var(--color-fg);
-    font-family: var(--font-sans);
-    font-size: 14px;
-    line-height: 1.6;
-    -webkit-font-smoothing: antialiased;
-    overflow: hidden;
-  }
-
-  /* 全屏噪点层：消除大面积纯色的塑料感。 */
-  body::before {
-    content: "";
-    position: fixed;
-    inset: 0;
-    z-index: 0;
-    pointer-events: none;
-    opacity: var(--noise-opacity);
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  }
-
-  ::selection {
-    background: color-mix(in oklch, var(--color-primary) 40%, transparent);
-  }
-
-  /* 滚动条：细，暗，不抢视线。 */
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: var(--color-border-strong) transparent;
-  }
-  ::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-  }
-  ::-webkit-scrollbar-thumb {
-    background: var(--color-border-strong);
-    border-radius: 999px;
-  }
-  ::-webkit-scrollbar-track {
-    background: transparent;
-  }
-
-  :focus-visible {
-    outline: 2px solid var(--color-primary);
-    outline-offset: 2px;
-  }
-}
-
-@layer components {
-  /* 玻璃卡片：半透明表面 + 细边框 + 内侧高光。
-     backdrop-filter 只写标准属性——同时写 -webkit- 前缀会让 Lightning CSS
-     去重时只保留带前缀的那个，而 Chrome 只认标准属性。 */
-  .glass {
-    background: color-mix(in oklch, var(--color-surface) var(--glass-alpha), transparent);
-    backdrop-filter: blur(16px) saturate(140%);
-    border: 1px solid color-mix(in oklch, var(--color-border) 70%, transparent);
-    box-shadow: var(--glass-inner-highlight), var(--glass-shadow);
-  }
-
-  .glass-raised {
-    background: color-mix(in oklch, var(--color-surface-raised) 78%, transparent);
-    backdrop-filter: blur(16px) saturate(140%);
-    border: 1px solid color-mix(in oklch, var(--color-border-strong) 60%, transparent);
-    box-shadow: var(--glass-inner-highlight), var(--glass-shadow);
-  }
-
-  /* 发光边框：选中态用渐变描边，不用纯色描边。 */
-  .glow-border {
-    position: relative;
-  }
-  .glow-border::after {
-    content: "";
-    position: absolute;
-    inset: -1px;
-    border-radius: inherit;
-    padding: 1px;
-    background: linear-gradient(
-      135deg,
-      var(--color-primary),
-      var(--color-primary-soft),
-      var(--color-accent)
-    );
-    -webkit-mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
-    -webkit-mask-composite: xor;
-    mask-composite: exclude;
-    opacity: 0.85;
-    pointer-events: none;
-  }
-
-  /* 渐变文字：标题与关键数字。 */
-  .text-gradient {
-    background: linear-gradient(
-      100deg,
-      var(--color-fg) 0%,
-      var(--color-primary-soft) 60%,
-      var(--color-accent) 100%
-    );
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-  }
-
-  /* 骨架屏：循环扫光。reduced-motion 下换成静态底色。 */
-  .shimmer {
-    position: relative;
-    overflow: hidden;
-    background: color-mix(in oklch, var(--color-surface-raised) 80%, transparent);
-  }
-  .shimmer::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(
-      90deg,
-      transparent,
-      oklch(1 0 0 / 7%),
-      transparent
-    );
-    transform: translateX(-100%);
-    animation: shimmer-sweep 1.2s linear infinite;
-  }
-
-  /* 进度条流光。 */
-  .flow-light {
-    background-image: linear-gradient(
-      90deg,
-      transparent,
-      oklch(1 0 0 / 22%),
-      transparent
-    );
-    background-size: 200% 100%;
-    animation: flow-light 1.4s linear infinite;
-  }
-
-  /*
-   * 选中态指示条 —— Base UI 自动算出激活 tab 的位置，
-   * 通过 --active-tab-* 四个变量暴露出来（TabsIndicatorCssVars）。
-   * 不自己算位置是这个组件库比手写方案强的地方。
-   */
-  .tabs-indicator {
-    position: absolute;
-    z-index: 0;
-    border-radius: var(--radius-card);
-    background: var(--color-primary);
-    left: var(--active-tab-left);
-    right: var(--active-tab-right);
-    top: var(--active-tab-top);
-    bottom: var(--active-tab-bottom);
-    width: var(--active-tab-width);
-    height: var(--active-tab-height);
-    transition:
-      left 220ms var(--ease-out),
-      right 220ms var(--ease-out),
-      top 220ms var(--ease-out),
-      bottom 220ms var(--ease-out),
-      width 220ms var(--ease-out),
-      height 220ms var(--ease-out);
-    pointer-events: none;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .tabs-indicator {
-      transition: none;
-    }
-  }
-}
-
-@keyframes shimmer-sweep {
-  to {
-    transform: translateX(100%);
-  }
-}
-
-@keyframes flow-light {
-  to {
-    background-position: -200% 0;
-  }
-}
-
-/*
- * 降级：prefers-reduced-motion 下，位置与运动类动画停掉，
- * 但颜色、透明度、渐变全部保留——那是信息，不是装饰。
- */
-@media (prefers-reduced-motion: reduce) {
-  .shimmer::after,
-  .flow-light {
-    animation: none;
-  }
-  .shimmer::after {
-    opacity: 0.35;
-    transform: none;
-  }
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.15s !important;
-  }
-}
-
-/*
- * hover 动效门控在精细指针上。
- * 触屏点一下就会触发 hover，误触发的光效看着像 bug。
- */
-@media not all and (hover: hover) and (pointer: fine) {
-  .hover-only {
-    display: none !important;
-  }
-}
-
-/*
- * pdf.js 文字层 —— 让 canvas 上的字可选中/可复制/可搜索。
- *
- * 结构照 pdf.js 的 web/pdf_viewer.css 裁到我们用到的那部分：文字层是叠在
- * canvas 上的绝对定位容器，里面的 span 排到 viewport 坐标上、颜色透明
- * （看见的是 canvas 画的字，读的是 DOM 里的真文本）。坐标换算依赖
- * `--total-scale-factor`（由 JS 按当前 scale 设到容器上）。
- */
-.textLayer {
-  position: absolute;
-  inset: 0;
-  overflow: clip;
-  line-height: 1;
-  letter-spacing: normal;
-  word-spacing: normal;
-  text-align: initial;
-  -webkit-text-size-adjust: none;
-  text-size-adjust: none;
-  forced-color-adjust: none;
-  transform-origin: 0 0;
-  z-index: 1;
-  --min-font-size: 1;
-  --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
-  --min-font-size-inv: calc(1 / var(--min-font-size));
-}
-
-.textLayer :is(span, br) {
-  color: transparent;
-  position: absolute;
-  white-space: pre;
-  cursor: text;
-  transform-origin: 0% 0%;
-  user-select: text;
-}
-
-.textLayer > :not(.markedContent),
-.textLayer .markedContent span:not(.markedContent) {
-  z-index: 1;
-  --font-height: 0;
-  font-size: calc(var(--text-scale-factor) * var(--font-height));
-  --scale-x: 1;
-  --rotate: 0deg;
-  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
-}
-
-.textLayer .markedContent {
-  display: contents;
-}
-
-.textLayer span[role="img"] {
-  user-select: none;
-  cursor: default;
-}
-
-.textLayer ::selection {
-  background: color-mix(in srgb, var(--color-primary) 30%, transparent);
-  color: transparent;
-}
-
-.textLayer br::selection {
-  background: transparent;
-}
-
-.textLayer .endOfContent {
-  display: block;
-  position: absolute;
-  inset: 100% 0 0;
-  z-index: 0;
-  cursor: default;
-  user-select: none;
-}
-
-/*
- * 表格块的宿主容器（BlockTable）。
- * 解析器产出的 HTML 只有 table/tr/td/th，没有 class，得在这里给样式：
- * 没样式的表格是一堆叠在一起的裸文字，看不出行列。
- */
-.table-host table {
-  width: 100%;
-  border-collapse: collapse;
-  font-variant-numeric: tabular-nums;
-}
-
-.table-host th,
-.table-host td {
-  border: 1px solid var(--color-border);
-  padding: 2px 6px;
-  text-align: left;
-  vertical-align: top;
-}
-
-.table-host th {
-  background: color-mix(in oklch, var(--color-surface-raised) 70%, transparent);
-  font-weight: 600;
-  color: var(--color-fg);
-}
-
-.table-host td {
-  color: var(--color-fg-muted);
+.dv-dockview .dv-tab .dv-default-tab .dv-default-tab-action {
+  min-width: 24px;
+  min-height: 24px;
 }
