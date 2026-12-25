@@ -19,6 +19,7 @@ from pumice.plugins.common import (
     open_zip_safely,
     parse_xml_bytes,
     precheck_xml_parts,
+    sanitize_url,
     table_html,
     utf16_len,
 )
@@ -160,6 +161,12 @@ def _table_block(table: Any, page: int, page_label: str) -> TableBlock | None:
 
 
 def _shape_links(shape: Any, slide: Any) -> list[str]:
+    """形状上的超链接目标。
+
+    目标从 OOXML 关系表直读，**必须过 `sanitize_url`**——文档里的
+    `javascript:` / `vbscript:` / `data:text/html` 会原样落进
+    `extra.pumice__blocks[].links`，前端一点就执行（NFR-SEC-9）。
+    """
     links: list[str] = []
     try:
         rels = slide.part.rels
@@ -177,8 +184,9 @@ def _shape_links(shape: Any, slide: Any) -> list[str]:
             target = str(rels[rid].target_ref or "")
         except Exception:  # noqa: BLE001 - 关系缺失跳过
             continue
-        if target and target not in links:
-            links.append(target)
+        safe = sanitize_url(target)
+        if safe and safe not in links:
+            links.append(safe)
     return links
 
 

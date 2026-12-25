@@ -292,6 +292,41 @@ FORMATS: tuple[FormatSpec, ...] = (
         ("text/markdown",),
         (Tier(plugins=("markdown", "plain-text")),),
     ),
+    # 结构化文本格式（research/19 M14）。此前 `format_for_extension` 对这五个
+    # 扩展名全返回 None——上传直接被拒，连纯文本内容都拿不到。
+    #
+    # JSON / JSONL / NDJSON / YAML 走 `plain-text` 档：它们本来就是文本，按行
+    # 切块对 RAG 检索是够的（要结构化得解析语法，那是另一个功能）。
+    #
+    # XML 单独走 `xml` 插件：它必须过 `parse_xml_bytes` 的实体/深度/大小闸
+    # （NFR-LIM-8 / NFR-SEC-9）。裸当文本切会绕过这些闸——`<!ENTITY>` 声明
+    # 在文本层面完全合法，交给 lxml 就可能触发实体展开。
+    FormatSpec(
+        "json",
+        (".json",),
+        ("application/json",),
+        (Tier(plugins=("plain-text",)),),
+    ),
+    FormatSpec(
+        "jsonl",
+        (".jsonl", ".ndjson"),
+        ("application/x-ndjson", "application/jsonl"),
+        (Tier(plugins=("plain-text",)),),
+    ),
+    FormatSpec(
+        "yaml",
+        (".yaml", ".yml"),
+        ("application/yaml", "text/yaml"),
+        (Tier(plugins=("plain-text",)),),
+    ),
+    FormatSpec(
+        "xml",
+        (".xml",),
+        ("application/xml", "text/xml"),
+        # 不设 `plain-text` 兜底：兜底会绕过实体/深度闸，比失败更糟。
+        # lxml 是硬依赖（在 requirements.lock.txt），缺了是部署问题，该报错。
+        (Tier(plugins=("xml",)),),
+    ),
     FormatSpec(
         "png",
         (".png",),

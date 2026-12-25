@@ -13,7 +13,7 @@ import zipfile
 from typing import Any
 
 from pumice.errors import ParseError
-from pumice.plugins.common import parse_xml_bytes, read_xml_part
+from pumice.plugins.common import parse_xml_bytes, read_xml_part, sanitize_url
 
 MAX_DECLARED_CELLS = 10_000_000
 MAX_FORMULA_CELLS = 50_000
@@ -235,7 +235,13 @@ def parse_sheet_fine(
         if rid:
             rtype, target = rels.get(rid, ("", ""))
             if rtype == "hyperlink" and target:
-                entry["target"] = target
+                # `target` 从关系表直读，**必须过 `sanitize_url`**——文档里的
+                # `javascript:` / `vbscript:` / `data:text/html` 会原样落进
+                # `extra.pumice__hyperlinks`，前端一点就执行（NFR-SEC-9）。
+                # `location` 是工作簿内部锚点（`Sheet1!A1`），无 scheme 风险。
+                safe = sanitize_url(target)
+                if safe:
+                    entry["target"] = safe
         if entry.get("ref") or entry.get("location") or entry.get("target"):
             hyperlinks.append(entry)
 

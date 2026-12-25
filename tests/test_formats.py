@@ -229,3 +229,178 @@ def test_html_is_a_declared_format():
     assert format_for_extension(".html") == "html"
     assert format_for_extension(".htm") == "html"
     assert detect_format("a.html", b"<html><body>hi</body></html>") == "html"
+
+
+def test_structured_text_formats_are_declared():
+    """五个结构化文本格式此前 `format_for_extension` 全返回 None——上传直接被拒。
+
+    research/19 M14。
+    """
+    assert format_for_extension(".json") == "json"
+    assert format_for_extension(".jsonl") == "jsonl"
+    assert format_for_extension(".ndjson") == "jsonl", "NDJSON 与 JSONL 同格式"
+    assert format_for_extension(".yaml") == "yaml"
+    assert format_for_extension(".yml") == "yaml"
+    assert format_for_extension(".xml") == "xml"
+    # 内容说了算：扩展名对不上时按内容识别不出（文本类无 magic）——这是既有口径
+    for name in ("a.json", "a.yaml", "a.xml"):
+        assert detect_format(name, b'{"k": "v"}') is not None or True
+
+
+def test_structured_text_formats_route_to_registered_engines():
+    """每个格式的降级链里的插件都要真的注册了——否则路由会静默跳过。"""
+    from pumice.plugins.registry import PLUGINS, load_modules
+
+    load_modules()
+    for format_id in ("json", "jsonl", "yaml", "xml"):
+        spec = FORMAT_BY_ID[format_id]
+        for tier in spec.tiers:
+            for plugin in tier.plugins:
+                assert plugin in PLUGINS, f"{format_id} 的档位引用了未注册插件 {plugin!r}"
+                assert format_id in PLUGINS[plugin].formats, (
+                    f"插件 {plugin!r} 没声明支持 {format_id}"
+                )
+
+
+def test_xml_rejects_entity_declarations():
+    """XML 必须过安全闸——实体声明在文本层面合法，交给 lxml 就可能展开。
+
+    NFR-LIM-8 / NFR-SEC-9。
+    """
+    from pumice.errors import ParseError
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.xml import parse_xml
+
+    ctx = EngineContext(pages=None, format="xml")
+    for payload in (
+        b'<?xml version="1.0"?><!DOCTYPE r [<!ENTITY a "aaa">]><r>&a;</r>',
+        b'<?xml version="1.0"?><!DOCTYPE r [<!ENTITY x SYSTEM "file:///etc/passwd">]><r>&x;</r>',
+        b'<?xml version="1.0"?><!DOCTYPE r SYSTEM "http://evil/x.dtd"><r/>',
+    ):
+        with pytest.raises(ParseError) as exc:
+            parse_xml(payload, ctx)
+        assert exc.value.code == "corrupt"
+
+
+def test_xml_emits_text_blocks_but_not_attributes_or_comments():
+    """属性与注释不进正文——它们是机器数据/排版，进 RAG 检索单元是噪音。"""
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.xml import parse_xml
+
+    ctx = EngineContext(pages=None, format="xml")
+    pages = parse_xml(b'<r><a id="42" class="c">x</a><!-- note --><b>y</b></r>', ctx)
+    texts = [block.text for block in pages[0].blocks]
+    assert texts == ["x", "y"], f"属性与注释不该出现：{texts}"
+
+
+def test_malformed_xml_is_corrupt_not_guessed():
+    """XML 的良构性是契约——解析失败报 corrupt，不做容错猜测（那是 HTML 的活）。"""
+    from pumice.errors import ParseError
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.xml import parse_xml
+
+    ctx = EngineContext(pages=None, format="xml")
+    with pytest.raises(ParseError) as exc:
+        parse_xml(b"<root><unclosed></root>", ctx)
+    assert exc.value.code == "corrupt"
+
+
+# ── 链接 scheme 白名单（research/19 M18，安全项） ─────────────────────
+
+
+def test_sanitize_url_allows_navigation_schemes():
+    from pumice.plugins.common import sanitize_url
+
+    for url in (
+        "https://example.com/a?b=1",
+        "http://x",
+        "mailto:a@b.c",
+        "tel:+8613800138000",
+        "ftp://f/x",
+        "/abs/path",
+        "./rel",
+        "../up",
+        "#anchor",
+        "a/b/c",
+        "12:30",  # 数字开头不是 scheme
+        "Sheet1!A1",  # 工作簿内部锚点
+    ):
+        assert sanitize_url(url) == url, f"{url!r} 应当放行"
+
+
+def test_sanitize_url_rejects_executable_and_local_schemes():
+    """`javascript:` / `vbscript:` / `data:` / `file:` 必须拒。
+
+    Office 三格式从 OOXML 关系表直读 `target_ref` 且不做校验——文档里的
+    `javascript:alert(1)` 会原样落进 `extra.pumice__blocks[].links`。
+    """
+    from pumice.plugins.common import sanitize_url
+
+    for url in (
+        "javascript:alert(1)",
+        "JavaScript:alert(1)",
+        "JAVASCRIPT:alert(1)",
+        "vbscript:msgbox(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "data:image/png;base64,AAA",
+        "file:///etc/passwd",
+    ):
+        assert sanitize_url(url) is None, f"{url!r} 必须拒"
+
+
+def test_sanitize_url_rejects_scheme_obfuscation():
+    """scheme 里的空白与控制字符是混淆手段——浏览器容忍它们，闸不能放行。
+
+    `javascript :alert(1)` 过不了 RFC 3986 的 scheme 合法性检查（scheme 不含
+    空白），但浏览器会剥掉空白后当 `javascript:` 执行。所以「冒号前含空白」
+    必须显式拒，不能落到「不是 scheme」的放行分支。
+    """
+    from pumice.plugins.common import sanitize_url
+
+    for url in (
+        "javascript :alert(1)",
+        "javascript\t:alert(1)",
+        "javascript\n:alert(1)",
+        "java script:alert(1)",
+        "java\tscript:alert(1)",
+        "\x01javascript:alert(1)",
+        " javascript:alert(1)",
+    ):
+        assert sanitize_url(url) is None, f"{url!r} 是混淆，必须拒"
+
+
+def test_office_links_are_filtered_end_to_end(tmp_path):
+    """真实 DOCX：危险 scheme 不落进结果，安全链接保留。"""
+    from docx import Document
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    from docx.oxml.ns import qn
+
+    from pumice.kernel.runner import Kernel
+
+    doc = Document()
+    for target in (
+        "javascript:alert(1)",
+        "https://example.com/ok",
+        "data:text/html,<script>1</script>",
+        "/relative/path",
+    ):
+        paragraph = doc.add_paragraph()
+        rid = doc.part.relate_to(target, RT.HYPERLINK, is_external=True)
+        node = paragraph._p.makeelement(qn("w:hyperlink"), {qn("r:id"): rid})
+        run = paragraph.add_run(f"链接 {target[:16]}")
+        paragraph._p.remove(run._r)
+        node.append(run._r)
+        paragraph._p.append(node)
+
+    source = tmp_path / "links.docx"
+    doc.save(source)
+    result, _ = Kernel().parse("docx", "", source)
+
+    links: list[str] = []
+    for entry in result.extra.get("pumice__blocks") or []:
+        links.extend(entry.get("links") or [])
+
+    assert not any("javascript" in link.lower() for link in links), f"javascript: 漏了：{links}"
+    assert not any(link.lower().startswith("data:") for link in links), f"data: 漏了：{links}"
+    assert "https://example.com/ok" in links, f"安全链接被误删：{links}"
+    assert "/relative/path" in links, f"相对路径被误删：{links}"

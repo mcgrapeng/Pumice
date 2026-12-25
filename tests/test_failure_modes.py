@@ -167,12 +167,74 @@ def test_empty_page_escalates_instead_of_failing():
 
 
 def test_undecodable_text_is_rejected_as_corrupt():
+    """真正解不出来的字节必须报 corrupt。
+
+    原输入 `b"\\xff\\xfe\\x00bad"` 其实是**合法的 UTF-16LE 文件**（BOM + 4 字节，
+    解出「戀摡」）——旧实现硬解 UTF-8 才把它当 corrupt，不认 BOM 才是 bug。
+    现在按 BOM 解，所以输入换成无 BOM 的非法 UTF-8。
+    """
     from pumice.plugins.base import EngineContext
     from pumice.plugins.txt import parse_txt
 
     ctx = EngineContext(pages=None, format="txt")
+    # 0x80 是 UTF-8 的续字节，不能单独出现在开头。
     with pytest.raises(ParseError) as exc:
-        parse_txt(b"\xff\xfe\x00bad", ctx)
+        parse_txt(b"\x80\x81\x82", ctx)
+    assert exc.value.code == "corrupt"
+
+
+def test_non_utf8_text_without_bom_is_rejected_not_guessed():
+    """无 BOM 的非 UTF-8 文本一律拒，**不猜**。
+
+    `charset-normalizer` 会把 GBK 的「第一行」探成 Big5 的「菴珨俴」——静默产出
+    乱码，RAG 索引进去之后没法发现。误判的代价不对称，所以宁可拒。
+    """
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.txt import parse_txt
+
+    ctx = EngineContext(pages=None, format="txt")
+    # 每个编码用它真能表示的文本——latin-1 编不出汉字（errors="ignore" 会把
+    # 汉字全丢成空串，结果是纯 ASCII、必然合法 UTF-8）。
+    for encoding, text in (
+        ("gbk", "第一行\n第二行\n"),
+        ("gb18030", "第一行\n第二行\n"),
+        ("big5", "第一行\n第二行\n"),
+        ("shift_jis", "第一行\n第二行\n"),
+        ("latin-1", "café\nrésumé\n"),
+    ):
+        data = text.encode(encoding)
+        with pytest.raises(ParseError) as exc:
+            parse_txt(data, ctx)
+        assert exc.value.code == "corrupt", f"{encoding} 应当被拒，不能猜"
+
+
+def test_bom_declared_encodings_are_honoured():
+    """有 BOM 就按 BOM 解——那是文件自己声明的，不是推断。"""
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.txt import parse_txt
+
+    ctx = EngineContext(pages=None, format="txt")
+    text = "第一行\n第二行\n"
+    for encoding in ("utf-8-sig", "utf-16", "utf-32"):
+        pages = parse_txt(text.encode(encoding), ctx)
+        assert pages[0].blocks, f"{encoding} 应解出内容"
+        assert pages[0].blocks[0].text == "第一行"
+    # BE 变体要手工加 BOM（Python 的 utf-16-be 不带）。
+    for encoding, bom in (("utf-16-be", b"\xfe\xff"), ("utf-32-be", b"\x00\x00\xfe\xff")):
+        pages = parse_txt(bom + text.encode(encoding), ctx)
+        assert pages[0].blocks, f"{encoding} 应解出内容"
+        assert pages[0].blocks[0].text == "第一行"
+
+
+def test_bom_with_inconsistent_content_is_rejected():
+    """有 BOM 但内容不合法 → 拒。文件声明的编码自己就不自洽，不给第二次机会。"""
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.txt import parse_txt
+
+    ctx = EngineContext(pages=None, format="txt")
+    # UTF-16LE BOM + 奇数字节：UTF-16 要求偶数字节。
+    with pytest.raises(ParseError) as exc:
+        parse_txt(b"\xff\xfe" + b"abc", ctx)
     assert exc.value.code == "corrupt"
 
 

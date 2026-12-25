@@ -20,6 +20,7 @@ from pumice.plugins.common import (
     open_zip_safely,
     precheck_xml_parts,
     read_xml_part,
+    sanitize_url,
     table_html,
     utf16_len,
 )
@@ -247,6 +248,12 @@ def _list_meta(
 
 
 def _links(p_element: Any, document: Any) -> list[str]:
+    """段落里的超链接目标。
+
+    目标从 OOXML 关系表直读，**必须过 `sanitize_url`**——文档里的
+    `javascript:` / `vbscript:` / `data:text/html` 会原样落进
+    `extra.pumice__blocks[].links`，前端一点就执行（NFR-SEC-9）。
+    """
     targets: list[str] = []
     for link in p_element.iter(_q("w:hyperlink")):
         rid = link.get(_q("r:id"))
@@ -256,8 +263,9 @@ def _links(p_element: Any, document: Any) -> list[str]:
             target = document.part.rels[rid].target_ref
         except Exception:  # noqa: BLE001 - 关系缺失跳过
             continue
-        if target and target not in targets:
-            targets.append(str(target))
+        safe = sanitize_url(str(target) if target else None)
+        if safe and safe not in targets:
+            targets.append(safe)
     return targets
 
 

@@ -38,6 +38,63 @@ def utf16_len(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
+#: 链接 scheme 白名单。只放**导航语义**明确的 scheme。
+#:
+#: 不放 `data:`：它能装 `text/html` 载荷，`<a href="data:text/html,...">` 点击
+#: 后在部分浏览器里当页面执行。不放 `file:`：本地路径，会泄漏宿主文件系统结构
+#: （NFR-SEC-8）。不放 `vbscript:` / `javascript:`：脚本执行。
+_SAFE_URL_SCHEMES = frozenset({"http", "https", "mailto", "tel", "ftp", "ftps"})
+
+
+def sanitize_url(raw: str | None) -> str | None:
+    """把文档里的链接目标收敛到安全 scheme；不安全返回 `None`。
+
+    **为什么必须过闸**：Office 三格式（DOCX / PPTX / XLSX）从 OOXML 关系表里
+    直接读 `target_ref`，不做任何校验——文档里的 `javascript:alert(1)` 会原样
+    落进 `extra.pumice__blocks[].links`，前端一点就执行。Markdown 侧侥幸没
+    事，是因为 `markdown-it` 的 `validateLink` 在 tokenizer 层就丢了危险
+    scheme，**那是依赖的副作用，不是我们的设计**——换解析器或加扩展就没了。
+
+    所以这一层是统一的闸，不依赖任何解析库的默认行为。
+
+    无 scheme 的相对路径（`/a/b`、`./x`、`#anchor`、`../y`）放行——它们不是
+    scheme 攻击面。空白与控制字符先剥掉再看 scheme：`java\\tscript:` 这类
+    混淆靠的就是控制字符插在 scheme 中间。
+
+    返回 `None` 表示「这个链接不该出现」，调用方应当丢弃它而不是记一条
+    warning——静默丢弃比带着危险 URL 更安全。
+    """
+    if not raw:
+        return None
+    # 控制字符与空白在 scheme 里没有合法语义，剥掉再判——防
+    # `java\nscript:` / `\x01javascript:` 这类混淆。
+    stripped = "".join(ch for ch in raw if ch.isprintable()).strip()
+    if not stripped:
+        return None
+    head, sep, _rest = stripped.partition(":")
+    if not sep:
+        # 没有冒号 → 相对路径 / 锚点，放行。
+        return stripped
+    # 冒号前含空白 → **拒**，不能当相对路径放行。
+    #
+    # RFC 3986 的 scheme 是 `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`，不含
+    # 空白；但浏览器解析 scheme 时**容忍**其中的空白与控制字符——所以
+    # `javascript :alert(1)` 在浏览器里等价于 `javascript:alert(1)`，而它过不了
+    # 下面的 scheme 合法性检查、会落到「不是 scheme」的放行分支。必须在这里
+    # 显式拒掉。
+    if any(ch.isspace() for ch in head):
+        return None
+    # scheme 必须以字母开头且只含字母数字 `+` `-` `.`（RFC 3986）。
+    # 否则它不是 scheme（`12:30` 是时间——数字开头，无 scheme 风险）。
+    if not head or not head[0].isalpha():
+        return stripped
+    if not all(ch.isalnum() or ch in "+-." for ch in head):
+        return None
+    if head.lower() in _SAFE_URL_SCHEMES:
+        return stripped
+    return None
+
+
 def image_id(blob: bytes) -> str:
     """图片稳定标识。只暴露哈希，不暴露任何本地路径（NFR-SEC-8）。"""
     return f"sha256:{hashlib.sha256(blob).hexdigest()[:16]}"
