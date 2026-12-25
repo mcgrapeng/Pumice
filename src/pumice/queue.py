@@ -197,8 +197,20 @@ class TaskQueue(Protocol):
     ) -> Task | None: ...
 
     def list_tasks(
-        self, tenant_id: str, cursor: str | None, limit: int
+        self,
+        tenant_id: str,
+        cursor: str | None,
+        limit: int,
+        *,
+        status: str | None = None,
+        format_id: str | None = None,
+        query: str | None = None,
+        order: str = "desc",
     ) -> tuple[list[Task], str | None]: ...
+
+    def count_tasks(self, tenant_id: str) -> dict[str, Any]:
+        # 逐状态计数与总字节数（文件库页头的「总数/失败 N/进行中 N」）
+        ...
 
     def cancel(self, task_id: str) -> bool: ...
 
@@ -373,26 +385,96 @@ class DbTaskQueue:
         return _to_task(row) if row else None
 
     def list_tasks(
-        self, tenant_id: str, cursor: str | None, limit: int
+        self,
+        tenant_id: str,
+        cursor: str | None,
+        limit: int,
+        *,
+        status: str | None = None,
+        format_id: str | None = None,
+        query: str | None = None,
+        order: str = "desc",
     ) -> tuple[list[Task], str | None]:
+        """列出本租户的任务。
+
+        `order` 默认 **desc（最新的在前）**——旧的升序实现让首屏永远看不到
+        刚上传的文件（`fetchJobs(50)` 拿到的是最早的 50 条）。游标语义跟着
+        排序方向走：desc 时往下翻是用 `created_at < anchor` 而不是 `>`。
+
+        筛选三件：`status`（任务状态）、`format_id`（格式 id）、`query`
+        （文件名子串，大小写不敏感）——文件库页头的过滤与搜索吃这三个。
+        """
         limit = max(1, min(limit, 200))
+        descending = order.lower() != "asc"
         params: list[Any] = [tenant_id]
         where = "tenant_id = ?"
+        if status:
+            where += " AND status = ?"
+            params.append(status)
+        if format_id:
+            where += " AND format = ?"
+            params.append(format_id)
+        if query:
+            where += " AND file_name LIKE ? ESCAPE '\\'"
+            escaped = (
+                query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            )
+            params.append(f"%{escaped}%")
         if cursor:
             anchor = self.get(cursor)
             if anchor is None:
                 return [], None
-            where += " AND (created_at > ? OR (created_at = ? AND task_id > ?))"
+            op = "<" if descending else ">"
+            where += f" AND (created_at {op} ? OR (created_at = ? AND task_id {op} ?))"
             params += [anchor.created_at, anchor.created_at, anchor.task_id]
+        direction = "DESC" if descending else "ASC"
         with self._connect() as conn:
             rows = conn.execute(
                 f"SELECT {_COLUMNS} FROM tasks WHERE {where} "
-                "ORDER BY created_at, task_id LIMIT ?",
+                f"ORDER BY created_at {direction}, task_id {direction} LIMIT ?",
                 (*params, limit + 1),
             ).fetchall()
         tasks = [_to_task(row) for row in rows[:limit]]
         next_cursor = tasks[-1].task_id if len(rows) > limit and tasks else None
         return tasks, next_cursor
+
+    def count_tasks(self, tenant_id: str) -> dict[str, Any]:
+        """本租户的任务统计（文件库页头的计数）。
+
+        一条 GROUP BY 搞定；`totalBytes` 用 SUM 算，给「一共存了多少」这
+        类展示用。空库也会返回全部 0 的字典，调用方不用判空。
+        """
+        counts = {name: 0 for name in STATUSES}
+        by_format: dict[str, int] = {}
+        total = 0
+        total_bytes = 0
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT status, COUNT(*) AS n, COALESCE(SUM(input_bytes), 0) AS b "
+                "FROM tasks WHERE tenant_id = ? GROUP BY status",
+                (tenant_id,),
+            ).fetchall()
+            fmt_rows = conn.execute(
+                "SELECT format, COUNT(*) AS n FROM tasks WHERE tenant_id = ? "
+                "GROUP BY format",
+                (tenant_id,),
+            ).fetchall()
+        for row in fmt_rows:
+            by_format[str(row["format"])] = int(row["n"])
+        for row in rows:
+            name = str(row["status"])
+            n = int(row["n"])
+            if name in counts:
+                counts[name] = n
+            total += n
+            total_bytes += int(row["b"])
+        return {
+            "total": total,
+            "byStatus": counts,
+            "byFormat": by_format,
+            "totalBytes": total_bytes,
+            "active": counts.get(STATUS_RUNNING, 0) + counts.get(STATUS_NOT_STARTED, 0),
+        }
 
     def cancel(self, task_id: str) -> bool:
         with self._connect() as conn:

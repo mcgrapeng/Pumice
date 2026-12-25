@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, FastAPI, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -469,19 +469,9 @@ def _probe_engines() -> dict[str, Any]:
     """
     script = (
         "import json\n"
-        "from pumice.plugins.registry import load_modules, PLUGINS, REJECTED, available\n"
-        "from pumice.plugins.formats import FORMAT_BY_ID\n"
+        "from pumice.plugins.registry import load_modules, describe_engines\n"
         "load_modules()\n"
-        "out = {}\n"
-        "for fid, spec in FORMAT_BY_ID.items():\n"
-        "    engines = []\n"
-        "    for tier in spec.tiers:\n"
-        "        for name in tier.plugins:\n"
-        "            plugin = PLUGINS.get(name)\n"
-        "            if plugin is not None and available(plugin):\n"
-        "                engines.append(name)\n"
-        "    out[fid] = {'ready': bool(engines), 'engines': engines}\n"
-        "print(json.dumps({'formats': out, 'rejectedPlugins': dict(REJECTED)}))\n"
+        "print(json.dumps(describe_engines()))\n"
     )
     try:
         proc = subprocess.run(
@@ -899,6 +889,7 @@ def create_app(
     app.include_router(router)
     _mount_ui(app)
     _mount_ui_api(app)
+    _mount_ui_fallback(app)
     _describe_contract(app)
 
     @app.exception_handler(ApiError)
@@ -964,6 +955,33 @@ def _mount_ui(app: FastAPI) -> None:
         return _attach_ui_session(request, response)
 
 
+
+def _mount_ui_fallback(app: FastAPI) -> None:
+    """操作台的前端路由回退（SPA fallback）。
+
+    **必须在 `/ui/api/*` 之后注册**：FastAPI 按注册顺序匹配，catch-all
+    挂在前面会把 API 全吃掉。
+
+    操作台现在是多页应用（`/ui/files`、`/ui/jobs/<id>` 等），在深链接上
+    直接刷新、或把 URL 发给同事时，服务端必须把 index.html 送过去让前端
+    路由接手——否则刷新就 404。
+
+    只接管**非资源**路径：`/ui/assets`、`/ui/vendor` 和 `/ui/api` 已经有
+    自己的路由，走到这里说明文件真的不存在——那就是 404。
+    """
+    from pumice.ui import UI_DIR, has_build
+
+    if not has_build() and not (UI_DIR / "index.html").exists():
+        return
+
+    @app.get("/ui/{path:path}", include_in_schema=False)
+    async def ui_spa_fallback(path: str, request: Request) -> Response:
+        if path.startswith(("api/", "assets/", "vendor/")) or path == "api":
+            raise HTTPException(status_code=404, detail="Not Found")
+        response = Response(content=index_html(), media_type="text/html; charset=utf-8")
+        return _attach_ui_session(request, response)
+
+
 def _mount_ui_api(app: FastAPI) -> None:
     """挂上 UI 操作台的后端通道（`/ui/api/*`）。
 
@@ -972,8 +990,12 @@ def _mount_ui_api(app: FastAPI) -> None:
     这个前缀不进 OpenAPI——它是操作台的自留地，不是客户契约的一部分。
     """
     from pumice.service.ui_api import router as ui_router
+    from pumice.service.ui_manage import router as ui_manage_router
 
     app.include_router(ui_router)
+    # 管理面（引擎清单 / 取消 / 批量 / 血缘 / 导出 / 统计 / 文件库列表）。
+    # 与 `ui_api.py` 同一个前缀、同一套会话认证，只是分文件放。
+    app.include_router(ui_manage_router)
 
 
 def _attach_ui_session(request: Request, response: Response) -> Response:

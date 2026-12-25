@@ -12,7 +12,9 @@ from pumice.errors import ParseError
 from pumice.plugins.base import EngineContext, FormatSpec, PageResult, PluginSpec, Tier
 from pumice.plugins.formats import FORMAT_BY_ID
 from pumice.plugins.registry import PLUGINS
+from pumice.plugins.signals import DocumentSignals, PageSignal
 from pumice.router import route
+from pumice.routing.preroute import PagePlan, PreRoutePlan
 from pumice.schema import TextBlock
 
 
@@ -328,3 +330,277 @@ def test_telemetry_conservation_holds_across_a_converter(monkeypatch):
     _check_conservation(metrics)
     assert metrics["blocksDroppedByConverter"] >= 0
     assert metrics["blocksFinal"] == len(outcome.result.content)
+
+
+# --- 页级预路由执行（ADR-017 P3） -----------------------------------------
+
+
+def _with_meta(monkeypatch, name: str, formats: set[str], handler, **kwargs) -> None:
+    monkeypatch.setitem(
+        PLUGINS,
+        name,
+        PluginSpec(
+            name=name,
+            formats=frozenset(formats),
+            license_id="MIT",
+            handler=handler,
+            **kwargs,
+        ),
+    )
+
+
+def _signals_probe(pages: list[PageSignal]):
+    def run(data: bytes, ctx: EngineContext) -> DocumentSignals:
+        return DocumentSignals(
+            pages=tuple(pages), page_count=len(pages), source="fake:probe"
+        )
+
+    return run
+
+
+def test_plan_reorders_tier0_candidates_and_is_not_degraded(monkeypatch):
+    """策略把 fast 排前：走 fast 落地且不算 degraded（NFR-AVL-2）。"""
+    calls: list[str] = []
+
+    def heavy(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        calls.append("heavy")
+        return [PageResult(page_number=0, blocks=(_block("重", 0),), engine_id="heavy")]
+
+    def fast(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        calls.append("fast")
+        return [PageResult(page_number=0, blocks=(_block("轻", 0),), engine_id="fast")]
+
+    _with_meta(
+        monkeypatch,
+        "heavy",
+        {"pdf"},
+        heavy,
+        capabilities=frozenset({"layout"}),
+        cost_class="heavy",
+        probe=_signals_probe([PageSignal(page=0)]),
+    )
+    _with_meta(
+        monkeypatch,
+        "fast",
+        {"pdf"},
+        fast,
+        capabilities=frozenset({"text_layer"}),
+        cost_class="fast",
+    )
+    _install_format(monkeypatch, "pdf", (Tier(plugins=("heavy", "fast")),))
+
+    outcome = route(b"%PDF-1.7", "pdf")
+
+    assert calls == ["fast"]
+    assert [block.text for block in outcome.result.content] == ["轻"]
+    assert outcome.result.diagnostics.degraded is False
+    decision = outcome.result.extra["engine__decision"]
+    assert decision["source"] == "fake:probe"
+    assert decision["pages"][0]["candidates"] == ["fast", "heavy"]
+    assert decision["pages"][0]["reason"].startswith("policy:")
+    page = outcome.telemetry["pages"][0]
+    assert page["engine"] == "fast"
+    assert page["reason"] == decision["pages"][0]["reason"]
+
+
+def test_plan_head_failure_falls_back_and_marks_preroute_fallback(monkeypatch):
+    """首候选抛错 → 同档下一候选接住，标 degraded/preroute_fallback。"""
+
+    def heavy(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        return [PageResult(page_number=0, blocks=(_block("重", 0),), engine_id="heavy")]
+
+    def fast(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        raise ParseError("corrupt", "轻引擎炸了")
+
+    _with_meta(
+        monkeypatch,
+        "heavy",
+        {"pdf"},
+        heavy,
+        capabilities=frozenset({"layout"}),
+        cost_class="heavy",
+        probe=_signals_probe([PageSignal(page=0)]),
+    )
+    _with_meta(
+        monkeypatch,
+        "fast",
+        {"pdf"},
+        fast,
+        capabilities=frozenset({"text_layer"}),
+        cost_class="fast",
+    )
+    _install_format(monkeypatch, "pdf", (Tier(plugins=("heavy", "fast")),))
+
+    outcome = route(b"%PDF-1.7", "pdf")
+
+    assert [block.text for block in outcome.result.content] == ["重"]
+    diag = outcome.result.diagnostics
+    assert diag.degraded is True
+    assert diag.degraded_reason == "preroute_fallback"
+    assert diag.degraded_from == "fast"
+    assert diag.degraded_to == "heavy"
+    assert outcome.telemetry["pages"][0]["reason"] == "preroute_fallback"
+    _check_conservation(outcome.telemetry["metrics"])
+
+
+def test_plan_empty_head_page_falls_back_to_next_candidate(monkeypatch):
+    """首候选返回空页（未 escalate）→ 交给下一候选，不提前升档。"""
+    calls: list[str] = []
+
+    def heavy(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        calls.append("heavy")
+        return [PageResult(page_number=0, blocks=(_block("重", 0),), engine_id="heavy")]
+
+    def fast(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        calls.append("fast")
+        return [PageResult(page_number=0, blocks=(), engine_id="fast")]
+
+    def ocr(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        calls.append("ocr")
+        return [PageResult(page_number=0, blocks=(_block("OCR", 0),), engine_id="ocr")]
+
+    _with_meta(
+        monkeypatch,
+        "heavy",
+        {"pdf"},
+        heavy,
+        capabilities=frozenset({"layout"}),
+        cost_class="heavy",
+        probe=_signals_probe([PageSignal(page=0)]),
+    )
+    _with_meta(
+        monkeypatch,
+        "fast",
+        {"pdf"},
+        fast,
+        capabilities=frozenset({"text_layer"}),
+        cost_class="fast",
+    )
+    _with_meta(monkeypatch, "ocr", {"pdf"}, ocr)
+    _install_format(
+        monkeypatch,
+        "pdf",
+        (Tier(plugins=("heavy", "fast")), Tier(plugins=("ocr",))),
+    )
+
+    outcome = route(b"%PDF-1.7", "pdf")
+
+    assert calls == ["fast", "heavy"]
+    assert "ocr" not in calls
+    assert outcome.result.diagnostics.degraded is True
+    assert outcome.result.diagnostics.degraded_reason == "preroute_fallback"
+
+
+def test_plan_decision_is_deterministic_and_timing_free(monkeypatch):
+    """两次 route 的 engine__decision 逐字节相同，且不含任何耗时字段。"""
+    import json
+
+    def heavy(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        return [PageResult(page_number=0, blocks=(_block("重", 0),), engine_id="heavy")]
+
+    def fast(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        return [PageResult(page_number=0, blocks=(_block("轻", 0),), engine_id="fast")]
+
+    _with_meta(
+        monkeypatch,
+        "heavy",
+        {"pdf"},
+        heavy,
+        capabilities=frozenset({"layout"}),
+        cost_class="heavy",
+        probe=_signals_probe([PageSignal(page=0)]),
+    )
+    _with_meta(
+        monkeypatch,
+        "fast",
+        {"pdf"},
+        fast,
+        capabilities=frozenset({"text_layer"}),
+        cost_class="fast",
+    )
+    _install_format(monkeypatch, "pdf", (Tier(plugins=("heavy", "fast")),))
+
+    first = route(b"%PDF-1.7", "pdf").result.extra["engine__decision"]
+    second = route(b"%PDF-1.7", "pdf").result.extra["engine__decision"]
+    dump_first = json.dumps(first, ensure_ascii=False, sort_keys=True)
+    assert dump_first == json.dumps(second, ensure_ascii=False, sort_keys=True)
+    assert "duration" not in dump_first.lower()
+    assert "ms" not in dump_first
+
+
+def test_plugin_hint_bypasses_plan_and_decision_record(monkeypatch):
+    """plugin_hint 锁定单引擎：不做预路由，也不写 engine__decision。"""
+
+    def heavy(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        return [PageResult(page_number=0, blocks=(_block("重", 0),), engine_id="heavy")]
+
+    def fast(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        return [PageResult(page_number=0, blocks=(_block("轻", 0),), engine_id="fast")]
+
+    _with_meta(
+        monkeypatch,
+        "heavy",
+        {"pdf"},
+        heavy,
+        capabilities=frozenset({"layout"}),
+        cost_class="heavy",
+        probe=_signals_probe([PageSignal(page=0)]),
+    )
+    _with_meta(
+        monkeypatch,
+        "fast",
+        {"pdf"},
+        fast,
+        capabilities=frozenset({"text_layer"}),
+        cost_class="fast",
+    )
+    _install_format(monkeypatch, "pdf", (Tier(plugins=("heavy", "fast")),))
+
+    outcome = route(b"%PDF-1.7", "pdf", plugin_hint="heavy")
+
+    assert [block.text for block in outcome.result.content] == ["重"]
+    assert "engine__decision" not in outcome.result.extra
+
+
+def test_injected_plan_runs_on_unpaged_tier0_and_triages_candidates(monkeypatch):
+    """注入计划：候选只来自首档；未列页走原档位顺序。"""
+    calls: list[tuple[str, tuple[int, ...] | None]] = []
+
+    def heavy(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        calls.append(("heavy", ctx.pages))
+        return [
+            PageResult(page_number=p, blocks=(_block("重", p),), engine_id="heavy")
+            for p in (ctx.pages or (0, 1))
+        ]
+
+    def fast(data: bytes, ctx: EngineContext) -> list[PageResult]:
+        calls.append(("fast", ctx.pages))
+        return [
+            PageResult(page_number=p, blocks=(_block("轻", p),), engine_id="fast")
+            for p in (ctx.pages or (0, 1))
+        ]
+
+    _with_meta(monkeypatch, "heavy", {"pdf"}, heavy)
+    _with_meta(monkeypatch, "fast", {"pdf"}, fast)
+    _install_format(monkeypatch, "pdf", (Tier(plugins=("heavy", "fast")),))
+    plan = PreRoutePlan(
+        policy_version="test",
+        source="fake:probe",
+        pages=(
+            PagePlan(
+                page=0,
+                labels=("text",),
+                candidates=("fast", "heavy", "ghost"),
+                reason="policy:test:signal:text",
+            ),
+        ),
+        page_count=2,
+    )
+
+    outcome = route(b"%PDF-1.7", "pdf", plan=plan)
+
+    assert set(calls) == {("heavy", (1,)), ("fast", (0,))}
+    assert all("ghost" != name for name, _ in calls)
+    assert outcome.result.extra["engine__pages"] == {"0": "fast", "1": "heavy"}
+    assert outcome.result.extra["engine__decision"]["pages"][0]["page"] == 0
+    _check_conservation(outcome.telemetry["metrics"])

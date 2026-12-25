@@ -46,12 +46,13 @@ from pumice.service.shared import (
     json_response,
     last_event_id,
     owned_task,
+    read_retained_source,
     safe_name,
     source_media_type,
     task_error,
 )
 from pumice.service.ui_models import UiBatchResult, UiJobList, UiJobSummary
-from pumice.service.uploads import build_upload, read_upload
+from pumice.service.uploads import build_upload, form_options, read_upload
 from pumice.storage import render_key, result_key, source_key
 from pumice.ui_session import COOKIE_NAME, UiSession
 
@@ -231,13 +232,24 @@ async def create_jobs_batch(request: Request) -> Response:
             f"一次最多批量提交 {_BATCH_FILES_LIMIT} 个文件",
         )
 
+    # 引擎/选项对整批生效（表单只能送字符串）：`plugin` 锁定单引擎，
+    # `options[k]=v` 传解析选项。单文件上传走 read_upload 本来就认这两个，
+    # 批量不认的话「批量上传指定引擎」就是一条走不通的路。
+    plugin_hint = str(form.get("plugin") or "").strip() or None
+    options = form_options(form)
+
     job_ids: list[str] = []
     rejected: list[dict[str, str]] = []
     for item in files:
         name = getattr(item, "filename", "") or "upload"
         try:
             upload = await _upload_from_file(
-                item, name, runtime.settings, retain_source=True
+                item,
+                name,
+                runtime.settings,
+                retain_source=True,
+                plugin=plugin_hint,
+                options=options,
             )
             task = _submit_task(runtime, identity, upload, request)
             job_ids.append(task.task_id)
@@ -268,20 +280,16 @@ async def reparse_job(job_id: str, request: Request) -> Response:
     if not task.retain_source:
         raise ApiError(403, "source_not_retained", "该任务未保留原始文档，无法重解析")
 
-    key = source_key(task.tenant_id, task.task_id)
-    try:
-        data = runtime.store.get(key)
-    except (FileNotFoundError, KeyError):
-        raise ApiError(
-            410, "source_expired", "原始文档已过保留期并被回收，无法重解析"
-        ) from None
+    data = read_retained_source(runtime, task)
+    # `?plugin=` 换引擎再解一遍（可选）。不传就沿用原任务的引擎锁定。
+    plugin = (request.query_params.get("plugin") or "").strip() or task.plugin
 
     # 走正式面的格式识别与引擎选择（同一套校验），不走捷径——
     # 重解析得到的结果要和重新上传同一个文件完全一致。
     upload = build_upload(
         task.file_name,
         data,
-        plugin=task.plugin,
+        plugin=plugin,
         retain_source=True,
         options=task.options,
     )
@@ -348,7 +356,13 @@ def _purge_objects(runtime: Any, task: Task) -> None:
 
 
 async def _upload_from_file(
-    item: Any, name: str, settings: Any, *, retain_source: bool
+    item: Any,
+    name: str,
+    settings: Any,
+    *,
+    retain_source: bool,
+    plugin: str | None = None,
+    options: dict[str, Any] | None = None,
 ) -> Any:
     """把一个 multipart 文件条目变成 `Upload`。
 
@@ -365,7 +379,13 @@ async def _upload_from_file(
         raise ApiError(
             413, "too_large", f"上传内容超过 {settings.max_upload_bytes} 字节上限"
         )
-    return build_upload(name, data, retain_source=retain_source)
+    return build_upload(
+        name,
+        data,
+        plugin=plugin,
+        retain_source=retain_source,
+        options=options,
+    )
 
 
 @router.get("/jobs")

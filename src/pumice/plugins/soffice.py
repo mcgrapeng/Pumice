@@ -60,5 +60,8 @@ register(
         egress=(),
         exception=True,
         install_hint="安装 LibreOffice（提供 soffice）",
+        capabilities=frozenset(),
+        cost_class="standard",
+        page_select="none",
     )
 )

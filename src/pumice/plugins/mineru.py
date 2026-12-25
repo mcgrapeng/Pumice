@@ -602,5 +602,11 @@ register(
         install_hint=(
             "复用客户既有的 MinerU 部署；设 PUMICE_MINERU_URL 指向 /file_parse 地址"
         ),
+        capabilities=frozenset(
+            {"layout", "table_structure", "reading_order", "bbox", "ocr"}
+        ),
+        cost_class="heavy",
+        page_select="span",
+        protocol="mineru-file_parse/3.2",
     )
 )

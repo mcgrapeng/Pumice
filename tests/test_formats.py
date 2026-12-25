@@ -515,6 +515,7 @@ def test_markdown_unclosed_or_mid_document_dashes_are_not_front_matter():
 # ── M22 / M24：source_quality 与 reading_order ───────────────────────
 
 
+def test_reading_order_matches_content_list_order(tmp_path):
     """`reading_order` 就是 `content[]` 的列表序——不重新排序。
 
     价值是让消费方不必自己反推（排序、diff、基准的 order_nid 都能直接读），
@@ -522,10 +523,14 @@ def test_markdown_unclosed_or_mid_document_dashes_are_not_front_matter():
     """
     from pumice.kernel.runner import Kernel
 
+    source = tmp_path / "order.txt"
+    source.write_bytes(b"line1\nline2\nline3\n")
+    result, _ = Kernel().parse("txt", "", source)
     order = result.extra["pumice__reading_order"]
     assert order == list(range(len(result.content)))
 
 
+def test_source_quality_is_not_page_quality_grade(tmp_path):
     """`source_quality` 说的是「内容从哪条路径来」，不是结构健康度。
 
     `quality.py` 的 `PageQuality.grade`（poor/fair/good/excellent）量的是乱码率
@@ -533,6 +538,9 @@ def test_markdown_unclosed_or_mid_document_dashes_are_not_front_matter():
     """
     from pumice.kernel.runner import Kernel
 
+    source = tmp_path / "q.txt"
+    source.write_bytes(b"plain text\n")
+    result, _ = Kernel().parse("txt", "", source)
     quality = result.extra["pumice__source_quality"]
     assert quality == "high", "第一档直读出内容 = high"
     assert quality in {"high", "medium", "low", "synthetic", "unknown"}

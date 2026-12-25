@@ -135,6 +135,9 @@ register(
         handler=parse_ocr_image,
         egress=(),
         install_hint="安装 tesseract-ocr 与 chi_sim 语言包",
+        capabilities=frozenset({"ocr"}),
+        cost_class="standard",
+        page_select="none",
     )
 )
 
@@ -147,5 +150,8 @@ register(
         handler=parse_ocr_pdf,
         egress=(),
         install_hint="安装 tesseract-ocr、chi_sim 语言包与 poppler-utils",
+        capabilities=frozenset({"ocr"}),
+        cost_class="standard",
+        page_select="span",
     )
 )

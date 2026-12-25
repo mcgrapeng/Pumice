@@ -105,7 +105,7 @@ async def _from_multipart(request: Request, settings: Settings) -> Upload:
         data,
         plugin_hint,
         retain_source,
-        _form_options(form),
+        form_options(form),
     )
 
 
@@ -143,7 +143,7 @@ def _truthy(value: object) -> bool:
     return False
 
 
-def _form_options(form: FormData) -> dict[str, Any]:
+def form_options(form: FormData) -> dict[str, Any]:
     """从 multipart 表单里取解析选项。
 
     表单只能送字符串，所以选项用 `options[键]=值` 的形式传。值一律当

@@ -106,5 +106,8 @@ register(
         license_id="MIT",
         handler=parse_mhtml,
         egress=(),
+        capabilities=frozenset({"text_layer"}),
+        cost_class="fast",
+        page_select="none",
     )
 )

@@ -51,6 +51,8 @@
 | ADR-013 | MCP server 与两种传输 | 提议 | 进程内用官方 `mcp` SDK 的 `FastMCP`；工具集与 REST 端点同构不多不少；凭证从进程环境读（stdio 无 HTTP 头），streamable HTTP 另接受 REST 同源请求头；`mcp` 作可选 extra，不进核心依赖 | NFR-API-2, ADR-007, ADR-009, ADR-011 |
 | ADR-014 | 解析可视化界面的前端工具链 | 提议 | React 19 + Vite 8 + Tailwind 4 + shadcn/ui + Motion 构建产物进 wheel；Node 只在开发机与 CI 编译阶段，客户机零 Node、镜像构建仍断网；产物入库并保留手写单文件回退 | UG-17.3（偏离其「不引入 Node」）, ADR-008, ADR-009, research/12 |
 | ADR-015 | UI 操作台的会话认证与零 Key 闭环 | 提议 | UI 走独立前缀 `/ui/api/*`，服务端签发 HttpOnly 会话 cookie 绑定单一租户；正式 API `/v1/*` 一字不改，契约面零变化；上传默认留存原文以便画「原文 ↔ 块」对照 | ADR-007（不放松其正式面）, ADR-011, ADR-012, ADR-014 |
+| ADR-016 | 引擎能力描述层 | 提议 | `PluginSpec` 增受控词表的能力声明（`capabilities` / `cost_class` / `page_select` / `protocol` / `probe`），词表集中在 `plugins/signals.py`，`register()` 校验、`_identity()` 纳入指纹、`describe_engines()` 透出；不改变路由/选择逻辑 | ADR-002, ADR-005, ADR-009, ADR-011 |
+| ADR-017 | 页级预路由（策略表 + 候选计划） | 提议 | `pre_route()` 用页信号 + 策略表 + 能力声明产出逐页有序候选 `PreRoutePlan`；`router.route()` 仍走唯一执行路径、按候选排序、失败回落档位链并标 `preroute_fallback`；决策记录确定性进 `extra.engine__decision`；无信号时退回现状 | ADR-005, ADR-016, ADR-002, ADR-010, ADR-011 |
 
 ## 模板
 

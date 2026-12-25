@@ -28,6 +28,7 @@ from pumice.plugins.pdf_blocks import (
 from pumice.plugins.pdf_images import page_images
 from pumice.plugins.pdf_open import open_pdf
 from pumice.plugins.registry import PluginSpec, register
+from pumice.plugins.signals import DocumentSignals, PageSignal
 from pumice.schema import BBox, ContentBlock, TextBlock
 
 _PAGE_EXTRA_KEY = "engine__pdf_inspector"
@@ -536,6 +537,62 @@ def parse_pdf_inspector(data: bytes, ctx: EngineContext) -> list[PageResult]:
     return results
 
 
+def probe_pdf_inspector(data: bytes, ctx: EngineContext) -> DocumentSignals | None:  # noqa: ARG001
+    """轻量分类探针（ADR-017）：只调 `classify_pdf_bytes`，不抽全文。
+
+    映射：`pdf_type` → 归因原因，`pages_needing_ocr`（**0 基**）→
+    `needs_ocr`，`confidence` 透传。`classify_pdf_bytes` 给不出表格/分栏
+    信息（那些要 `extract_pages_markdown_bytes`，即主解析），也不区分
+    空白页与扫描页——这里不猜：`blank` / `has_table` / `has_columns` 保持
+    默认 False，对应规则等更强的探针落地再启用。
+
+    失败（加密、损坏、缺依赖）一律返回 None：预路由退回档位顺序，不把
+    分类失败变成解析失败。
+    """
+    import pdf_inspector as inspector
+
+    try:
+        classification = inspector.classify_pdf_bytes(data)
+    except Exception:  # noqa: BLE001 - 分类失败不阻塞主路径
+        return None
+    try:
+        page_count = int(getattr(classification, "page_count", 0) or 0)
+    except (TypeError, ValueError):
+        return None
+    if page_count <= 0:
+        return None
+    # 防御超大页数：信号只覆盖前 MAX_PAGES 页（与 pdf-inspector 主路径上限一致）。
+    limit = min(page_count, MAX_PAGES)
+    pdf_type = str(getattr(classification, "pdf_type", "") or "")
+    try:
+        confidence = float(getattr(classification, "confidence", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        confidence = 0.0
+    ocr_pages: set[int] = set()
+    for value in getattr(classification, "pages_needing_ocr", ()) or ():
+        try:
+            page = int(value)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= page < limit:
+            ocr_pages.add(page)
+    reason = f"pdf_type:{pdf_type}" if pdf_type else ""
+    signals = tuple(
+        PageSignal(
+            page=page,
+            needs_ocr=page in ocr_pages,
+            reasons=(reason,) if reason else (),
+            confidence=confidence,
+        )
+        for page in range(limit)
+    )
+    return DocumentSignals(
+        pages=signals,
+        page_count=page_count,
+        source="pdf-inspector:classify",
+    )
+
+
 register(
     PluginSpec(
         name="pdf-inspector",
@@ -546,5 +603,18 @@ register(
         egress=(),
         install_hint="pip install pdf-inspector",
         resource_limits={"max_pages": MAX_PAGES},
+        capabilities=frozenset(
+            {
+                "text_layer",
+                "layout",
+                "table_structure",
+                "reading_order",
+                "bbox",
+                "image_region",
+            }
+        ),
+        cost_class="fast",
+        page_select="exact",
+        probe=probe_pdf_inspector,
     )
 )

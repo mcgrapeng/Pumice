@@ -11,7 +11,9 @@ Office 一律结构直读为第一跳，渲染识别只作显式降级（ADR-002
 
 from __future__ import annotations
 
+import os
 import zipfile
+from dataclasses import replace as _replace
 from io import BytesIO
 from pathlib import Path
 
@@ -30,6 +32,22 @@ from pumice.plugins.base import FormatSpec, Tier
 # 升到 OCR 档才标 degraded。file-parser-api 的 PDF 无任何降级路径，
 # MinerU 挂了整份 PDF 无兜底——那正是 Pumice 要保留的增量。
 _PDF_TIER = Tier(plugins=("mineru", "pdf-inspector", "pdf-text", "pdftotext"))
+
+#: PDF 首档引擎顺序可用环境变量覆盖（逗号分隔）。默认是 MinerU 在首位的
+#: 上面那条。客户只装了一个引擎、或想临时把本地文本层提到前面的，设它就行：
+#:   PUMICE_PDF_ENGINES=pdf-inspector,pdf-text,mineru
+#: 只改**顺序**，不改档位归属——MinerU 与文本层仍在同一档（没部署 MinerU
+#: 时静默落到下一引擎，不标 degraded，见上方注释）。
+ENV_PDF_ENGINES = "PUMICE_PDF_ENGINES"
+
+
+def _pdf_tier() -> Tier:
+    """PDF 首档。默认值就是 `_PDF_TIER`；环境变量能改顺序。"""
+    raw = os.environ.get(ENV_PDF_ENGINES, "").strip()
+    if not raw:
+        return _PDF_TIER
+    plugins = tuple(part.strip() for part in raw.split(",") if part.strip())
+    return Tier(plugins=plugins or _PDF_TIER.plugins)
 # OCR 层：图片直识；PDF 要栅格化，栅格化依赖 poppler，单独成档
 # RapidOCR 排在前面：中文精度明显高于 Tesseract（OmniDocBench 归一化编辑
 # 距离 0.055 vs 0.551）。但它是许可例外组件——默认不在能力池里，路由会
@@ -175,7 +193,7 @@ FORMATS: tuple[FormatSpec, ...] = (
         "pdf",
         (".pdf",),
         ("application/pdf",),
-        (_PDF_TIER, _OCR_PDF),
+        (_pdf_tier(), _OCR_PDF),
         magic=(b"%PDF-",),
     ),
     FormatSpec(
@@ -381,6 +399,76 @@ FORMATS: tuple[FormatSpec, ...] = (
 )
 
 FORMAT_BY_ID: dict[str, FormatSpec] = {spec.format_id: spec for spec in FORMATS}
+
+
+def register_format(spec: FormatSpec) -> None:
+    """注册或替换一个格式规格（外部插件包用）。
+
+    格式表原本是静态元组 + 导入时求值的索引——外部插件想挂新格式只能改
+    本文件，那就不是「可插拔」了。这里把它变成可叠加的：静态表仍是默认栈，
+    插件包在 import 时调 `register_format` 叠加自己的。
+
+    同名格式直接替换（那是「改档位」的一条路径）；扩展名冲突仍报错——
+    两个格式抢一个扩展名是配置事故，不应该静默后一个赢。
+    """
+    existing = FORMAT_BY_ID.get(spec.format_id)
+    if existing is not None and existing is not spec:
+        FORMAT_BY_ID[spec.format_id] = spec
+        _rebuild_extension_index(ignore=spec.format_id)
+        return
+    FORMAT_BY_ID[spec.format_id] = spec
+    _rebuild_extension_index()
+
+
+def register_tier(format_id: str, tier: Tier, *, index: int | None = None) -> None:
+    """往某个格式的降级链里插一档（外部插件包用）。
+
+    `index=None` 追加到末尾（最底一档）；否则插到指定位置（0 = 首档）。
+    `FormatSpec` 是 frozen 的，所以这里是**替换整个规格对象**而不是原地改。
+    格式未注册时抛 KeyError——往不存在的格式上挂档位不能静默成功。
+    """
+    spec = FORMAT_BY_ID.get(format_id)
+    if spec is None:
+        raise KeyError(f"未注册的格式 {format_id!r}")
+    tiers = list(spec.tiers)
+    if index is None:
+        tiers.append(tier)
+    else:
+        tiers.insert(max(0, index), tier)
+    FORMAT_BY_ID[format_id] = _replace(spec, tiers=tuple(tiers))
+
+
+def apply_engine_overrides() -> None:
+    """重读 `PUMICE_PDF_ENGINES` 并刷新 PDF 首档（`load_modules` 调）。
+
+    静态表在 import 时就冻结了，环境变量可能在 import 之后才设（服务启动
+    脚本、容器 env、测试夹具都会）——这里补一次重读。没设就不动，避免把
+    测试里 monkeypatch 过的格式表冲掉。
+    """
+    raw = os.environ.get(ENV_PDF_ENGINES, "").strip()
+    if not raw:
+        return
+    spec = FORMAT_BY_ID.get("pdf")
+    if spec is None or not spec.tiers:
+        return
+    FORMAT_BY_ID["pdf"] = _replace(spec, tiers=(_pdf_tier(), *spec.tiers[1:]))
+
+
+def _rebuild_extension_index(ignore: str | None = None) -> None:
+    """重建扩展名索引。`ignore` 那个格式的扩展名不参与冲突判定（替换自身时）。"""
+    index: dict[str, str] = {}
+    for spec in FORMAT_BY_ID.values():
+        for extension in spec.extensions:
+            owner = index.get(extension)
+            if owner is not None and owner != spec.format_id:
+                if ignore in (owner, spec.format_id):
+                    continue
+                raise ValueError(
+                    f"扩展名 {extension!r} 被 {owner!r} 与 {spec.format_id!r} 同时声明"
+                )
+            index[extension] = spec.format_id
+    FORMAT_BY_EXTENSION.clear()
+    FORMAT_BY_EXTENSION.update(index)
 
 
 def _build_extension_index() -> dict[str, str]:

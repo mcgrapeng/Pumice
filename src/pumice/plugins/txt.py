@@ -110,5 +110,8 @@ register(
         license_id="MIT",
         handler=parse_txt,
         egress=(),
+        capabilities=frozenset({"text_layer"}),
+        cost_class="fast",
+        page_select="none",
     )
 )

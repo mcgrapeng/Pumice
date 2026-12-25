@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from pumice.plugins.signals import DocumentSignals
 from pumice.schema import ContentBlock
 
 
@@ -54,6 +55,7 @@ class PageResult:
 
 Handler = Callable[[bytes, EngineContext], list[PageResult]]
 Converter = Callable[[bytes, EngineContext], bytes]
+ProbeFn = Callable[[bytes, EngineContext], DocumentSignals | None]
 
 
 @dataclass(frozen=True)
@@ -67,6 +69,12 @@ class PluginSpec:
     `exception` 标记这是非白名单组件，只能走例外通道（ADR-009）。
     `local_service` 声明这个插件要连的本机常驻服务（如 GPU OCR 服务）。
     本机 IPC 不是出网外呼，气隙模式下允许；`egress` 仍管真正的出网面。
+
+    能力描述组（ADR-016，全部有默认值——旧插件不声明也能加载）：
+    `capabilities` 是受控词表内该引擎擅长的事；`cost_class` 是代价档位；
+    `page_select` 声明 `ctx.pages` 的语义（none / span / exact）；
+    `protocol` 是外部服务协议标识；`probe` 是只做轻量分类、不产出内容块的
+    预路由探针（ADR-017 消费）。
     """
 
     name: str
@@ -85,6 +93,11 @@ class PluginSpec:
     resource_limits: Mapping[str, int] = field(default_factory=dict)
     install_hint: str = ""
     output_format: str = ""
+    capabilities: frozenset[str] = frozenset()
+    cost_class: str = "standard"
+    page_select: str = "none"
+    protocol: str = ""
+    probe: ProbeFn | None = None
 
 
 @dataclass(frozen=True)

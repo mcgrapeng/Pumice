@@ -62,6 +62,7 @@ class ProgressEvent:
 
     - ``tier``  一档尝试结束（`outcome` / `pagesFilled` / `durationMs` …）
     - ``page``  一页落地（`page` / `engine` / `outcome` / `counts` / `durationMs`）
+    - ``route`` 预路由计划（`policy` / `source` / `pages`；ADR-017，无耗时）
     - ``stage`` 阶段切换（`name` / `state`）
 
     `seq` 是内核内的单调序号，从 1 起。宿主用它去重与排序——多线程 worker

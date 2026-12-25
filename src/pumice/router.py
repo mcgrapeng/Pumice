@@ -23,6 +23,12 @@ from pumice.kernel.progress import ProgressEmitter, make_emitter
 from pumice.plugins.base import EngineContext, FormatSpec, PageResult, Tier
 from pumice.plugins.formats import FORMAT_BY_ID
 from pumice.plugins.registry import PLUGINS, REJECTED, available
+from pumice.routing.preroute import (
+    PreRoutePlan,
+    decision_payload,
+    plan_runs,
+    pre_route,
+)
 from pumice.schema import SCHEMA_VERSION, Diagnostics, ParsedFile
 
 logger = logging.getLogger("pumice.router")
@@ -45,18 +51,56 @@ def route(
     options: Mapping[str, Any] | None = None,
     skip: Sequence[str] = (),
     progress: ProgressEmitter | None = None,
+    plan: PreRoutePlan | None = None,
 ) -> RouteOutcome:
     """跑完降级链。
 
     `progress` 是解析过程事件的发射器（`kernel/progress.py`）。不传就按环境
     变量 `PUMICE_PROGRESS_EVENTS` 决定——默认静默，所以 `bench` 与单测直接
     调 `route()` 不为遥测付代价。发射器失败不影响解析（遥测不能拖垮主路径）。
+
+    `plan` 是 ADR-017 的逐页预路由计划（可选）：不传时在 `route()` 开头
+    现算一次（`plugin_hint` 非空或无线索时为空）。计划只重排首档候选顺序，
+    执行仍在这条链上；未列页与候选耗尽后的回落走原档位顺序。
     """
     spec = FORMAT_BY_ID.get(format_id)
     if spec is None:
         raise ParseError("unsupported", f"不支持的文件类型 {format_id!r}")
     tiers = _tiers(spec, plugin_hint)
     emit = make_emitter(progress)
+
+    effective_plan = plan
+    if effective_plan is None and not plugin_hint:
+        effective_plan = pre_route(data, format_id, spec, plugin_hint, skip, options)
+    if plugin_hint:
+        # 单引擎锁定（ADR-017 算法第 1 步）：不做预路由，注入的计划也旁路。
+        effective_plan = None
+    plan_queues: dict[int, tuple[str, ...]] = {}
+    plan_origin: dict[int, str] = {}
+    plan_reasons: dict[int, str] = {}
+    if effective_plan is not None:
+        tier0_names = (
+            tuple(tiers[0].plugins)
+            if tiers and not tiers[0].converter
+            else ()
+        )
+        for page_plan in effective_plan.pages:
+            # 只认首档的候选：更高档位是逐页升档的兜底，不能被计划提前提上来。
+            ordered = tuple(
+                name for name in page_plan.candidates if name in tier0_names
+            )
+            extras = tuple(name for name in tier0_names if name not in ordered)
+            plan_queues[page_plan.page] = ordered + extras
+            if ordered:
+                plan_origin[page_plan.page] = ordered[0]
+                plan_reasons[page_plan.page] = page_plan.reason
+    if effective_plan is not None:
+        emit.emit(
+            "route",
+            policy=effective_plan.policy_version,
+            source=effective_plan.source,
+            pages=decision_payload(effective_plan)["pages"],
+        )
 
     events: list[dict[str, str]] = []
     warnings: list[str] = []
@@ -83,6 +127,15 @@ def route(
     degraded_reason: str | None = None
     escalation_plugin: str | None = None
     first_error: ParseError | None = None
+    plan_count = effective_plan.page_count if effective_plan is not None else None
+    if plan_count is None and plan_queues:
+        plan_count = max(plan_queues) + 1
+    # 没有页数就无法把「未列页按原档位顺序」排进首档队列——保险起见旁路计划。
+    plan_active = bool(plan_queues) and plan_count is not None
+    # 转换器换了页命名空间后计划作废，决策记录也不能再写（页号对不上）。
+    plan_ns_valid = True
+    plan_head_failed: set[int] = set()
+    preroute_fallback_from: str | None = None
 
     for tier_index, tier in enumerate(tiers):
         gap = _gaps(known_pages, filled)
@@ -106,8 +159,25 @@ def route(
             known_pages = None
             rendered = True
             gap = None
+            # 转换器换了文档，原文档页号不再对应——预路由计划整体作废。
+            plan_active = False
+            plan_ns_valid = False
+            plan_queues.clear()
+            plan_origin.clear()
+            plan_reasons.clear()
+            plan_head_failed.clear()
         blocked: set[int] = set()
-        for plugin_name in tier.plugins:
+        if plan_active and tier_index == 0 and not tier.converter and not rendered:
+            units: list[tuple[str, tuple[int, ...] | None]] = list(
+                plan_runs(
+                    plan_queues,
+                    tier.plugins,
+                    plan_count,
+                )
+            )
+        else:
+            units = [(plugin_name, None) for plugin_name in tier.plugins]
+        for plugin_name, unit_pages in units:
             plugin = PLUGINS.get(plugin_name)
             if plugin is None:
                 # 被准入门禁拒掉的插件不是「缺失」——原因已经记在 REJECTED 里，
@@ -115,8 +185,9 @@ def route(
                 reason = REJECTED.get(plugin_name)
                 if reason is not None:
                     events.append(_event(plugin_name, "rejected"))
-                    warnings.append(f"plugin_rejected:{plugin_name}:{reason}")
-                else:
+                    if tier_index > 0:
+                        warnings.append(f"plugin_rejected:{plugin_name}:{reason}")
+                elif tier_index > 0:
                     warnings.append(f"plugin_missing:{plugin_name}")
                 continue
             if plugin_name in skip:
@@ -125,18 +196,30 @@ def route(
                 continue
             if not available(plugin):
                 events.append(_event(plugin_name, "unavailable"))
-                warnings.append(
-                    f"plugin_unavailable:{plugin_name}:{plugin.install_hint}"
-                )
+                if tier_index > 0:
+                    warnings.append(
+                        f"plugin_unavailable:{plugin_name}:{plugin.install_hint}"
+                    )
                 continue
             if current_format not in plugin.formats:
                 events.append(_event(plugin_name, "skipped"))
                 continue
             if tier_index == 0:
                 tier0_attempted = plugin_name
-            gap = _gaps(known_pages, filled, blocked)
-            if gap == ():
-                break
+            if unit_pages is None:
+                gap = _gaps(known_pages, filled, blocked)
+                if gap == ():
+                    break
+            else:
+                gap = tuple(
+                    page
+                    for page in unit_pages
+                    if page not in filled
+                    and page not in escalated
+                    and page not in blocked
+                )
+                if not gap:
+                    continue
             if tier_index > 0 and escalation_plugin is None:
                 escalation_plugin = plugin_name
             ctx = EngineContext(
@@ -174,6 +257,7 @@ def route(
                     extra={"plugin": plugin_name, "format": current_format},
                 )
                 first_error = first_error or exc
+                _mark_head_failed(unit_pages, plugin_name, plan_origin, plan_head_failed)
                 # 加密文档换引擎也没用——谁都读不了。继续降级只是白跑整条链，
                 # 还会把「已加密」这个明确原因冲成笼统的「解析失败」。
                 # 其余文档级错误（corrupt/unsupported/empty）仍要继续降级：
@@ -191,6 +275,7 @@ def route(
                 first_error = first_error or ParseError(
                     "plugin_error", f"{type(exc).__name__}: {exc}"
                 )
+                _mark_head_failed(unit_pages, plugin_name, plan_origin, plan_head_failed)
                 tier_stats.append(
                     {
                         "tier": tier_index,
@@ -226,7 +311,16 @@ def route(
                 if result.page_number in blocked or result.page_number in filled:
                     dropped_duplicate += len(result.blocks)
                     continue
+                if unit_pages is not None and result.page_number not in unit_pages:
+                    # 计划模式下引擎只负责自己的候选页；未请求页的产出不计入。
+                    dropped_duplicate += len(result.blocks)
+                    continue
                 if not result.blocks:
+                    if (
+                        plan_origin.get(result.page_number) == plugin_name
+                        and not result.escalate
+                    ):
+                        plan_head_failed.add(result.page_number)
                     if result.escalate:
                         blocked.add(result.page_number)
                         escalated.add(result.page_number)
@@ -252,19 +346,38 @@ def route(
                 escalated.discard(result.page_number)
                 page_plugin[result.page_number] = plugin_name
                 page_tier[result.page_number] = tier_index
-                page_reason[result.page_number] = "ok"
+                reason = _page_reason(
+                    result.page_number,
+                    plugin_name,
+                    tier_index,
+                    plan_origin,
+                    plan_reasons,
+                    plan_head_failed,
+                )
+                page_reason[result.page_number] = reason
                 tier_pages_filled += 1
                 tier_blocks_kept += len(result.blocks)
-                if tier_index > 0 and degraded_to is None:
+                if (
+                    reason == "preroute_fallback"
+                    and degraded_to is None
+                ):
                     degraded_to = plugin_name
-                    degraded_reason = "render_ocr" if rendered else "page_escalated"
+                    degraded_reason = "preroute_fallback"
+                    preroute_fallback_from = plan_origin.get(result.page_number)
+                elif tier_index > 0 and degraded_to is None:
+                    degraded_to = plugin_name
+                    if result.page_number in plan_head_failed:
+                        degraded_reason = "preroute_fallback"
+                        preroute_fallback_from = plan_origin.get(result.page_number)
+                    else:
+                        degraded_reason = "render_ocr" if rendered else "page_escalated"
                 emit.emit(
                     "page",
                     page=result.page_number,
                     tier=tier_index,
                     engine=plugin_name,
                     outcome="filled",
-                    reason="ok",
+                    reason=reason,
                     pagesKnown=known_pages,
                     counts={
                         "blocks": len(result.blocks),
@@ -317,7 +430,10 @@ def route(
     if degraded and degraded_to is None:
         degraded_to = escalation_plugin
         degraded_reason = "render_ocr" if rendered else "page_escalated"
-    degraded_from = _degraded_from(tiers, produced, tier0_attempted) if degraded else None
+    if degraded and preroute_fallback_from is not None and degraded_reason == "preroute_fallback":
+        degraded_from = preroute_fallback_from
+    else:
+        degraded_from = _degraded_from(tiers, produced, tier0_attempted) if degraded else None
 
     # baseline `mark_truncated` 语义：截断必须结构化上报，不能只留在 warnings
     # 字符串里——消费方要靠 truncated 字段判断「这份输出不完整」，
@@ -338,6 +454,8 @@ def route(
             "engine__pages": {str(page): page_plugin[page] for page in sorted(page_plugin)},
         }
     )
+    if effective_plan is not None and plan_ns_valid:
+        extra["engine__decision"] = decision_payload(effective_plan)
     # M24：`reading_order` 显式给出每块的阅读序号（research/19）。
     #
     # 语义就是 `content[]` 的列表序——不重新排序，所以**不修**「列表序可能是错的」
@@ -392,6 +510,39 @@ def route(
         rendered=rendered,
     )
     return RouteOutcome(result=result, events=events, error=error, telemetry=telemetry)
+
+
+def _mark_head_failed(
+    unit_pages: tuple[int, ...] | None,
+    plugin_name: str,
+    plan_origin: Mapping[int, str],
+    plan_head_failed: set[int],
+) -> None:
+    if unit_pages is None:
+        return
+    for page in unit_pages:
+        if plan_origin.get(page) == plugin_name:
+            plan_head_failed.add(page)
+
+
+def _page_reason(
+    page: int,
+    plugin_name: str,
+    tier_index: int,
+    plan_origin: Mapping[int, str],
+    plan_reasons: Mapping[int, str],
+    plan_head_failed: set[int],
+) -> str:
+    """页级原因：计划首候选成功记 `policy:*`；首候选失败后由后续候选接住记
+    `preroute_fallback`；升档（tier>0）与未计划页保持原有 `ok` 口径。"""
+    if tier_index > 0:
+        return "ok"
+    head = plan_origin.get(page)
+    if head is None:
+        return "ok"
+    if plugin_name == head and page not in plan_head_failed:
+        return plan_reasons.get(page, "ok")
+    return "preroute_fallback"
 
 
 def _telemetry(

@@ -27,6 +27,7 @@ from pumice.errors import ParseError, public_message
 from pumice.kernel.runner import Kernel
 from pumice.observability import (
     engine_circuit_state,
+    engine_decision_total,
     parse_degraded_ratio,
     parse_duration_seconds,
     parse_empty_ratio,
@@ -393,6 +394,7 @@ class Worker:
         text_cjk_garble_ratio.labels(
             format=task.format, engine=engine, page_class="document"
         ).set(report.garble_ratio)
+        self._record_decisions(task, result)
         if result.diagnostics.truncated:
             truncated_total.labels(
                 format=task.format,
@@ -409,6 +411,39 @@ class Worker:
             self._publish_ratios(task, engine)
         if task.started_at and task.created_at:
             task_wait_seconds.observe(max(0.0, task.started_at - task.created_at))
+
+    def _record_decisions(self, task: Task, result: ParsedFile) -> None:
+        """预路由决策进指标（ADR-017 / NFR-OBS-4）。
+
+        只读结果里已经确定的决策记录（`engine__decision`，确定性、无耗时）
+        与实际选中的引擎（`engine__pages`），不把选择逻辑复制到宿主。
+        """
+        extra = result.extra or {}
+        decision = extra.get("engine__decision")
+        if not isinstance(decision, dict):
+            return
+        pages = decision.get("pages")
+        if not isinstance(pages, list):
+            return
+        chosen = extra.get("engine__pages")
+        chosen_map = chosen if isinstance(chosen, dict) else {}
+        for item in pages:
+            if not isinstance(item, dict):
+                continue
+            page = item.get("page")
+            engine = chosen_map.get(str(page)) if page is not None else None
+            if not isinstance(engine, str) or not engine:
+                # 未落地的页没有「选中引擎」，不虚报引擎维度。
+                continue
+            reason = str(item.get("reason") or "tier_default")
+            if reason.startswith("policy:"):
+                # policy:<version>:<rule> → 只留规则名，版本不膨胀标签
+                parts = reason.split(":", 2)
+                reason = parts[2] if len(parts) == 3 else reason
+            if engine:
+                engine_decision_total.labels(
+                    format=task.format, engine=engine, reason=reason
+                ).inc()
 
     def _publish_ratios(self, task: Task, engine: str) -> None:
         parse_empty_ratio.labels(format=task.format, engine=engine).set(

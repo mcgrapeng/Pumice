@@ -72,6 +72,11 @@ engine_circuit_state = Gauge(
     "引擎熔断状态：0=closed 1=half_open 2=open",
     ["engine", "format"],
 )
+engine_decision_total = Counter(
+    "engine_decision_total",
+    "预路由决策计数：按格式、选中引擎与规则原因（ADR-017）",
+    ["format", "engine", "reason"],
+)
 tasks_total = Counter("tasks_total", "任务终态计数", ["status"])
 auth_denied_total = Counter(
     "auth_denied_total", "认证失败计数", ["reason"]

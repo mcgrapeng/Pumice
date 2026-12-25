@@ -120,3 +120,47 @@ def test_cross_page_table_break_reaches_the_counter(tmp_path, split_table_pdf):
 
     after = page_continuity_break_total.labels(break_type="table", format="pdf")._value.get()
     assert after > before, "跨页表断裂没有计进指标"
+
+
+def test_engine_decision_is_counted_in_metrics(tmp_path):
+    """预路由决策进 engine_decision_total（ADR-017 / NFR-OBS-4），标签不含租户。"""
+    from pumice.observability import engine_decision_total
+
+    class _DecisionKernel(_StubKernel):
+        def parse_with_meta(self, format_id, plugin, file_path, options=None,
+                            skip_engines=(), progress=None):
+            result, events, meta = super().parse_with_meta(
+                format_id, plugin, file_path,
+                options=options, skip_engines=skip_engines, progress=progress,
+            )
+            result.extra = {
+                "engine__pages": {"0": "fast"},
+                "engine__decision": {
+                    "policy": "test",
+                    "source": "fake:probe",
+                    "pages": [
+                        {
+                            "page": 0,
+                            "labels": ["text"],
+                            "candidates": ["fast", "heavy"],
+                            "reason": "policy:test:signal:text",
+                        }
+                    ],
+                },
+            }
+            return result, events, meta
+
+    queue = DbTaskQueue(tmp_path / "tasks.db")
+    store = FsObjectStore(tmp_path / "objects")
+    worker = Worker(queue, _DecisionKernel([]), store)
+    before = engine_decision_total.labels(
+        format="pdf", engine="fast", reason="signal:text"
+    )._value.get()
+
+    queue.enqueue(_task(tmp_path, "t-decision"))
+    assert worker.run_once() == 1
+
+    after = engine_decision_total.labels(
+        format="pdf", engine="fast", reason="signal:text"
+    )._value.get()
+    assert after == before + 1

@@ -217,6 +217,36 @@ def last_event_id(request: Request) -> int:
         return 0
 
 
+def read_retained_source(runtime: Any, task: Task) -> bytes:
+    """取回任务的原文：先看对象存储，再回退到任务工作目录。
+
+    **两个位置都得看**：`retainSource` 的原文不是提交时写的——worker 要等
+    解析完、在翻 `succeeded` 之前才落对象存储（worker.py `_cleanup`）。
+    所以一个**还在跑的任务**（或被取消的、被中断的）在对象存储里根本没
+    有它，但任务目录里还放着原件。只看对象存储的话，重解析一个未完成的
+    任务会拿到 410 `source_expired`——「原文已过保留期并被回收」——那是个
+    假结论，原文就在磁盘上。
+
+    两者都没有才是真的没了：410 `source_expired`。
+    """
+    from pathlib import Path
+
+    from pumice.storage import source_key
+
+    key = source_key(task.tenant_id, task.task_id)
+    try:
+        return runtime.store.get(key)
+    except (FileNotFoundError, KeyError):
+        pass
+    path = Path(task.input_path)
+    try:
+        return path.read_bytes()
+    except OSError:
+        raise ApiError(
+            410, "source_expired", "原始文档已过保留期并被回收，无法重解析"
+        ) from None
+
+
 def json_response(payload: Any) -> Response:
     """统一 JSON 响应。
 
@@ -237,6 +267,7 @@ __all__ = [
     "json_response",
     "last_event_id",
     "owned_task",
+    "read_retained_source",
     "safe_name",
     "source_media_type",
     "task_error",

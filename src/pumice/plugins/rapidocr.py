@@ -268,6 +268,8 @@ _COMMON = {
         "pip install rapidocr onnxruntime，并设 "
         "PUMICE_ALLOW_EXCEPTION_PLUGINS=rapidocr,rapidocr-pdf"
     ),
+    "capabilities": frozenset({"ocr"}),
+    "cost_class": "standard",
 }
 
 register(
@@ -275,6 +277,7 @@ register(
         name="rapidocr",
         formats=IMAGE_FORMATS,
         handler=parse_rapidocr_image,
+        page_select="none",
         **_COMMON,
     )
 )
@@ -284,6 +287,7 @@ register(
         name="rapidocr-pdf",
         formats=frozenset({"pdf"}),
         handler=parse_rapidocr_pdf,
+        page_select="span",
         **_COMMON,
     )
 )

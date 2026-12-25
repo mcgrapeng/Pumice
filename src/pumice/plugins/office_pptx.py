@@ -537,5 +537,10 @@ register(
         egress=(),
         install_hint="pip install python-pptx",
         resource_limits={"max_slides": _MAX_SLIDES, "max_blocks": _MAX_BLOCKS},
+        capabilities=frozenset(
+            {"native_structure", "table_structure", "image_region", "bbox"}
+        ),
+        cost_class="fast",
+        page_select="none",
     )
 )

@@ -336,5 +336,8 @@ register(
             "max_actual_cells": MAX_ACTUAL_CELLS,
             "max_sheets": MAX_SHEETS,
         },
+        capabilities=frozenset({"native_structure", "table_structure"}),
+        cost_class="fast",
+        page_select="exact",
     )
 )

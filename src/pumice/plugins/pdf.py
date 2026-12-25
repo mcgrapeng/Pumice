@@ -114,6 +114,9 @@ register(
         handler=parse_pdf_text,
         egress=(),
         install_hint="pip install pypdf",
+        capabilities=frozenset({"text_layer"}),
+        cost_class="fast",
+        page_select="exact",
     )
 )
 
@@ -127,5 +130,8 @@ register(
         egress=(),
         exception=True,
         install_hint="安装 poppler-utils（提供 pdftotext）",
+        capabilities=frozenset({"text_layer"}),
+        cost_class="fast",
+        page_select="exact",
     )
 )

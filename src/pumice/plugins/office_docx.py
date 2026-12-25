@@ -482,5 +482,8 @@ register(
         egress=(),
         install_hint="pip install python-docx",
         resource_limits={"max_blocks": _MAX_BLOCKS, "max_cells": _MAX_CELLS},
+        capabilities=frozenset({"native_structure", "table_structure", "image_region"}),
+        cost_class="fast",
+        page_select="none",
     )
 )

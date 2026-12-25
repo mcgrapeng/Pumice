@@ -348,5 +348,8 @@ register(
         handler=parse_markdown,
         egress=(),
         dependencies=("markdown_it", "mdurl"),
+        capabilities=frozenset({"text_layer", "table_structure"}),
+        cost_class="fast",
+        page_select="none",
     )
 )
