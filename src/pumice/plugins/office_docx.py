@@ -18,6 +18,7 @@ from pumice.plugins.common import (
     PARSED_BLOCKS_FIELDS,
     apply_render_locations,
     attach_basis,
+    docprops,
     image_id,
     open_zip_safely,
     precheck_xml_parts,
@@ -385,6 +386,8 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
     offset = 0
     # 推进 offset 的文本序列——`attach_basis` 按它算 parsed_blocks 基底。
     span_texts: list[str] = []
+    # 修订明细（M5）：{块下标: [修订...]}。正文保持「接受修订后」的视图不变。
+    revisions: dict[int, list[dict[str, Any]]] = {}
 
     def add_text(
         text: str,
@@ -431,10 +434,16 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
             continue
         paragraph = Paragraph(child, document)
         text = _text_of(child).strip()
+        # 修订要挂在这个段落产出的块上；正文口径不变（插入进块、删除不进块）。
+        para_revisions = _revisions_of(child)
         if not text:
             for image_idx, caption in _images(child, document):
                 blocks.append(ImageBlock(page_number=0, image_id=image_idx, caption=caption))
                 meta.append({"index": len(blocks) - 1, "kind": "image", "caption": caption})
+            # 整段被删（正文里只剩 w:delText）：没有正文块可挂，记到 -1 兜底槽。
+            # 否则这条修订会静默消失——这正是 M5 要补的「删除完全不可见」。
+            if para_revisions:
+                revisions.setdefault(-1, []).extend(para_revisions)
             continue
         style = _style_name_cached(paragraph, style_index)
         heading = _heading_level(child, style)
@@ -452,6 +461,8 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
             info["links"] = links
         # heading_level 只能在 content_origin='title' 时给（schema 的互斥校验）
         add_text(text, info, content_origin=origin, heading_level=heading)
+        if para_revisions:
+            revisions[len(blocks) - 1] = para_revisions
         for img_id, caption in _images(child, document):
             blocks.append(ImageBlock(page_number=0, image_id=img_id, caption=caption))
             meta.append({"index": len(blocks) - 1, "kind": "image", "caption": caption})
@@ -499,6 +510,8 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
                 {"kind": "furniture", "source": source},
                 content_origin=source,  # "header" | "footer"
             )
+    # M12：文档属性（docProps/core.xml + app.xml）。archive 关之前读。
+    properties = docprops(archive)
     archive.close()
 
     apply_render_locations(data, blocks, ctx, warnings)
@@ -510,6 +523,15 @@ def parse_docx(data: bytes, ctx: EngineContext) -> list[PageResult]:
             "images": sum(1 for b in blocks if isinstance(b, ImageBlock)),
         },
     }
+    if properties:
+        # 落 extra 不进核心 schema——文档属性是开放集合，塞进 ParsedFile 会让
+        # 契约跟着每个 Office 版本的字段表漂。
+        extra["engine__docprops"] = properties
+    if revisions:
+        # M5：修订明细。键是块下标（-1 = 整段被删、没有正文块可挂）。
+        extra["pumice__revisions"] = {
+            str(index): items for index, items in sorted(revisions.items())
+        }
     return [
         PageResult(
             page_number=0,

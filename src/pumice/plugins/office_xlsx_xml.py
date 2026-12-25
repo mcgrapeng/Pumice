@@ -13,7 +13,12 @@ import zipfile
 from typing import Any
 
 from pumice.errors import ParseError
-from pumice.plugins.common import parse_xml_bytes, read_xml_part, sanitize_url
+from pumice.plugins.common import (
+    docprops,
+    parse_xml_bytes,
+    read_xml_part,
+    sanitize_url,
+)
 
 MAX_DECLARED_CELLS = 10_000_000
 MAX_FORMULA_CELLS = 50_000
