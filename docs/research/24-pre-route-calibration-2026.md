@@ -6,7 +6,7 @@
 ③ 据此决定 `DEFAULT_RULES` 与 `PUMICE_PDF_ENGINES` 默认序是否调整。
 
 **取证方式**：本机实跑（`PYTHONPATH=src python3`），不改代码路径以外任何配置。
-- 探针一致率：对 `build_all()` 的 4 份 PDF 样本 + `build_perf_samples()` 的 2 份 PDF
+- 探针一致率：对 `build_all()` 的 5 份 PDF 样本 + `build_perf_samples()` 的 2 份 PDF
   样本逐页调 `pdf_inspector.classify_pdf_bytes` 与 `extract_pages_markdown_bytes`
   （`pdf-inspector` 1.27.2）。
 - 引擎对比：`route(data, "pdf", plugin_hint=...)` 分别锁定 `pdf-inspector` 与 `mineru`；
@@ -33,9 +33,10 @@
 | `pdf_table` | 1 | [] | [] | [0] | [] | 1/1 |
 | `pdf_cross_page_table` | 2 | [] | [] | [] | [] | 2/2 |
 | `pdf_blank_page` | 2 | [] | [1] | [] | [] | **1/2** |
+| `pdf_page_labels` | 6 | [] | [] | [] | [] | 6/6 |
 | `perf_pdf_10p` | 10 | [] | [] | [] | [] | 10/10 |
 | `perf_scan_10p` | 10 | [0..9] | [0..9] | [] | [] | 10/10 |
-| **合计** | **26** | 10 页 | 11 页 | 1 页 | 1 页 | **25/26（96.2%）** |
+| **合计** | **32** | 10 页 | 11 页 | 1 页 | 1 页 | **31/32（96.9%）** |
 
 结论：
 
@@ -108,8 +109,7 @@ PDF 会多付约 6 ms 且随后 `pdf-inspector` 主路径还会再抽一遍（�
      `pdf-inspector` 排到 `mineru` 之前（中继可用期间实测默认路由在 4 份样本上都写出
      计划、每页由 `pdf-inspector` 承接，`first_candidate_misses=0`），与 §二 的质量/耗时
      对齐一致。
-   - `ocr` 规则在扫描件上把声明 `ocr` 的 `mineru` 排前（`perf_scan_10p` 26 页里
-     10 页全命中 OCR 信号）。
+   - `ocr` 规则在扫描件上把声明 `ocr` 的 `mineru` 排前（32 页里 10 页全命中 OCR 信号）。
    - `table` / `layout` / `blank` 规则需要更强探针（extract 级信号）；在探针升级前
      改了也不生效，反而会误导策略表版本归因。探针升级涉及「是否复用主路径抽取结果
      缓存」，超出 P4 范围。

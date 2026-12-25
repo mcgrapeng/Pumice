@@ -10,11 +10,11 @@
 - **UG-01–UG-05**：`pdf-inspector` 已进依赖/白名单/锁文件；PDF 第一档为 `pdf-inspector`，逐页 `needs_ocr` 返回 `escalate + fallback_blocks`，路由器按页升档并在 OCR 不可用时回退；Markdown 简单表转 `TableBlock.html`，定位文本补归一化 `BBox`。
 - **UG-06–UG-08**：`office.py` 已拆为 `office_common/docx/pptx/xlsx`；DOCX 直读标题/列表元数据、合并表 `gridSpan`/`vMerge`/嵌套表、脚注尾注/批注/页眉页脚/超链接/图片；PPTX 直读 group 坐标、阅读顺序、合并表、notes/comments/hidden/chart/SmartArt/OLE/图片/超链接。
 - **UG-09–UG-10**：XLSX 已切 `python-calamine` 快路径（合并区/隐藏 sheet/工作簿属性/单元格预算），并用 raw XML 精细层读取公式/批注/超链接/数字格式/定义名称/数据验证/条件格式/图表缓存。
-- **UG-12**：已建自造 gold corpus（`src/pumice/bench/corpus.py`，10 份样本，许可干净可再分发）与分格式指标（`src/pumice/bench/runner.py`）；`pumice-bench run --gate --thresholds bench/thresholds.json` 已进 CI 门禁。
+- **UG-12**：已建自造 gold corpus（`src/pumice/bench/corpus.py`，12 份样本，许可干净可再分发）与分格式指标（`src/pumice/bench/runner.py`）；`pumice-bench run --gate --thresholds bench/thresholds.json` 已进 CI 门禁。
 - **UG-13**：RapidOCR 可选 CPU OCR 插件（`src/pumice/plugins/rapidocr.py`），走许可例外通道，默认不进默认镜像；仅中文场景客户点名启用。
 - **UG-14**：GPU OCR 自建**已按用户决定删除**（客户已有 MinerU 服务，自建是重复投资）。GPU 插件位保留在契约里（ADR-002 要求 `requires_gpu` 元数据），准入三道闸实现于 `src/pumice/external_service.py`，将来确有必要时按同一形态重建。
 - **UG-16（本轮新增）**：**MinerU 插件**（`src/pumice/plugins/mineru.py`）——复用客户既有 MinerU 部署做 PDF 版面分析与表格识别。Pumice 侧只发 HTTP（`httpx`），不 import 任何服务端库，服务端闭包里的 AGPL（PyMuPDF）整个留在服务端，不传染到私有化镜像。已对真实 MinerU 实例联调通过（**版本号记录为 3.2.3，与上游源码矛盾——见下方「版本归属更正」**）。**MinerU 是 PDF 第一档的同档首选**（不是独立降级档）——见下方「PDF 路由顺序」一节。
-- **UG-15（部分）**：ZIP/XML 实体/深度/单部件预算/表格网格上限与 XLSX 声明维度限制已接入，并有回归测试。
+- **UG-15**：ZIP/XML 实体/深度/单部件预算/表格网格上限与 XLSX 声明维度限制已接入，并有回归测试（安全防护与失败模式回归**已完成**，见 UG-15 段）。
 
 ### PDF 路由顺序（2026-12-19 按上游一手实现复核后调整）
 
@@ -228,7 +228,7 @@
 - 输出机器可读报告；阈值先报告不设硬门槛，标定后再进门禁。
 
 **已落地（2026-12-19）**
-- 语料：`src/pumice/bench/corpus.py`，10 份样本全部**自造**（reportlab / python-docx / python-pptx / openpyxl 现场生成），没有第三方文档入仓，无再分发许可风险。
+- 语料：`src/pumice/bench/corpus.py`，12 份样本全部**自造**（reportlab / python-docx / python-pptx / openpyxl 现场生成），没有第三方文档入仓，无再分发许可风险。
 - 指标：`src/pumice/bench/runner.py`。文本召回 = 文本块 + 表格 HTML 单元格文字（表格内容不进 `TextBlock`，只查文本块会把表格正常的样本误判为失败）。
 - 断言档位：`text_contains` / `table_contains` / `extra_contains`（公式、隐藏标记、超链接目标等走 extra 的字段）/ `warnings_contain`（逐页升档、隐藏页标记）。
 - 门槛：`bench/thresholds.json`，当前四个格式的 `min_text_recall` 均为 1.0；`pumice-bench run --gate` 已进 CI。
@@ -257,7 +257,18 @@
 - **降级语义**：RapidOCR 排在 OCR 档**首位**——中文精度明显高于 Tesseract（OmniDocBench 归一化编辑距离 0.055 vs 0.551）。它是例外组件，默认不在能力池，路由会跳过它直接到 Tesseract；客户点名后自动成为首选，无需改格式表。
 - **踩过的坑**：引擎配置键名在 3.9 与 3.10 之间变过（`EngineConfig.onnxruntime.*` → `Global.*`），硬编码任一版本都会让另一个抛「not a valid key」——实现改为先读引擎自带 config.yaml 探测支持哪些键。返回形状也变了（3.9+ 是 `RapidOCROutput`，有 `txts` 属性、不可迭代），三种形状都要认。
 
-**未做**：RapidOCR 不在默认镜像里，客户需 `pip install rapidocr onnxruntime` 并设 `PUMICE_ALLOW_EXCEPTION_PLUGINS=rapidocr,rapidocr-pdf`；镜像体积净增约 140–160 MB/架构。CPU 页级耗时与内存量级**尚无一手实测**（上游只有基于老模型的厂商自测数据），需用 Pumice 自造基准语料补齐。
+**未做**：RapidOCR 不在默认镜像里，客户需 `pip install rapidocr onnxruntime` 并设 `PUMICE_ALLOW_EXCEPTION_PLUGINS=rapidocr,rapidocr-pdf`；镜像体积净增约 140–160 MB/架构。
+
+**一手实测（2026-12-25，本机 macOS arm64，Python 3.13，rapidocr + onnxruntime 1.23.2，150 DPI）**：
+
+| 指标 | 实测值 |
+|---|---|
+| 引擎冷建（`_build_engine()`） | 0.48–0.71 s |
+| `perf_scan_10p`（10 页无文本层扫描件，`build_perf_samples()` 自造语料） | **10.1 s**（约 **1.0 s/页**，含 `pdftoppm` 栅格化），10/10 页正文识别正确 |
+| 峰值 RSS（`ru_maxrss`） | **1261 MB**（基准进程基线 17 MB → 建引擎后 185 MB → 10 页后 1261 MB） |
+| 3 页扫描件（早前单次） | 1.9 s，3/3 页正确 |
+
+结论：**峰值 RSS 1261 MB，低于 NFR-LIM-11 的 2 GB 上限，但余量只剩约 0.7 GB**——10 页 150 DPI 扫描件；页数/DPI 升高或并发解析时需按 NFR-LIM-11 的内存 watchdog 兜底。页级耗时 ~1.0 s（150 DPI），是 Tesseract 路径之外的可选 CPU OCR。回归只断言「识别出文本 + 页数守恒」（`tests/test_rapidocr.py::test_real_ocr_pdf_recognizes_rendered_pages`），不把机器速度写进门禁。
 
 ### UG-14 PaddleOCR-VL / Unlimited-OCR GPU 可选插件
 

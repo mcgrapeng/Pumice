@@ -243,9 +243,12 @@ def test_structured_text_formats_are_declared():
     assert format_for_extension(".yaml") == "yaml"
     assert format_for_extension(".yml") == "yaml"
     assert format_for_extension(".xml") == "xml"
-    # 内容说了算：扩展名对不上时按内容识别不出（文本类无 magic）——这是既有口径
-    for name in ("a.json", "a.yaml", "a.xml"):
-        assert detect_format(name, b'{"k": "v"}') is not None or True
+    # 内容说了算：扩展名与内容一致时按扩展名受理（文本类无 magic，扩展名是唯一线索）
+    assert detect_format("a.json", b'{"k": "v"}') == "json"
+    assert detect_format("a.jsonl", b'{"k": "v"}\n') == "jsonl"
+    assert detect_format("a.ndjson", b"{}\n") == "jsonl"
+    assert detect_format("a.yaml", b"k: v\n") == "yaml"
+    assert detect_format("a.xml", b"<a/>") == "xml"
 
 
 def test_structured_text_formats_route_to_registered_engines():

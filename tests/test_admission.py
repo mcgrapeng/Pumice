@@ -260,3 +260,134 @@ def test_default_stack_excludes_copyleft_plugins():
     assert "soffice-pdf" not in PLUGINS
     assert ENV_EXCEPTION_PLUGINS in REJECTED["pdftotext"], "GPL 系组件等客户点名"
     assert ENV_EXCEPTION_PLUGINS in REJECTED["soffice-pdf"], "MPL 组件等客户点名"
+
+
+# ── UG-14：GPU 插件位与准入三道闸 ──────────────────────────────────
+
+
+def _gpu_whitelist(entry: dict[str, str] | None = None):
+    """在白名单里登记一个 GPU 插件（或传 None 不登记）。"""
+    from dataclasses import replace
+
+    services = {"gpu-demo": entry} if entry is not None else {}
+    return replace(load_whitelist(), external_services=services)
+
+
+def _gpu_spec(name: str = "gpu-demo") -> PluginSpec:
+    return _spec(name=name, requires_gpu=True)
+
+
+def test_gpu_plugin_without_whitelist_entry_is_rejected():
+    """第一道闸：GPU 插件必须在 external_services 段登记。"""
+    from pumice.external_service import admit_gpu_plugin
+
+    with pytest.raises(AdmissionError) as exc:
+        admit_gpu_plugin(_gpu_spec(), _gpu_whitelist(None))
+    assert "没有登记" in str(exc.value)
+
+
+def test_gpu_whitelist_entry_must_declare_requires_gpu():
+    """登记了但没写 `requires_gpu` 不算数——算力要求不是默认推定。"""
+    from pumice.external_service import admit_gpu_plugin
+
+    with pytest.raises(AdmissionError) as exc:
+        admit_gpu_plugin(
+            _gpu_spec(),
+            _gpu_whitelist({"license_id": "MIT", "service_url_env": "PUMICE_GPU_URL"}),
+        )
+    assert "requires_gpu" in str(exc.value)
+
+
+def test_gpu_plugin_needs_global_switch(monkeypatch):
+    """第二道闸：`PUMICE_ENABLE_GPU` 不打开就拒——CPU-only 必须可用。"""
+    from pumice.external_service import ENV_ENABLE_GPU, admit_gpu_plugin
+
+    monkeypatch.delenv(ENV_ENABLE_GPU, raising=False)
+    entry = {"license_id": "MIT", "requires_gpu": True}
+    with pytest.raises(AdmissionError) as exc:
+        admit_gpu_plugin(_gpu_spec(), _gpu_whitelist(entry))
+    assert ENV_ENABLE_GPU in str(exc.value)
+
+
+def test_gpu_plugin_is_disabled_on_arm64_by_default(monkeypatch):
+    """第三道闸：arm64 默认禁用（onnxruntime-gpu 没有 aarch64 wheel）。"""
+    from pumice.external_service import (
+        ENV_ALLOW_GPU_ARM64,
+        ENV_ENABLE_GPU,
+        admit_gpu_plugin,
+    )
+
+    monkeypatch.setenv(ENV_ENABLE_GPU, "1")
+    monkeypatch.delenv(ENV_ALLOW_GPU_ARM64, raising=False)
+    monkeypatch.setattr("pumice.external_service.is_arm64", lambda: True)
+    monkeypatch.setattr("pumice.external_service.gpu_present", lambda: True)
+    entry = {"license_id": "MIT", "requires_gpu": True}
+    with pytest.raises(AdmissionError) as exc:
+        admit_gpu_plugin(_gpu_spec(), _gpu_whitelist(entry))
+    assert ENV_ALLOW_GPU_ARM64 in str(exc.value)
+
+
+def test_gpu_plugin_passes_three_gates_when_gpu_present(monkeypatch):
+    """三道闸都满足（显式允许 arm64 且真的有 GPU）才放行。"""
+    from pumice.external_service import (
+        ENV_ALLOW_GPU_ARM64,
+        ENV_ENABLE_GPU,
+        admit_gpu_plugin,
+    )
+
+    monkeypatch.setenv(ENV_ENABLE_GPU, "1")
+    monkeypatch.setenv(ENV_ALLOW_GPU_ARM64, "1")
+    monkeypatch.setattr("pumice.external_service.is_arm64", lambda: True)
+    monkeypatch.setattr("pumice.external_service.gpu_present", lambda: True)
+    entry = {"license_id": "MIT", "requires_gpu": True}
+    admit_gpu_plugin(_gpu_spec(), _gpu_whitelist(entry))
+
+
+def test_gpu_plugin_rejected_when_machine_has_no_gpu(monkeypatch):
+    """开关都开了但没有 GPU —— 仍拒。"""
+    from pumice.external_service import ENV_ENABLE_GPU, admit_gpu_plugin
+
+    monkeypatch.setenv(ENV_ENABLE_GPU, "1")
+    monkeypatch.setattr("pumice.external_service.is_arm64", lambda: False)
+    monkeypatch.setattr("pumice.external_service.gpu_present", lambda: False)
+    entry = {"license_id": "MIT", "requires_gpu": True}
+    with pytest.raises(AdmissionError) as exc:
+        admit_gpu_plugin(_gpu_spec(), _gpu_whitelist(entry))
+    assert "GPU" in str(exc.value)
+
+
+def test_external_service_entry_must_match_license(monkeypatch):
+    """外部服务登记的 license_id 与插件声明不一致 → 拒。"""
+    from pumice.external_service import admit_external_service_plugin
+
+    entry = {"license_id": "Apache-2.0", "service_url_env": "PUMICE_DEMO_URL"}
+    spec = _spec(name="gpu-demo", license_id="MIT", local_service=("127.0.0.1:9",))
+    with pytest.raises(AdmissionError) as exc:
+        admit_external_service_plugin(spec, _gpu_whitelist(entry))
+    assert "license_id" in str(exc.value)
+
+
+def test_external_service_entry_must_name_its_env_var(monkeypatch):
+    """登记了但没有 `service_url_env` → 拒（准入规则不能空转）。"""
+    from pumice.external_service import admit_external_service_plugin
+
+    entry = {"license_id": "MIT"}
+    spec = _spec(name="gpu-demo", local_service=("127.0.0.1:9",))
+    with pytest.raises(AdmissionError) as exc:
+        admit_external_service_plugin(spec, _gpu_whitelist(entry))
+    assert "service_url_env" in str(exc.value)
+
+
+def test_external_service_entry_needs_the_env_var_set(monkeypatch):
+    """环境变量没设 → 拒；设了 → 放行。"""
+    from pumice.external_service import admit_external_service_plugin
+
+    entry = {"license_id": "MIT", "service_url_env": "PUMICE_DEMO_URL"}
+    spec = _spec(name="gpu-demo", local_service=("127.0.0.1:9",))
+    monkeypatch.delenv("PUMICE_DEMO_URL", raising=False)
+    with pytest.raises(AdmissionError) as exc:
+        admit_external_service_plugin(spec, _gpu_whitelist(entry))
+    assert "PUMICE_DEMO_URL" in str(exc.value)
+
+    monkeypatch.setenv("PUMICE_DEMO_URL", "http://127.0.0.1:9/file_parse")
+    admit_external_service_plugin(spec, _gpu_whitelist(entry))

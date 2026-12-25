@@ -363,6 +363,18 @@ def evaluate_sample(sample: Sample) -> SampleMetrics:
                     f"content_origin:{needle}:expected={expected_origin},actual={actual_origin}"
                 )
 
+    # 文档页标签：gold 给「锚点文本 → 期望 page_label」。断言的是「标签跟
+    # /PageLabels 走」——恒等于页序的实现在这里会失败，文本召回却仍是 1。
+    label_gold = sample.gold.get("page_label_expected")
+    if label_gold:
+        for needle, expected_label in label_gold.items():
+            block = _block_containing(result, str(needle))
+            actual_label = getattr(block, "page_label", None) if block else None
+            if actual_label != expected_label:
+                metrics.failures.append(
+                    f"page_label:{needle}:expected={expected_label},actual={actual_label}"
+                )
+
     metrics.ok = not metrics.failures
     return metrics
 

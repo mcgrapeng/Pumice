@@ -6,7 +6,7 @@
 
 样本覆盖各格式的能力边界，而不是「一个正常文档」：
 
-- PDF：多栏、简单表、跨页表、无文本页（触发逐页升档）。
+- PDF：多栏、简单表、跨页表、无文本页（触发逐页升档）、文档页标签（`/PageLabels`）。
 - DOCX：合并单元格、嵌套表、脚注、批注、超链接、图片。
 - PPTX：group 坐标、合并表、notes、隐藏页、图表。
 - XLSX：合并区、公式、批注、隐藏 sheet、超链接。
@@ -30,6 +30,7 @@ SAMPLES: tuple[str, ...] = (
     "pdf_table",
     "pdf_cross_page_table",
     "pdf_blank_page",
+    "pdf_page_labels",
     "docx_merged_table",
     "docx_nested_and_notes",
     "pptx_group_and_table",
@@ -444,6 +445,52 @@ def _pdf_samples() -> list[Sample]:
                 "expect_tables": 0,
                 "expect_degraded": True,
                 "warnings_contain": ["page_unfilled:1"],
+            },
+        )
+    )
+
+    # 文档页标签：前言用罗马数字（i..iv）、正文从小数 1 重排。
+    # gold `page_label_expected` 断言「块内的页标签跟文档走」，不是恒等于页序
+    # ——此前恒为 `str(page_number + 1)`，消费方按标签引用页码全部对不上。
+    buffer = _BytesSink()
+    pdf = canvas.Canvas(buffer, pagesize=A4)
+    pdf.setFont("Helvetica", 12)
+    for index in range(6):
+        pdf.drawString(72, A4[1] - 100, f"PAGE-LABEL-{index + 1} {SENTINEL}")
+        pdf.showPage()
+    pdf.save()
+
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject
+
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(buffer.getvalue())))
+    nums = ArrayObject()
+    for page_index, entry in (
+        (0, {"/S": NameObject("/r")}),
+        (4, {"/S": NameObject("/D"), "/St": NumberObject(1)}),
+    ):
+        nums.append(NumberObject(page_index))
+        nums.append(DictionaryObject({NameObject(k): v for k, v in entry.items()}))
+    writer._root_object[NameObject("/PageLabels")] = DictionaryObject(
+        {NameObject("/Nums"): nums}
+    )
+    labeled = BytesIO()
+    writer.write(labeled)
+    labels = ["i", "ii", "iii", "iv", "1", "2"]
+    out.append(
+        Sample(
+            "pdf_page_labels",
+            "pdf",
+            labeled.getvalue(),
+            {
+                "text_contains": [f"PAGE-LABEL-{index + 1}" for index in range(6)],
+                "min_pages": 6,
+                "expect_tables": 0,
+                # 锚点文本 → 期望 page_label（按文档 /PageLabels，不是页序）。
+                "page_label_expected": {
+                    f"PAGE-LABEL-{index + 1}": label
+                    for index, label in enumerate(labels)
+                },
             },
         )
     )

@@ -295,6 +295,50 @@ def test_content_origin_gold_exists_for_non_body_blocks():
     assert samples["pptx_notes_hidden"].gold["content_origin_expected"]["SPEAKER-NOTE"] == "notes"
 
 
+def test_page_label_sample_uses_document_page_labels_not_page_order():
+    """页标签 gold 断言的是 /PageLabels（罗马数字 → 小数重排），不是页序。
+
+    恒 `str(page_number + 1)` 的实现在这条 gold 上必然失败——而文本召回仍会是 1。
+    """
+    samples = {s.name: s for s in build_all()}
+    gold = samples["pdf_page_labels"].gold
+    labels = gold["page_label_expected"]
+    assert labels["PAGE-LABEL-1"] == "i"
+    assert labels["PAGE-LABEL-4"] == "iv"
+    assert labels["PAGE-LABEL-5"] == "1"
+    assert labels["PAGE-LABEL-6"] == "2"
+
+    metrics = evaluate_sample(samples["pdf_page_labels"])
+    assert metrics.ok, metrics.failures
+
+
+def test_page_label_gold_fails_when_label_is_page_order(monkeypatch):
+    """把 page_label 换成页序（旧行为）→ gold 必须报 failure。"""
+    sample = Sample(
+        name="unit",
+        format_id="pdf",
+        data=b"",
+        gold={"page_label_expected": {"PAGE-LABEL-1": "i"}},
+    )
+    result = ParsedFile(
+        schema_version=SCHEMA_VERSION,
+        content=[
+            TextBlock(page_number=0, page_label="1", text="PAGE-LABEL-1"),
+        ],
+    )
+
+    class _Outcome:
+        pass
+
+    outcome = _Outcome()
+    outcome.result = result
+    monkeypatch.setattr(runner, "route", lambda *a, **k: outcome)
+    metrics = evaluate_sample(sample)
+
+    assert not metrics.ok
+    assert any(f.startswith("page_label:PAGE-LABEL-1") for f in metrics.failures)
+
+
 def test_bbox_iou_metric_bounds():
     from pumice.bench.metrics import bbox_iou
 

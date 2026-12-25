@@ -166,3 +166,32 @@ def test_real_ocr_recognizes_rendered_text():
     engine = _build_engine()
     text = _recognize(engine, buffer.getvalue())
     assert "Hello" in text
+
+
+def test_real_ocr_pdf_recognizes_rendered_pages():
+    """PDF 路径：栅格化（pdftoppm）+ 识别，页数守恒且文本非空。
+
+    只断言「识别出了什么」，不设耗时/内存阈值——那是机器相关的，写进
+    `docs/research/24` 与 UG-13 实测记录，不进门禁。
+    """
+    pytest.importorskip("rapidocr")
+    pytest.importorskip("onnxruntime")
+    from reportlab.pdfgen import canvas
+
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.rapidocr import parse_rapidocr_pdf
+
+    buffer = io.BytesIO()
+    sheet = canvas.Canvas(buffer)
+    sheet.setFont("Helvetica", 24)
+    sheet.drawString(72, 700, "Hello OCR PDF 321")
+    sheet.showPage()
+    sheet.save()
+
+    pages = parse_rapidocr_pdf(
+        buffer.getvalue(), EngineContext(pages=None, format="pdf", options={})
+    )
+
+    assert [page.page_number for page in pages] == [0]
+    assert pages[0].blocks, "一页有字的 PDF 经 OCR 后不能是空块"
+    assert "321" in pages[0].blocks[0].text

@@ -293,18 +293,18 @@ office 路径先 `convert_office_to_pdf`（`api/office_pdf.py:38`，`.doc` 走 d
 | 判据 | 载体 | 当前状态 |
 |---|---|---|
 | P1 PDF 8 类保真各产出一个可断言的块或扩展位（outline/annot/AcroForm/attachment/signature/JS/linearized/tagged） | `pytest` 参数化，一类一条 | 全部缺失 |
-| P2 `page_label` 尊重 `/PageLabels`（罗马数字样本断言 `page_label == "iv"`） | `pumice-bench` gold `page_label_expected` | 缺失 |
+| P2 `page_label` 尊重 `/PageLabels`（罗马数字样本断言 `page_label == "iv"`） | `pumice-bench` gold `page_label_expected` | ✅ 已落地（`corpus.py` 样本 `pdf_page_labels` + `runner.py` 判 `page_label_expected`；`tests/test_bench.py::test_page_label_sample_uses_document_page_labels_not_page_order`、`test_page_label_gold_fails_when_label_is_page_order`） |
 | P3 DOCX 修订：含 `w:ins`/`w:del` 的样本必须产出可区分的块或扩展位 | `pytest` | 缺失 |
 | P4 `.xls` / `.ods` 走结构直读（不启 soffice）：`Tier(plugins=("office-xlsx",))` | `tests/test_formats.py` 逐格 | 缺失（走 `_RENDER`） |
 | P5 Office 内嵌图 OCR：带图 DOCX/PPTX 样本的图块必须有 OCR 文本或显式 warning | `pumice-bench` | 缺失 |
 | P6 图片字节可取回：`GET /v1/jobs/{id}/images/{image_id}` 返回字节且响应体不含本地路径 | `pytest` | 缺失 |
 | P7 docx/pptx docProps 落 `extra.engine__docprops` | `pytest` | 缺失 |
-| P8 非 UTF-8 文本（GBK/GB18030/Big5）不报 `corrupt` | `pytest` 参数化 | **当前必失败**（实测 GBK → `corrupt`） |
-| P9 `.json`/`.jsonl`/`.yaml`/`.xml` 的 `detect_format` 不返回 `None` | `tests/test_formats.py` | **当前必失败**（实测全 `None`） |
-| P10 `.csv` 产出 `TableBlock`（不是 `TextBlock`） | `pumice-bench` | 缺失 |
-| P11 链接出口过 scheme 白名单：`javascript:` / `data:text/html` / `vbscript:` 必须被丢 | `pytest` 五处出口 | **当前必失败** |
+| P8 非 UTF-8 文本（GBK/GB18030/Big5）不报 `corrupt` | `pytest` 参数化 | ⚖ 显式裁决：**有意拒绝**（`897de86`）——无 BOM 的非 UTF-8 一律 `corrupt`，不猜（GBK 会被探成 Big5 乱码）。判据改为「拒收且错误码是 `corrupt`」：`tests/test_failure_modes.py::test_non_utf8_text_without_bom_is_rejected_not_guessed` |
+| P9 `.json`/`.jsonl`/`.yaml`/`.xml` 的 `detect_format` 不返回 `None` | `tests/test_formats.py` | ✅ 已落地（`897de86`；`tests/test_formats.py::test_structured_text_formats_are_declared`，实测 `detect_format("a.json", b'{"k":"v"}') == "json"` 等五条） |
+| P10 `.csv` 产出 `TableBlock`（不是 `TextBlock`） | `pumice-bench` | ✅ 已落地（`97d7f35`；`tests/test_formats.py::test_csv_is_its_own_format_not_txt`、`test_csv_produces_a_table_block`） |
+| P11 链接出口过 scheme 白名单：`javascript:` / `data:text/html` / `vbscript:` 必须被丢 | `pytest` 五处出口 | ✅ 已落地（`897de86`；`common.sanitize_url`，Office 三格式 + Markdown 出口；`tests/test_formats.py::test_office_links_are_filtered_end_to_end`、`test_sanitize_url_*`） |
 | P12 段级锚点：块内第 N 句能拿到紧致 bbox | `pytest` | 缺失 |
-| P13 `char_basis_length` / `char_basis_sha256` 在 schema 里（消掉 ADR-003/011 与实现的矛盾） | `pumice-contract check` | 缺失 |
+| P13 `char_basis_length` / `char_basis_sha256` 在 schema 里（消掉 ADR-003/011 与实现的矛盾） | `pumice-contract check` | ✅ 已落地（`f6da8fd`；schema 2.0.0；`tests/test_formats.py::test_basis_credential_lets_consumer_retrieve_block_text`、`test_page_text_basis_is_per_page`） |
 | P14 引擎重试：可重试错误（超时/5xx）重试 1 次且不重复喂熔断器 | `pytest` + 注入式假引擎 | 缺失 |
 
 ### 8.2 质量判据（`bench/thresholds.json` + `runner.check`）
@@ -317,7 +317,7 @@ office 路径先 `convert_office_to_pdf`（`api/office_pdf.py:38`，`.doc` 走 d
 
 | 判据 | 说明 |
 |---|---|
-| Q1 `per_format` 必须覆盖全部**有样本**的格式，缺一即报错（防漏配） | 当前 `per_format` 5 档，样本 11 份 |
+| Q1 `per_format` 必须覆盖全部**有样本**的格式，缺一即报错（防漏配） | 当前 `per_format` 5 档，样本 12 份 |
 | Q2 语料补齐：`docx` 脚注/尾注/批注/图片、`pptx` 图片、`pdf` 旋转页与 CJK 非嵌入字体 | 现状 `rg 'footnote\|comment\|add_picture' corpus.py` 命中 0（PDF 图片样本有） |
 | Q3 gold 漂移守卫：`corpus.py` docstring 声称的能力必须有对应样本，否则测试失败 | 16 §6-6 的矛盾仍在 |
 | Q4 公开基准只作**离线对照**，写进 `docs/research/16a-bench-external.md`，标注数据集条款与版本；**不进 CI** | OmniDocBench 非商用、olmOCR-Bench ODC-BY + Ai2 用途约束、OPB 逐来源混合；唯一可再分发的是 PureDocBench（CC BY 4.0） |

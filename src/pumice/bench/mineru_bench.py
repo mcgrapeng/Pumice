@@ -71,6 +71,12 @@ MINERU_GOLD: dict[str, dict[str, Any]] = {
         "text_contains": ["page-one"],
         "expect_tables": 0,
     },
+    # MinerU 路径给的是 `str(page_number + 1)`，不读 /PageLabels——这里只断言
+    # 文本都在，不断言页标签（本地路径的页标签断言在 `corpus.py` 的 gold 里）。
+    "pdf_page_labels": {
+        "text_contains": [f"PAGE-LABEL-{index + 1}" for index in range(6)],
+        "expect_tables": 0,
+    },
 }
 
 
