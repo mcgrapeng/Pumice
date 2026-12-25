@@ -145,6 +145,12 @@ def route(
             tier_started = time.monotonic()
             tier_pages_requested = len(gap) if gap is not None else None
             emit.emit(
+                "tier",
+                phase="start",
+                tier=tier_index,
+                engine=plugin_name,
+                pagesRequested=tier_pages_requested,
+            )
             try:
                 results = plugin.handler(current, ctx)
             except ParseError as exc:
@@ -229,7 +235,18 @@ def route(
                         tier_pages_escalated += 1
                         if result.fallback_blocks:
                             fallback[result.page_number] = result
+                        # 升档的页也要报：界面靠它把这一页画成「待补」而不是
+                        # 永远空着——不报的话降级期间那一格没有任何状态。
                         emit.emit(
+                            "page",
+                            page=result.page_number,
+                            tier=tier_index,
+                            engine=plugin_name,
+                            outcome="escalated",
+                            reason="page_escalated",
+                            pagesKnown=known_pages,
+                            counts={"blocks": 0, "chars": 0, "tables": 0},
+                        )
                     continue
                 filled[result.page_number] = result
                 escalated.discard(result.page_number)
@@ -242,6 +259,21 @@ def route(
                     degraded_to = plugin_name
                     degraded_reason = "render_ocr" if rendered else "page_escalated"
                 emit.emit(
+                    "page",
+                    page=result.page_number,
+                    tier=tier_index,
+                    engine=plugin_name,
+                    outcome="filled",
+                    reason="ok",
+                    pagesKnown=known_pages,
+                    counts={
+                        "blocks": len(result.blocks),
+                        "chars": sum(_block_chars(block) for block in result.blocks),
+                        "tables": sum(
+                            1 for block in result.blocks if block.type == "table"
+                        ),
+                    },
+                )
             tier_stats.append(
                 {
                     "tier": tier_index,
@@ -306,6 +338,34 @@ def route(
             "engine__pages": {str(page): page_plugin[page] for page in sorted(page_plugin)},
         }
     )
+    # M24：`reading_order` 显式给出每块的阅读序号（research/19）。
+    #
+    # 语义就是 `content[]` 的列表序——不重新排序，所以**不修**「列表序可能是错的」
+    # 那个已知问题（本轮实测 `pdf_columns` 的列表序就是错的）。它的价值是让消费方
+    # 不必自己反推：排序、diff、基准的 `order_nid` 都能直接读。
+    #
+    # 落 `extra` 而不进核心 schema：`content[]` 的顺序已经是契约，再加一个平行
+    # 字段等于把同一事实写两遍，漂移时不知道信哪个。
+    extra["pumice__reading_order"] = list(range(len(blocks)))
+    # M22：`source_quality` 语义槽（research/19）。值域 high/medium/low/
+    # synthetic/unknown（`docs/research/02-schema.md:205`）。
+    #
+    # **不是** `quality.py` 的 `PageQuality.grade`：那是**结构健康度**（乱码率 +
+    # 边界断裂，四档 poor/fair/good/excellent），这里说的是**内容从哪条路径来**。
+    # 两个语义不同，混称会让消费方按错的维度过滤（16 §2.4-2 已记）。
+    #
+    # 判定只用路由已有的信号，不引入新的事实来源：
+    #   synthetic  OCR 兜底文本（`fallback_used`）——机器读出来的，不是文档原文字
+    #   low        升档或渲染后 OCR（`degraded_reason`）——版面目视无内容
+    #   medium     升档但没渲染（原生文档缺文本层）
+    #   high       第一档直读出内容
+    if fallback_used or degraded_reason == "render_ocr":
+        source_quality = "synthetic" if fallback_used else "low"
+    elif degraded:
+        source_quality = "medium"
+    else:
+        source_quality = "high"
+    extra["pumice__source_quality"] = source_quality
     result = ParsedFile(
         schema_version=SCHEMA_VERSION,
         content=blocks,

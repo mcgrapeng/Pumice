@@ -282,9 +282,18 @@ FORMATS: tuple[FormatSpec, ...] = (
     ),
     FormatSpec(
         "txt",
-        (".txt", ".text", ".log", ".csv"),
-        ("text/plain", "text/csv"),
+        (".txt", ".text", ".log"),
+        ("text/plain",),
         (Tier(plugins=("plain-text",)),),
+    ),
+    # CSV 独立成格式（research/19 M15）。此前归在 `txt` 里走 `plain-text`，
+    # 按行切块——逗号分隔值连在一起，消费方拿不到行列结构，「表头 + 单元格」
+    # 的对应关系全丢。
+    FormatSpec(
+        "csv",
+        (".csv",),
+        ("text/csv",),
+        (Tier(plugins=("csv", "plain-text")),),
     ),
     FormatSpec(
         "markdown",

@@ -86,6 +86,42 @@ def _table_html(rows: list[list[str]], has_header: bool) -> str:
     return "".join(parts)
 
 
+def _split_front_matter(text: str) -> tuple[str, dict[str, str], int]:
+    """剥出 YAML front matter。返回 (正文, 键值, 剥掉的行数)。
+
+    front matter 是文档最前面的 `---\\n…\\n---\\n` 块（Jekyll / Hugo / Obsidian
+    通用）。**必须在 `parser.parse` 之前剥掉**——否则 `---` 会被当成 thematic
+    break，`key: value` 那些行会被当成正文段落，标题层级也跟着乱。
+
+    只认**文件最开头**的那一块（前面允许 BOM 与空行）。文档中间的 `---` 是
+    分割线，不是 front matter。
+
+    **不解析 YAML 语法**：只按 `key: value` 逐行取标量。front matter 的消费方
+    要的是「这份文档有哪些元数据」，不是完整的 YAML 语义（嵌套结构、锚点、
+    多文档）。要完整 YAML 得引 pyyaml 且它的解析面比这里大得多——值不值得
+    取决于有没有消费方真读嵌套字段。
+
+    `---` 后面没闭合就当没有 front matter：宁可把整段当正文，也不猜哪一行
+    是结束。
+    """
+    lines = text.splitlines(keepends=True)
+    start = 0
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    if start >= len(lines) or lines[start].strip() != "---":
+        return text, {}, 0
+    for end in range(start + 1, len(lines)):
+        if lines[end].strip() in ("---", "..."):
+            meta: dict[str, str] = {}
+            for line in lines[start + 1 : end]:
+                key, sep, value = line.partition(":")
+                if sep and key.strip() and not key.lstrip().startswith("#"):
+                    meta[key.strip()] = value.strip().strip("\"'")
+            body = "".join(lines[end + 1 :])
+            return body, meta, end + 1
+    return text, {}, 0
+
+
 def parse_markdown(data: bytes, ctx: EngineContext) -> list[PageResult]:
     """解析 Markdown。
 
@@ -94,7 +130,7 @@ def parse_markdown(data: bytes, ctx: EngineContext) -> list[PageResult]:
     付出加载成本。
     """
     try:
-        text = data.decode("utf-8")
+        text = data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise ParseError("corrupt", f"不是合法 UTF-8 文本：{exc}") from exc
 
@@ -104,6 +140,10 @@ def parse_markdown(data: bytes, ctx: EngineContext) -> list[PageResult]:
         raise ParseError(
             "plugin_error", "缺少 markdown-it-py，无法解析 Markdown"
         ) from exc
+
+    # front matter 在 parse 之前剥掉——见 `_split_front_matter` 的说明。
+    body, front_matter, _skipped = _split_front_matter(text)
+    text = body
 
     # commonmark + table：CommonMark 是事实标准方言，table 是 GFM 扩展。
     parser = MarkdownIt("commonmark").enable("table")
@@ -236,6 +276,10 @@ def parse_markdown(data: bytes, ctx: EngineContext) -> list[PageResult]:
     extra: dict[str, Any] = {}
     if links:
         extra["pumice__md__links"] = links
+    if front_matter:
+        # 元数据不是正文——不进 `content[]`（那会被 RAG 当检索单元），落扩展位
+        # 让消费方按需取。
+        extra["pumice__md__front_matter"] = front_matter
     return [
         PageResult(
             page_number=0,

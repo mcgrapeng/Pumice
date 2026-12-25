@@ -404,3 +404,193 @@ def test_office_links_are_filtered_end_to_end(tmp_path):
     assert not any(link.lower().startswith("data:") for link in links), f"data: 漏了：{links}"
     assert "https://example.com/ok" in links, f"安全链接被误删：{links}"
     assert "/relative/path" in links, f"相对路径被误删：{links}"
+
+
+# ── M15：CSV 产出 TableBlock ─────────────────────────────────────────
+
+
+def test_csv_is_its_own_format_not_txt():
+    """`.csv` 此前归在 `txt` 里走 plain-text，按行切块——行列结构全丢。"""
+    assert format_for_extension(".csv") == "csv"
+    assert format_for_extension(".txt") == "txt"
+    spec = FORMAT_BY_ID["csv"]
+    assert spec.tiers[0].plugins[0] == "csv"
+
+
+def test_csv_produces_a_table_block():
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.csv import parse_csv
+
+    ctx = EngineContext(pages=None, format="csv")
+    pages = parse_csv(b"name,age\nalice,30\nbob,25\n", ctx)
+    assert len(pages[0].blocks) == 1
+    block = pages[0].blocks[0]
+    assert block.type == "table", "CSV 必须产出 TableBlock，不是 TextBlock"
+    assert "<td>name</td>" in block.html
+    assert "<td>alice</td>" in block.html
+    assert pages[0].extra["pumice__csv__rows"] == 3
+
+
+def test_csv_handles_quoted_commas_and_newlines():
+    """引号内的逗号与换行是一个单元格——`csv` 模块自己处理。"""
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.csv import parse_csv
+
+    ctx = EngineContext(pages=None, format="csv")
+    pages = parse_csv(b'a,b\n"x,y",2\n"line1\nline2",3\n', ctx)
+    html = pages[0].blocks[0].html
+    assert "x,y" in html
+    assert "line1\nline2" in html
+
+
+def test_csv_rejects_non_utf8_like_txt():
+    """编码口径与 txt 一致：BOM + 无 BOM 的 UTF-8，其余 corrupt。"""
+    from pumice.errors import ParseError
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.csv import parse_csv
+
+    ctx = EngineContext(pages=None, format="csv")
+    with pytest.raises(ParseError) as exc:
+        parse_csv("名称,值\n甲,1\n".encode("gbk"), ctx)
+    assert exc.value.code == "corrupt"
+    # BOM 放行
+    assert parse_csv("a,b\n1,2\n".encode("utf-8-sig"), ctx)[0].blocks
+
+
+def test_csv_empty_file_is_empty_error():
+    from pumice.errors import ParseError
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.csv import parse_csv
+
+    ctx = EngineContext(pages=None, format="csv")
+    with pytest.raises(ParseError) as exc:
+        parse_csv(b"", ctx)
+    assert exc.value.code == "empty"
+
+
+def test_csv_overwide_row_is_truncated_and_reported():
+    """超宽行截断要**结构化上报**（`truncate_reasons`），不能静默丢。"""
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.csv import parse_csv
+
+    ctx = EngineContext(pages=None, format="csv")
+    pages = parse_csv((",".join(["x"] * 2000) + "\n").encode(), ctx)
+    assert "csv_row_too_wide" in pages[0].truncate_reasons
+    assert pages[0].extra["pumice__csv__columns"] <= 1000
+
+
+# ── M19：Markdown front matter ───────────────────────────────────────
+
+
+def test_markdown_front_matter_is_stripped_not_parsed_as_body():
+    """front matter 必须在 parse 之前剥掉——否则 `---` 是 thematic break、
+    `key: value` 那些行会成正文段落，标题层级也乱。"""
+    from pumice.plugins.base import EngineContext
+    from pumice.plugins.markdown import parse_markdown
+
+    ctx = EngineContext(pages=None, format="markdown")
+    source = b"---\ntitle: My Doc\ntags: a, b\n---\n\n# Heading\n\nBody.\n"
+    pages = parse_markdown(source, ctx)
+
+    assert pages[0].extra.get("pumice__md__front_matter") == {
+        "title": "My Doc",
+        "tags": "a, b",
+    }
+    texts = [getattr(b, "text", "") for b in pages[0].blocks]
+    assert not any("title:" in t for t in texts), f"front matter 漏进正文：{texts}"
+    assert any("Heading" in t for t in texts), "正文要保留"
+
+
+def test_markdown_unclosed_or_mid_document_dashes_are_not_front_matter():
+    """未闭合 / 文档中间的 `---` 不是 front matter——宁可当正文，不猜。"""
+    from pumice.plugins.markdown import _split_front_matter
+
+    assert _split_front_matter("---\ntitle: x\n\n# H\n")[1] == {}
+    assert _split_front_matter("# H\n\n---\n\nmore\n")[1] == {}
+    assert _split_front_matter("# H\n\ntext\n")[1] == {}
+    # 闭合的才剥
+    assert _split_front_matter("---\na: 1\n---\nbody\n")[1] == {"a": "1"}
+
+
+# ── M22 / M24：source_quality 与 reading_order ───────────────────────
+
+
+    """`reading_order` 就是 `content[]` 的列表序——不重新排序。
+
+    价值是让消费方不必自己反推（排序、diff、基准的 order_nid 都能直接读），
+    **不是**修「列表序可能是错的」那个已知问题。
+    """
+    from pumice.kernel.runner import Kernel
+
+    order = result.extra["pumice__reading_order"]
+    assert order == list(range(len(result.content)))
+
+
+    """`source_quality` 说的是「内容从哪条路径来」，不是结构健康度。
+
+    `quality.py` 的 `PageQuality.grade`（poor/fair/good/excellent）量的是乱码率
+    与边界断裂——两个语义混称会让消费方按错的维度过滤。
+    """
+    from pumice.kernel.runner import Kernel
+
+    quality = result.extra["pumice__source_quality"]
+    assert quality == "high", "第一档直读出内容 = high"
+    assert quality in {"high", "medium", "low", "synthetic", "unknown"}
+
+
+def test_source_quality_reflects_degradation_path():
+    """四档判定只用路由已有信号：直读 / 升档 / 渲染后 OCR / OCR 兜底文本。"""
+    import pumice.plugins.registry as registry
+    from pumice.plugins.base import PageResult, PluginSpec, Tier
+    from pumice.plugins.formats import FORMAT_BY_ID
+    from pumice.router import route
+    from pumice.schema import TextBlock
+
+    def block(text: str) -> TextBlock:
+        return TextBlock(page_number=0, text=text)
+
+    scenarios = {
+        "high": (
+            [PageResult(0, (block("正文"),), "stub-a")],
+            [PageResult(0, (block("正文"),), "stub-a")],
+        ),
+        "medium": (
+            [PageResult(0, (), "stub-a", escalate=True)],
+            [PageResult(0, (block("升档"),), "stub-b")],
+        ),
+        "synthetic": (
+            [PageResult(0, (), "stub-a", escalate=True, fallback_blocks=(block("兜底"),))],
+            [],
+        ),
+    }
+
+    saved = {name: registry.PLUGINS.get(name) for name in ("stub-a", "stub-b")}
+    saved_spec = FORMAT_BY_ID["txt"]
+    try:
+        for expected, tier_results in scenarios.items():
+            for index, results in enumerate(tier_results):
+                name = ("stub-a", "stub-b")[index]
+                registry.PLUGINS[name] = PluginSpec(
+                    name=name,
+                    formats=frozenset({"txt"}),
+                    license_id="MIT",
+                    handler=lambda data, ctx, r=results: list(r),
+                    egress=(),
+                    capabilities=frozenset({"text_layer"}),
+                )
+            FORMAT_BY_ID["txt"] = FormatSpec(
+                "txt",
+                (".txt",),
+                ("text/plain",),
+                tuple(Tier(plugins=(n,)) for n in ("stub-a", "stub-b")[: len(tier_results)]),
+            )
+            outcome = route(b"x", "txt", "")
+            assert outcome.result.content, f"{expected} 场景要有内容"
+            assert outcome.result.extra["pumice__source_quality"] == expected
+    finally:
+        for name, spec in saved.items():
+            if spec is None:
+                registry.PLUGINS.pop(name, None)
+            else:
+                registry.PLUGINS[name] = spec
+        FORMAT_BY_ID["txt"] = saved_spec
