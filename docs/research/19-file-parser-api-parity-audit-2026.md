@@ -298,7 +298,7 @@ office 路径先 `convert_office_to_pdf`（`api/office_pdf.py:38`，`.doc` 走 d
 | P4 `.xls` / `.ods` 走结构直读（不启 soffice）：`Tier(plugins=("office-xlsx",))` | `tests/test_formats.py` 逐格 | 缺失（走 `_RENDER`） |
 | P5 Office 内嵌图 OCR：带图 DOCX/PPTX 样本的图块必须有 OCR 文本或显式 warning | `pumice-bench` | 缺失 |
 | P6 图片字节可取回：`GET /v1/jobs/{id}/images/{image_id}` 返回字节且响应体不含本地路径 | `pytest` | 缺失 |
-| P7 docx/pptx docProps 落 `extra.engine__docprops` | `pytest` | 缺失 |
+| P7 docx/pptx docProps 落 `extra.engine__docprops` | `pytest` | ✅ 已落地（`47174d0`/`2e43138`；`common.docprops` 读 `docProps/core.xml` + `app.xml`，`workbook_properties` 委托同一实现；`tests/test_formats.py::test_docprops_read_from_docx_pptx_and_xlsx`、`test_docprops_omits_empty_fields`） |
 | P8 非 UTF-8 文本（GBK/GB18030/Big5）不报 `corrupt` | `pytest` 参数化 | ⚖ 显式裁决：**有意拒绝**（`897de86`）——无 BOM 的非 UTF-8 一律 `corrupt`，不猜（GBK 会被探成 Big5 乱码）。判据改为「拒收且错误码是 `corrupt`」：`tests/test_failure_modes.py::test_non_utf8_text_without_bom_is_rejected_not_guessed` |
 | P9 `.json`/`.jsonl`/`.yaml`/`.xml` 的 `detect_format` 不返回 `None` | `tests/test_formats.py` | ✅ 已落地（`897de86`；`tests/test_formats.py::test_structured_text_formats_are_declared`，实测 `detect_format("a.json", b'{"k":"v"}') == "json"` 等五条） |
 | P10 `.csv` 产出 `TableBlock`（不是 `TextBlock`） | `pumice-bench` | ✅ 已落地（`97d7f35`；`tests/test_formats.py::test_csv_is_its_own_format_not_txt`、`test_csv_produces_a_table_block`） |
