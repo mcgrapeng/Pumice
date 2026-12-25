@@ -13,7 +13,7 @@
 
 ---
 
-## 执行状态（2026-12-25 16:2x · 全部收口）
+## 执行状态（2026-12-25 17:0x · 全部收口）
 
 | 优先级 | 状态 | 复测 |
 |---|---|---|
@@ -23,6 +23,7 @@
 | **P3**（19 条） | ✅ 已改 | 不足 24×24 的目标 32 → **0**（4 页 × 3 视口 × 2 指针） |
 | **P4**（2 条） | ✅ 已改 | 导航徽章 24 组合失败 **0**，最坏 4.92 |
 | **P5**（本轮新发现 3 条） | ✅ 已改 | 禁用态文字 + 状态徽章 + 粗指针，见下 |
+| **P6**（复测新发现 1 条） | ✅ 已改 | 命令面板图标 228 实例失败 **0**，见下 |
 
 **P5 是复测 P3/P4 时顺带扫出来的，原清单没有**：
 
@@ -35,6 +36,18 @@
 状态徽章的三个备选方案都算过：底色降到 8% 最坏 4.79（余量薄）；底色去掉最坏 5.34（但丢掉色相线索）；文字换 `ink` 最坏 10.91（与正文同级，徽章不像徽章）。选 `ink-muted` 是 4.68–6.95 且与 AppShell 导航徽章同口径。
 
 **粗指针已实测**（不再是推算）：`Emulation.setTouchEmulationEnabled({ enabled: true, maxTouchPoints: 5 })` 让 `matchMedia("(pointer: coarse)")` 翻 true，dockview 关闭钮 `padding` 变 8px、尺寸 **27×27**，`min-*` 不再约束但仍 ≥ 24。两种指针都过。
+
+**P6 是核 8001 产物时扫出来的，原清单与 P5 都没有**：
+
+| 项 | 文件行号 | 修复前 | 修复后 |
+|---|---|---|---|
+| 命令面板兜底图标 | `CommandPalette.tsx:137` | `<CornerDownLeft className="h-3.5 w-3.5 opacity-50">` → 未选中 **2.36**、选中态压 `accent-wash` **2.06**（14×14 需 3:1），4 个实例全不过 | 删 `opacity-50` → 未选中 7.78 / 8.18、选中态 4.83 / 5.86 |
+
+**为什么这条原本会被漏掉**：全量扫是「面板关闭」态，⌘K 打开后才渲染。要手动触发（⌘K → 上下键移动触发选中态）才量得到。
+
+**定级**：它 `aria-hidden` 且紧邻文字标签（「文件库」等），按 WCAG 1.4.11 属装饰性图形、**可豁免**——与 P2 那 5 个无文本兜底的纯图标按钮不是一类。修它的理由不是合规，是**病根**：用 `opacity` 表达「次要」这个写法在 `2e1082d` 重写时复发了一次，留着下次还会再犯。次要靠字号与位置表达。
+
+**实测**（⌘K 真实按键 + 上下键移动）：2 主题 × 3 状态（面板关闭 / 打开 / 选中态）= **228 个图标实例，失败 0**，`errors: []`。
 
 **改动**：`EnginePicker.tsx` 删两处 `opacity-60`（`:90` / `:180`）、`review-panels.tsx:107` 的 `opacity-40` 换成 `text-[var(--color-ink-subtle)]`（激活态同时显式给 `text-[var(--color-ink)]`，`transition-opacity` → `transition-colors`）、`TasksPage.tsx` 删 `muted` 三处（`:110` / `:126` / `:133`）+ `:137` 的 `opacity-80`、`tokens.css:161` 暗色 `ink-subtle` 0.62 → 0.66、`FilesPage.tsx` 删 `:624` / `:633` / `:642` / `:650` 的 `opacity-55` + `hover:opacity-100` + `group-hover:opacity-90`、`:581` 的 `opacity-60` + `group-hover:opacity-100`（四个按钮的 `transition-all` → `transition-colors`，复选框 `transition-opacity` → `transition-colors`）。
 

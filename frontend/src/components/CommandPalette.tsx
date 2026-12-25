@@ -134,7 +134,11 @@ function PaletteItem({
       onSelect={onSelect}
       className="flex cursor-pointer items-center gap-2 rounded-[var(--radius-md)] px-2 py-1.5 text-[13px] text-[var(--color-ink-muted)] data-[selected=true]:bg-[var(--color-accent-wash)] data-[selected=true]:text-[var(--color-accent)]"
     >
-      {icon ?? <CornerDownLeft className="h-3.5 w-3.5 opacity-50" aria-hidden />}
+      {/* 兜底图标不压 opacity：50% 下 ink-muted 压面板底只有 2.36、选中态压
+          accent-wash 只有 2.06（14×14 需 3:1）。它 aria-hidden 且紧邻文字标签，按
+          1.4.11 属装饰性图形可豁免，但「用 opacity 表达次要」这个写法会在下次重写
+          时复发——次要靠字号与位置表达，不靠压透明度。 */}
+      {icon ?? <CornerDownLeft className="h-3.5 w-3.5" aria-hidden />}
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {hint && (
         <span className="shrink-0 font-mono text-[10.5px] uppercase text-[var(--color-ink-subtle)]">
