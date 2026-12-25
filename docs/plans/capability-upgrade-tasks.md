@@ -13,7 +13,7 @@
 - **UG-12**：已建自造 gold corpus（`src/pumice/bench/corpus.py`，10 份样本，许可干净可再分发）与分格式指标（`src/pumice/bench/runner.py`）；`pumice-bench run --gate --thresholds bench/thresholds.json` 已进 CI 门禁。
 - **UG-13**：RapidOCR 可选 CPU OCR 插件（`src/pumice/plugins/rapidocr.py`），走许可例外通道，默认不进默认镜像；仅中文场景客户点名启用。
 - **UG-14**：GPU OCR 自建**已按用户决定删除**（客户已有 MinerU 服务，自建是重复投资）。GPU 插件位保留在契约里（ADR-002 要求 `requires_gpu` 元数据），准入三道闸实现于 `src/pumice/external_service.py`，将来确有必要时按同一形态重建。
-- **UG-16（本轮新增）**：**MinerU 插件**（`src/pumice/plugins/mineru.py`）——复用客户既有 MinerU 部署做 PDF 版面分析与表格识别。Pumice 侧只发 HTTP（`httpx`），不 import 任何服务端库，服务端闭包里的 AGPL（PyMuPDF）整个留在服务端，不传染到私有化镜像。已对真实 MinerU 3.2.3 实例联调通过。**MinerU 是 PDF 第一档的同档首选**（不是独立降级档）——见下方「PDF 路由顺序」一节。
+- **UG-16（本轮新增）**：**MinerU 插件**（`src/pumice/plugins/mineru.py`）——复用客户既有 MinerU 部署做 PDF 版面分析与表格识别。Pumice 侧只发 HTTP（`httpx`），不 import 任何服务端库，服务端闭包里的 AGPL（PyMuPDF）整个留在服务端，不传染到私有化镜像。已对真实 MinerU 实例联调通过（**版本号记录为 3.2.3，与上游源码矛盾——见下方「版本归属更正」**）。**MinerU 是 PDF 第一档的同档首选**（不是独立降级档）——见下方「PDF 路由顺序」一节。
 - **UG-15（部分）**：ZIP/XML 实体/深度/单部件预算/表格网格上限与 XLSX 声明维度限制已接入，并有回归测试。
 
 ### PDF 路由顺序（2026-12-19 按上游一手实现复核后调整）
@@ -279,9 +279,24 @@
 
 ### UG-16 MinerU 插件：复用客户既有部署
 
-**已落地（2026-12-19）**：`src/pumice/plugins/mineru.py`，已对真实 MinerU 3.2.3 实例联调通过（两页 PDF 逐页出文本，页区间请求只返回目标页）。
+**已落地（2026-12-19）**：`src/pumice/plugins/mineru.py`，已对真实 MinerU 实例联调通过（两页 PDF 逐页出文本，页区间请求只返回目标页）。当时把版本记为 3.2.3——**该记录与上游源码矛盾，见下方「版本归属更正」**。
+
+#### 版本归属更正（2026-12-25，上游 raw 源码核验）
+
+本节原文三处说「MinerU 3.2.3」，核验后**都不成立**：
+
+| 原文说法 | 上游实况（`opendatalab/MinerU` raw） |
+|---|---|
+| 「已对真实 MinerU 3.2.3 实例联调通过」 | `mineru-3.2.3-released` 的 `cli/fast_api.py` 里 `effort` 与 `hybrid-engine` **均 0 命中**（文件存在，49002 B）；`cli/backend_options.py` **404**（该文件 3.2.3 没有）；`version.py` 写 `__version__ = "3.2.2"`。**本插件的默认载荷对 3.2.3 必然失败** |
+| 「MinerU 3.2.3 只允许 `medium` / `high` 两档」 | `effort` 是 **3.3.0** 才引入的（3.3.0 `cli/backend_options.py`：`HYBRID_EFFORT_CHOICES = ("medium", "high")`，`validate_effort` 拒其它值）。3.2.3 的 `AsyncParseTask` 12 个字段里没有 effort |
+| 「`backend` 接受 `hybrid-engine`」 | 3.2.3 只分发 `backend == "pipeline"`（`fast_api.py:860`），其余走 `Unknown backend type` 分支。`hybrid-engine` 是 3.3.0 的 `BACKEND_HYBRID_ENGINE`；3.3.0 另有 `LEGACY_BACKEND_ALIASES` 把 `hybrid-auto-engine` 映射过来 |
+
+**结论**：联调通过的实例几乎必然 **≥ 3.3.0**，不是 3.2.3。`mineru.py` 的默认载荷**要求服务端 ≥ 3.3.0**。
+
+**待办**：客户实例的真实版本仍未取到。要确认得跑 `mineru version --json` 或 `GET /health` 读 `version`——**这是 3.x / 4.x 分支判据的前提**，见 `docs/research/23-mineru-4x-contract-verified.md`。
 
 - **许可边界（本设计的核心）**：Pumice 侧只发 HTTP 请求，依赖只有 `httpx`。服务端依赖闭包里的 **PyMuPDF（AGPL-3.0 OR Artifex Commercial）整个留在服务端**——不 import 它，AGPL 就不传染到客户交付的私有化镜像。这与 file-parser-api 的现状一致（它也在服务端承担这个成本）。
+  > **4.x 起这条边界更宽松**：4.5.1 的依赖闭包已无 PyMuPDF / doclayout_yolo / ultralytics，权重换成 Apache-2.0 的 `MinerU-4.5_models_*`（`PDF-Extract-Kit` / `MinerU2.5-2509` 这两个 AGPL 权重不在 4.5 的 registry 里）。见 `docs/research/17-mineru-default-2026.md` §一。
 - **协议契约（实测 openapi.json，非凭记忆）**：
   - `POST /file_parse`，`multipart/form-data`，`files={"files": (name, content, mime)}`
   - `lang_list` 是**数组**（不是逗号分隔字符串）
@@ -290,7 +305,7 @@
   - 响应是**异步任务形态**：`{task_id, status, results: {"<文件stem>": {md_content, middle_json}}}`，`middle_json` 是**字符串**
 - **踩过的三个坑**（都是实测出来的，不是推测）：① `middle_json` 在 `results[文件stem]` 里而不在顶层；② 文本在 `lines[].spans[].content` 里，块本身没有 `text` 字段；③ 这个版本没有独立的 `table_blocks`——表格混在 `preproc_blocks` 里靠 `type == "table"` 认。
 - **实测修正（第二轮）**：表格 HTML 在**嵌套层** `blocks[].lines[].spans[].html`（块本身只有 `{type, bbox, blocks, index}`），且 `para_blocks` 与 `preproc_blocks` 是**同一份内容**（不去重会产出两份表格）。第一版实现只认块自身的 `html`/`csv`，结果所有表格都拿不到——由 MinerU 路径基准发现。
-- **`effort` 默认 `high`（实测依据）**：MinerU 3.2.3 只允许 `medium` / `high` 两档（`low` 会 HTTP 400）。同一批样本对比——`pdf_table`（两列三行稀疏表）在 `medium` 下只认出 "VALUE"（丢掉 NAME/alpha/beta），`high` 才给出完整 `<table><tr><td>NAME</td>...`；`pdf_cross_page_table`（40 行）`medium` 缺首尾行。代价是 `high` 慢约 1.3–1.6 倍（+200~570 ms/份）。
+- **`effort` 默认 `high`（实测依据）**：MinerU **3.3.0 起**只允许 `medium` / `high` 两档（`low` 会被 `validate_effort` 拒）。同一批样本对比——`pdf_table`（两列三行稀疏表）在 `medium` 下只认出 "VALUE"（丢掉 NAME/alpha/beta），`high` 才给出完整 `<table><tr><td>NAME</td>...`；`pdf_cross_page_table`（40 行）`medium` 缺首尾行。代价是 `high` 慢约 1.3–1.6 倍（+200~570 ms/份）。
 - **内存防护（NFR-LIM-11）**：`middle_json` 在千页复杂文档上可达 200 MB+（file-parser-api 实测），`json.loads` 的峰值内存是字符串的 3–5 倍。插件在解析前按字节数卡住，超限就放弃这一页（partial 优于 failure）。
 - **准入**：白名单新增 `external_services` 段登记「插件名 → 提供服务地址的环境变量」，准入规则从白名单读而非代码硬编码。没设 `PUMICE_MINERU_URL` 时插件不加载——否则每次解析都留一条噪音 warning。
 - **降级链位置**：PDF 第一档的**同档首选**（`mineru` → `pdf-inspector` → `pdf-text` → `pdftotext`），不是独立降级档。MinerU 是文档级引擎（一次请求出整份版面结果），路由器是逐页升档模型，两者通过 `ctx.pages` + `page_idx` 对齐。同档意味着 MinerU 未部署时静默落到本地文本层，不标 `degraded`。

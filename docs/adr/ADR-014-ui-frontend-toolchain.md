@@ -1,6 +1,6 @@
 # ADR-014: 解析可视化界面的前端工具链
 
-- 状态：提议
+- 状态：已采纳（2026-12-25 按重写后的实现修订选型表与组件层约定）
 - 日期：2026-12-21
 - 决策者：架构组
 - 关联：UG-17.3（本次偏离其原决定）、ADR-004（Python + FastAPI）、ADR-008（离线分发）、ADR-009（许可准入）
@@ -78,28 +78,44 @@ UG-17.3 当初决定「零构建：单页 HTML + 内联 CSS/JS，pdf.js 从 `ven
 
 | 层 | 选型 | 许可 | 理由 |
 |---|---|---|---|
-| 框架 | React 19.3.1 | MIT | 生态最全，shadcn/ui 底座 |
+| 框架 | React 19.3.1 | MIT | 生态最全 |
 | 构建 | Vite 8.4.5 | MIT | engines 要求 Node ^20.19.0 或 >=22.12.0 |
 | 样式 | Tailwind CSS 4.3.5 | MIT | 预编译产物，不引入浏览器运行时 |
-| 组件 | Base UI 1.10.0 + `components/ui/` 封装 | MIT | 见下方「组件层约定」 |
-| 动效 | Motion 15.0.3 | MIT | spring / layout / AnimatePresence |
-| 图表 | ECharts 6.1.0 | Apache-2.0 | 按需注册 + 动态 import |
+| 无头组件 | Base UI 1.10.0 | MIT | Dialog 等无障碍行为；外观全由本仓 token 决定 |
+| 工作台面板 | dockview-react 8.11.1 | MIT | 可拖拽 / 可停靠 / 布局持久化。**避开 `dockview-enterprise`**（商业许可） |
+| 共享状态 | zustand 5.1.1 | MIT | 三栏共享选中态；选择器只重渲染读变化的那一栏 |
+| 动效 | Motion 15.0.3 | MIT | spring / layout / AnimatePresence；根部 `<MotionConfig reducedMotion="user">` |
+| 时间线编排 | animejs 5.1.0 | MIT | `createTimeline` + `stagger` 做块批次进场 |
+| 虚拟化 | @tanstack/react-virtual 3.15.4 | MIT | 原文页与块列表；2000 页文档不挂 2000 个 canvas |
+| 数字滚动 | @number-flow/react 0.6.2 | MIT | 默认尊重动效偏好、页面不可见时暂停 |
 | PDF | pdf.js 6.5.438 | Apache-2.0 | 与既有 vendor 同版本 |
 | 数据层 | TanStack Query 5.108.9 | MIT | 缓存与失效策略 |
 
-### 组件层约定：shadcn/ui 的源码复制式模式
+**已移除**（2026-12-25 重写时）：`ECharts`（色带替代折线图，产物 gzip −166 KB）、
+`react-resizable-panels`（dockview 覆盖其能力）。
 
-shadcn/ui **不是一个 npm 依赖**——它把组件源码复制进你的仓库，你拥有它。
-本仓按同一约定做：
+### 组件层约定：无头库 + 本仓 token
 
-- `frontend/components.json` 是 shadcn 的项目配置（registry、别名、主题）。
-- `frontend/src/components/ui/` 是本仓自己的组件源码，目前有 `tabs.tsx`。
-- `tabs.tsx` 用 **Base UI** 的无头 Tabs 做行为与无障碍（方向键 / Home / End
-  导航、焦点管理、`aria-selected` 与 `aria-controls` 关联、选中态指示条自动
-  定位），样式与外观由本仓的 Tailwind token 决定。
+**本仓没有 `components/ui/` 目录，也没有 shadcn 的源码复制式封装。**
+（ADR 初稿声称 `components/ui/tabs.tsx` 用 Base UI Tabs——该文件在 git 历史里
+从未存在，见 `0c0e962`；本节按实现改写。）
+
+实际分工：
+
+- **行为**用成熟的无头库：Base UI 的 `Dialog`（焦点陷阱、Esc、`aria-modal`、
+  打开锁滚动、关闭还焦点——手写容易漏，漏了键盘用户就出不来）。
+- **外观**全部由本仓 token 决定：`frontend/src/styles/tokens.css` 是唯一色源，
+  两套表面（`data-surface="pipeline"` / `"trace"`）共用一份色板、只换密度变量。
+- `frontend/components.json` 保留（shadcn CLI 的项目配置），但本仓不抄它的组件。
 
 这样「无头库 + 本仓样式」的分工与 shadcn 官方一致：行为用成熟的无头组件
 保证无障碍正确，外观完全由自己掌控，可私有化改主题。
+
+**动效三级降级**（`frontend/src/motion.tsx` + `styles/base.css`）：
+`full` / `lite` / `static`，三个来源取或——`prefers-reduced-motion` ∨ 界面内
+开关 ∨ 运行时 rAF 探针（P95 > 33 ms 判低性能）。客户内网是受控桌面，系统偏好
+本身是随机值，所以界面内开关是必需品。分级只关**成本**（backdrop-filter、
+逐页 filter、骨架动画），不关**信息**（颜色、透明度、状态形状三级一致）。
 
 **明确排除**：Aceternity（非开源，付费档）、GSAP（非 OSI 自定义许可）、
 React Bits / Animate UI / Canvas UI（MIT + Commons Clause，限制转售）。
